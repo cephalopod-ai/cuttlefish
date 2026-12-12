@@ -91,6 +91,7 @@ import {
   recoverExternalA2ACrossRequests,
   recoverableExternalA2ACrossRequestSessionIds,
 } from "./external-a2a-cross-request.js";
+import { recoverInterruptedHrAssessments } from "./hr-steward.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -719,6 +720,9 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
     bindOrchestrationRuntimeHandlers(orchestrationRuntime, apiContext);
   };
 
+  await recoverInterruptedHrAssessments(apiContext).catch(() => {
+    logger.error("Could not recover interrupted HR assessments");
+  });
   const recoveredExternalA2ARequests = recoverExternalA2ACrossRequests(apiContext);
   if (recoveredExternalA2ARequests > 0) {
     logger.info(`Resumed ${recoveredExternalA2ARequests} outbound A2A cross-request watcher(s)`);

@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Readable } from "node:stream";
 import type { ServerResponse } from "node:http";
+import type { DecisionPolicy } from "@cuttlefish/contracts";
 import { withStaticTempCuttlefishHome } from "../../test-utils/cuttlefish-home.js";
 
 withStaticTempCuttlefishHome("cuttlefish-collaboration-routes-");
@@ -19,12 +20,13 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 vi.mock("../continue-session.js", () => ({ continueSession: hoisted.dispatchTurn }));
-vi.mock("../org.js", () => ({ scanOrg: hoisted.scanOrg }));
+vi.mock("../org.js", () => ({ scanOrg: hoisted.scanOrg, readEmployeeYamlText: () => "program-manager fixture" }));
 
 type Registry = typeof import("../../sessions/registry.js");
 type Routes = typeof import("../api/routes/collaboration.js");
 let registry: Registry;
 let routes: Routes;
+let programPolicy: DecisionPolicy | undefined;
 
 beforeAll(async () => {
   registry = await import("../../sessions/registry.js");
@@ -33,6 +35,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  programPolicy = undefined;
   hoisted.dispatchTurn.mockClear();
   hoisted.scanOrg.mockClear();
 });
@@ -41,6 +44,7 @@ function responseCapture() {
   let status = 200;
   const chunks: Buffer[] = [];
   const res = {
+    once() { return this; },
     writeHead(value: number) { status = value; return this; },
     end(value?: Buffer | string) { if (value) chunks.push(Buffer.isBuffer(value) ? value : Buffer.from(value)); },
   } as unknown as ServerResponse;
@@ -66,6 +70,7 @@ function context() {
   return {
     getConfig: () => ({
       gateway: {},
+      managementDecisions: { programManager: programPolicy },
       engines: { default: "codex", codex: { model: "gpt-5.6-sol" } },
       portal: { portalName: "Cuttlefish" },
     }),
@@ -185,5 +190,42 @@ describe("collaboration API routes", () => {
     expect(deleted).toMatchObject({ status: 200, body: { status: "deleted", count: 2 } });
     expect(registry.getSession(project.root.id)).toBeUndefined();
     expect(registry.getSession(project.child.id)).toBeUndefined();
+  });
+});
+
+describe("Program Manager assessments", () => {
+  it("records a read-only assessment and invalidates it when project material changes", async () => {
+    programPolicy = { mode: "deterministic" };
+    const project = createProject("pm-assessment");
+    const route = `/api/management/projects/${project.root.id}/assessment`;
+    const admin = { kind: "admin" };
+    const scoped = { kind: "session", sessionId: project.root.id, delegatedScopes: ["decide"] };
+    expect((await call("GET", route, undefined, scoped)).status).toBe(403);
+    expect((await call("POST", route, {}, scoped)).status).toBe(403);
+    expect((await call("POST", route, {})).status).toBe(403);
+
+    const before = await call("GET", route, undefined, admin);
+    expect(before.body).toMatchObject({ latest: null, facts: { sessions: 2 }, assessmentCount: 0 });
+    const result = await call("POST", route, {}, admin);
+    expect(result.body).toMatchObject({
+      latest: { status: "deterministic", role: "programManager", originId: project.root.id, attempts: [] },
+      current: true,
+      assessmentCount: 1,
+    });
+    registry.updateSession(project.child.id, { status: "error" });
+    const after = await call("GET", route, undefined, admin);
+    expect(after.body).toMatchObject({ current: false, latest: { id: result.body.latest.id }, facts: { needsAttention: 1 } });
+    expect(hoisted.dispatchTurn).not.toHaveBeenCalled();
+  });
+
+  it("requires an active Program Manager instead of provisioning an employee", async () => {
+    programPolicy = { mode: "deterministic" };
+    const project = createProject("pm-missing");
+    const employees = hoisted.scanOrg();
+    employees.delete("program-manager");
+    hoisted.scanOrg.mockReturnValueOnce(employees);
+    const route = `/api/management/projects/${project.root.id}/assessment`;
+    expect(await call("POST", route, {}, { kind: "admin" })).toMatchObject({ status: 200, body: null });
+    expect(hoisted.dispatchTurn).not.toHaveBeenCalled();
   });
 });

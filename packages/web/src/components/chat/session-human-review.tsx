@@ -6,6 +6,7 @@ import { useApprovals, useApproveApproval, useRejectApproval } from '@/hooks/use
 import { useCheckpoints, useDecideCheckpoint } from '@/hooks/use-checkpoints'
 import type { Approval, ApprovalDecision, Checkpoint } from '@/lib/api'
 import { approvalDecisionRequest } from '@/lib/api-approvals'
+import { HrApprovalAssessment } from './hr-approval-assessment'
 
 function fallbackSummary(payload: Record<string, unknown>): { from: string; to: string; reason?: string } {
   const from = payload.from as { engine?: string; model?: string } | undefined
@@ -86,6 +87,7 @@ function OrgChangeApprovalCard({ approval }: { approval: Approval }) {
       <div className="mt-1 text-xs text-muted-foreground">
         {riskLevel ? `${riskLevel} risk` : 'Review required'} · request {changeRequestId.slice(0, 8)}
       </div>
+      {approval.payload.managementAssessment === true ? <HrApprovalAssessment changeRequestId={changeRequestId} /> : null}
       {(approve.error || reject.error) ? (
         <div className="mt-2 text-xs text-destructive">
           {(approve.error as Error)?.message || (reject.error as Error)?.message}

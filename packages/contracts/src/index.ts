@@ -69,3 +69,16 @@ export {
   validateBlockEnvelope,
   type BlockValidationResult,
 } from "./blocks.js";
+
+export { CLEF_MODELS, MANAGEMENT_DECISION_DEFAULTS } from "./management-decisions.js";
+export type {
+  DecisionAnswer,
+  DecisionAttempt,
+  DecisionFailure,
+  DecisionPolicy,
+  DecisionRole,
+  DecisionTarget,
+  ManagementAssessment,
+  ManagementDecisionsConfig,
+  ProjectAssessmentView,
+} from "./management-decisions.js";

@@ -2,8 +2,38 @@
 
 End-to-end, user-facing test scenarios for exercising Cuttlefish like a real
 operator would — through the CLI and the web dashboard, against a running
-gateway. This library is the standing plan for exploratory playtest passes;
-each pass executes these scenario cards and records results.
+gateway. The selection below defines the exploratory playtest. The numbered
+inventory also retains engineering references for prior evidence and card IDs.
+
+## User-facing playtest selection
+
+Run the eligible cards in numeric file order. Use the dashboard and documented
+operator CLI with a disposable home, harmless prompts and simulated connectors.
+A full playtest uses this selection. For a named pass, intersect its files with
+the selection. An unlisted card is outside the playtest.
+
+| File | Eligible card IDs |
+| --- | --- |
+| 01 | LC-01–04, LC-06–07 |
+| 02 | CH-01–06, CH-09 |
+| 03 | ORG-01–02, ORG-04–06, ORG-08 |
+| 04 | KB-01–06 |
+| 05 | CR-01–06 |
+| 06 | SK-01–06 with local fixtures |
+| 07 | CN-06 with simulated delivery |
+| 08 | AP-01–04, AP-06, AP-08 through operator controls |
+| 09 | ST-01–03, ST-05–06, ST-08–09 |
+| 10 | CL-01–04 |
+| 11 | MS-01–03, MS-05–09 through visible model controls |
+| 13 | IA-01–02, IA-04 through normal chats on the test org |
+| 15 | SX-03–04, SX-06, SX-14, SX-20, SX-25, SX-27 |
+| 17 | OD-05–07 through operator controls |
+| 20 | SA-21–22, SA-25–26, SA-28 through visible attention views |
+
+Screen selected steps and variations before acting. Internal requests, force
+kills, security probes, load, and harness-driven state changes are engineering
+coverage. Record any skipped step and its reason. If a selected card depends
+on unavailable evidence, mark it Partial or Blocked as applicable.
 
 ## Provenance and baseline
 
@@ -53,9 +83,8 @@ seams, error-message clarity, and cross-screen state consistency.
   sandbox workspace, Twilio test credentials, throwaway IMAP inbox). If no
   test credentials exist, mark connector scenarios **Not executed —
   environment unavailable** rather than skipping silently.
-- No real personal data. No malicious payloads or exploitation — invalid
-  input here means *safe-but-wrong* (letters in number fields, empty
-  required fields, oversized text, wrong file types).
+- Use synthetic data and benign mistakes such as empty required fields,
+  punctuation, long pasted text, and an ordinary wrong file type.
 - Engine scenarios need at least one signed-in engine CLI. Prefer the
   cheapest configuration available (e.g. a local Ollama model) so a full
   pass does not burn subscription/token budget.
@@ -68,7 +97,7 @@ seams, error-message clarity, and cross-screen state consistency.
    one signed-in engine CLI. From a source checkout:
    `pnpm install && pnpm run setup && pnpm cuttlefish start`, dashboard at
    `http://localhost:8888` (or configured `gateway.port`).
-2. **Order**: execute files in numeric order — lifecycle first (nothing else
+2. **Order**: execute eligible cards in numeric file order — lifecycle first (nothing else
    works without a running gateway), then the primary chat happy path to
    confirm core value, then the remaining surfaces, then cross-cutting
    seams. Within a file, run scenarios top to bottom; later cards often
@@ -175,7 +204,7 @@ reproducible. Apply them to every card without duplicating them in each file:
 | Orchestration control plane | 18 (after 01, 08, 12) | Scheduler/queue/lease/dual-lane/recovery semantics |
 | Manager handoff regression | 19 (after 02, 08, 13, 14) | Child-result visibility, acknowledgement timing, attention, delegated authority, and job completion |
 | Authority collision & attention | 20 (after 13, 14, 19) | Same-target conflicts, COO/Parliamentarian arbitration, message priority, deconfliction, and durable human indicators |
-| Full library | 01 → 20 numeric order | Release or major-regression playtest |
+| Full playtest | User-facing selection above | Exploratory product pass |
 
 Files 11–20 deliberately deepen themes that appear lightly in 01–10 (for
 example `CH-03` model switch, `CH-08` rate limits, `ORG-06` delegation,

@@ -1,3 +1,5 @@
+import type { ManagementDecisionsConfig } from "@cuttlefish/contracts"
+
 // Constants + config contract for the settings page.
 // Extracted from settings/page.tsx (audit AS-001 modularization) — no behavior change.
 
@@ -48,6 +50,7 @@ type SettingsEngineName = typeof SETTINGS_ENGINE_OPTIONS[number]["value"]
 
 // Config type (gateway API)
 export interface Config {
+  managementDecisions?: ManagementDecisionsConfig
   email?: {
     enabled?: boolean
     pollIntervalSeconds?: number

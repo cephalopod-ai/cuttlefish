@@ -67,6 +67,7 @@ export interface CreateChangeRequestInput {
   riskLevel?: OrgChangeRiskLevel;
   requiresHumanApproval?: boolean;
   status?: OrgChangeStatus;
+  hrAssessmentPending?: boolean;
 }
 
 function writeChangeRequest(request: OrgChangeRequest, op: string): void {
@@ -94,6 +95,7 @@ export function createChangeRequest(input: CreateChangeRequestInput): OrgChangeR
     riskLevel: input.riskLevel ?? "medium",
     requiresHumanApproval: input.requiresHumanApproval ?? true,
     hrCritique: null,
+    ...(input.hrAssessmentPending ? { hrAssessmentPending: true } : {}),
     approvalId: null,
     createdAt: now,
     updatedAt: now,

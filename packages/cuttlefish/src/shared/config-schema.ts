@@ -46,6 +46,7 @@ import {
 import { validateEmail } from "./config-schema-email.js";
 import { validateMcp } from "./config-schema-mcp.js";
 import { validateModelFallback } from "./config-schema-model-fallback.js";
+import { validateManagementDecisions } from "./config-schema-management-decisions.js";
 import {
   validateFeatures,
   validateGateway,
@@ -88,6 +89,7 @@ export function validateConfigShape(config: unknown): string[] {
     "logging",
     "mcp",
     "modelFallback",
+    "managementDecisions",
     "orchestration",
     "sessions",
     "features",
@@ -124,6 +126,7 @@ export function validateConfigShape(config: unknown): string[] {
   if (c.logging !== undefined) validateLogging(problems, c.logging);
   if (c.mcp !== undefined) validateMcp(problems, c.mcp);
   if (c.modelFallback !== undefined) validateModelFallback(problems, c.modelFallback);
+  if (c.managementDecisions !== undefined) validateManagementDecisions(problems, c.managementDecisions);
   if (c.orchestration !== undefined) validateOrchestration(problems, c.orchestration);
   if (c.sessions !== undefined) validateSessions(problems, c.sessions);
   if (c.features !== undefined) validateFeatures(problems, c.features);

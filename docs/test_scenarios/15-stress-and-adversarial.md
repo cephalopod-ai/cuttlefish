@@ -1,4 +1,4 @@
-# 15 — Stress, Load, and Adversarial-but-Safe Seams
+# 15 — Impatient User Actions and Engineering Stress
 
 These cards push Cuttlefish the way an impatient fleet operator will:
 many sessions, flapping config, full disks of history, racing UIs, and
@@ -7,8 +7,9 @@ recovery under load. They intentionally overlap surfaces covered in files
 home; cap engine spend with local models when possible; stop if the host
 itself is unsafe (thermal, disk < 1 GiB free).
 
-None of these scenarios are exploits. "Adversarial" means wrong order,
-duplicate clicks, and hostile scheduling — not vulnerability research.
+The [playtest selection](README.md#user-facing-playtest-selection) lists the
+ordinary user scenarios. Load, fault and security cases in this file are
+engineering references.
 
 ---
 

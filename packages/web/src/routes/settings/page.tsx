@@ -35,6 +35,7 @@ import {
 import { FieldRow, Section, SettingsInput, SettingsSelect, ToggleSwitch } from "./settings-fields"
 import { ConfigConflictNotice } from "./config-conflict-notice"
 import { KeyboardShortcutsSection } from "./keyboard-shortcuts-section"
+import { ManagementDecisionsSection } from "./settings-management-decisions"
 import { SttSettingsSection } from "./stt-section"
 
 type FeedbackState = {
@@ -335,6 +336,13 @@ export default function SettingsPage() {
                 config={config}
                 updateConfig={updateConfig}
                 updateNumberConfig={updateNumberConfig}
+              />
+              <ManagementDecisionsSection
+                config={config.managementDecisions}
+                update={(role, rule) => updateConfig(["managementDecisions", role], rule)}
+                museModels={modelOptions("muse", [])}
+                hrEngine={orgData?.employees.find((employee) => employee.name === "hr-manager")?.engine}
+                managerEngine={orgData?.employees.find((employee) => employee.name === "program-manager")?.engine}
               />
               <OrchestrationSection
                 config={config}

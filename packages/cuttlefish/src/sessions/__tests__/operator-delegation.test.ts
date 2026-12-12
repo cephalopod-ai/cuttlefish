@@ -57,6 +57,8 @@ describe("operator delegation directives", () => {
       ["claude", "sonnet"],
       ["claude", "claude-opus-4-7"],
       ["openai-codex", "gpt-5.5"],
+      ["muse", "gpt-6-astra"],
+      ["clef", "@cf/cloudflare/clef-2"],
     ]) expect(isHumanDelegationModelAllowed(engine, model)).toBe(false);
   });
 

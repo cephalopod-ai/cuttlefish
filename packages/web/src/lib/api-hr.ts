@@ -39,7 +39,7 @@ export const hrApi = {
     get<{ changeRequests: OrgChangeRequest[] }>(
       `/api/org/change-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`,
     ),
-  getChangeRequest: (id: string) => get<OrgChangeRequest>(`/api/org/change-requests/${id}`),
+  getChangeRequest: (id: string) => get<OrgChangeRequest>(`/api/org/change-requests/${encodeURIComponent(id)}`),
   createChangeRequest: (data: CreateChangeRequestInput) =>
     post<{ status: string; changeRequest: OrgChangeRequest }>("/api/org/change-requests", data),
   validateChange: (data: ValidateChangeInput) =>

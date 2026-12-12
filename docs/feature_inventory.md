@@ -1,5 +1,17 @@
 # Feature Inventory
 
+## Management assessments
+
+- Settings edits separate HR and Program Manager decision policies. HR can
+  compare an opt-in Clef assessment with its existing critique in shadow mode.
+- The project-filtered Management feed offers an operator-triggered Program
+  Manager assessment when the configured role is active. The route displays
+  current project facts, provider receipts, and advisory outcomes.
+- Clef 2, Flash, and Omni support structured text and JSON snapshots. Automatic
+  Muse selection exposes an unqualified status pending a verified tool-free
+  host. The existing employee engine handles interactive work.
+  [Management assessments guide](management-decisions.md)
+
 ## Meta Muse Code engine
 
 - The `muse` engine participates in setup, onboarding, engine and model

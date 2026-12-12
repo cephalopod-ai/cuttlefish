@@ -1,3 +1,5 @@
+import type { ManagementDecisionsConfig } from "@cuttlefish/contracts";
+
 import type {
   ConnectorInstance,
   SlackConnectorConfig,
@@ -174,6 +176,7 @@ export interface A2AConfig {
 }
 
 export interface CuttlefishConfig {
+  managementDecisions?: ManagementDecisionsConfig;
   cuttlefish?: { version?: string };
   workspaces?: {
     roots?: string[];

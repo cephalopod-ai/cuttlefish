@@ -1,5 +1,8 @@
 # 20 — Session Authority Collision and Arbitration
 
+> The [playtest selection](README.md#user-facing-playtest-selection) covers
+> the visible attention views. The other cases are engineering references.
+
 These cards stress what happens when multiple agents can influence the same
 work but disagree about the next action. They extend file `19`'s handoff and
 turn-scoped-authority coverage into concurrent supervisors, cross-session

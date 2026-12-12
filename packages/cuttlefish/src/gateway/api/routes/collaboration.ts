@@ -28,6 +28,7 @@ import {
   resolveTeamRecipients,
 } from "../../../collaboration/recipient-resolution.js";
 import { dispatchCollaborationMessage } from "../../../collaboration/dispatch.js";
+import { projectAssessment } from "../../../collaboration/project-assessment.js";
 import { deleteProjectTree } from "../../../collaboration/project-deletion.js";
 import type { ApiContext } from "../context.js";
 import { matchRoute } from "../match-route.js";
@@ -251,6 +252,19 @@ export async function handleCollaborationRoutes(
 
   if (principal?.kind === "session") {
     json(res, { error: "Management collaboration requires a direct human operator", code: "operator_only" }, 403);
+    return true;
+  }
+
+  const assessmentParams = matchRoute("/api/management/projects/:rootSessionId/assessment", pathname);
+  if (assessmentParams && (method === "GET" || method === "POST")) {
+    if (principal?.kind !== "admin") {
+      json(res, { error: "Management assessment requires a direct human operator", code: "operator_only" }, 403);
+      return true;
+    }
+    const abort = new AbortController();
+    res.once("close", () => { if (!res.writableEnded) abort.abort(); });
+    const result = await projectAssessment(assessmentParams.rootSessionId, context, method === "POST", abort.signal);
+    if (!abort.signal.aborted) json(res, result.body, result.statusCode);
     return true;
   }
 

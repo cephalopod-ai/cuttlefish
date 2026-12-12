@@ -11,7 +11,7 @@
  * mutation pipeline. `hr-steward.ts` consumes this as its default `runCritique`
  * dependency, and tests can inject a different runner entirely.
  */
-import { scanOrg } from "./org.js";
+import { readEmployeeYamlText, scanOrg } from "./org.js";
 import { HR_EMPLOYEE_NAME, HR_SESSION_KEY } from "./org-policy.js";
 import { logger } from "../shared/logger.js";
 import {
@@ -25,12 +25,17 @@ import { dispatchWebSessionRun } from "./api/session-dispatch.js";
 import type { ApiContext } from "./api/context.js";
 import type { Employee, OrgChangeRequest } from "../shared/types.js";
 import { getReusableHrSession } from "./hr-session.js";
+import { assessHrChange, buildHrDecisionInput, formatHrAssessment } from "./hr-management-decision.js";
+import { decisionRevision } from "../management-decisions/evaluate.js";
+import { getChangeRequest } from "./org-changes.js";
 
 /** Result of an HR critique turn. */
 export interface CritiqueResult {
   critique: string | null;
   /** The HR session that produced the critique, if one was spawned. */
   sessionId?: string;
+  assessment?: OrgChangeRequest["hrAssessment"];
+  humanReviewRequired?: boolean;
 }
 
 let hrSessionPromise: Promise<ReturnType<typeof createSession> | NonNullable<ReturnType<typeof updateSession>>> | null = null;
@@ -56,10 +61,45 @@ function runExclusively<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** Default critique runner: spawn the hr-manager employee in-process and read its reply. */
+/** Runs the configured bounded assessment without entering the conversational session. */
 export async function defaultRunCritique(request: OrgChangeRequest, context: ApiContext): Promise<CritiqueResult> {
   const config = context.getConfig();
   const registry = scanOrg();
+  const policy = config.managementDecisions?.hr;
+  if (!policy || policy.mode === "existing") return runGenerativeCritique(request, context, registry);
+
+  const legacy = policy.mode === "shadow" ? runGenerativeCritique(request, context, registry) : undefined;
+  const [assessment, baseline] = await Promise.all([
+    assessHrChange(request, registry, policy).catch((error) => {
+      if (policy.mode !== "shadow") throw error;
+      logger.warn(`HR shadow assessment failed for ${request.id}`);
+      return undefined;
+    }),
+    legacy,
+  ]);
+  if (!assessment && baseline) return baseline;
+  if (!assessment) throw new Error("HR assessment failed");
+  const current = getChangeRequest(request.id);
+  const latestRevision = current && decisionRevision(buildHrDecisionInput(current, scanOrg()));
+  const materialChanged = !current || current.updatedAt !== request.updatedAt
+    || (request.beforeYaml ?? null) !== readEmployeeYamlText(request.employeeName)
+    || JSON.stringify(context.getConfig().managementDecisions?.hr) !== JSON.stringify(policy);
+  const checked = latestRevision === assessment.stateRevision && !materialChanged
+    ? assessment
+    : { ...assessment, status: "stale" as const, recommendation: undefined, selectedAttempt: undefined };
+  if (baseline) return { ...baseline, assessment: checked };
+  return {
+    critique: formatHrAssessment(checked),
+    assessment: checked,
+    humanReviewRequired: checked.status !== "answered",
+  };
+}
+
+/** Reuses the hr-manager employee's existing engine and singleton session. */
+async function runGenerativeCritique(
+  request: OrgChangeRequest, context: ApiContext, registry: Map<string, Employee>,
+): Promise<CritiqueResult> {
+  const config = context.getConfig();
   const hr = registry.get(HR_EMPLOYEE_NAME);
   if (!hr) {
     logger.warn(`HR critique skipped: "${HR_EMPLOYEE_NAME}" employee not found`);
