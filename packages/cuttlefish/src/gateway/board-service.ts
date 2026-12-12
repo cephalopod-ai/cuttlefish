@@ -147,7 +147,7 @@ function serializeBoardState(state: BoardState): string {
   return JSON.stringify(payload, null, 2);
 }
 
-export function readBoardState(orgDir: string, department: string): BoardState | null {
+export function readBoardState(orgDir: string, department: string, options?: { readOnly: boolean }): BoardState | null {
   const file = boardPath(orgDir, department);
   if (!fs.existsSync(file)) return null;
   const raw = fs.readFileSync(file, "utf-8");
@@ -158,8 +158,10 @@ export function readBoardState(orgDir: string, department: string): BoardState |
     deletedTickets: pruneDeletedTickets(parsed.deletedTickets, parsed.retentionDays),
     retentionDays: clampRecycleBinRetentionDays(parsed.retentionDays),
   };
-  const serialized = serializeBoardState(normalized);
-  if (serialized !== raw) safeWriteFile(file, serialized);
+  if (!options?.readOnly) {
+    const serialized = serializeBoardState(normalized);
+    if (serialized !== raw) safeWriteFile(file, serialized);
+  }
   return normalized;
 }
 

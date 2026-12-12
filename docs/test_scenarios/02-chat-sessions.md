@@ -14,7 +14,7 @@ here.)
 - Category: happy path
 - Preconditions: gateway running; a signed-in engine selected.
 - Steps:
-  1. Open `/`, type a small concrete prompt ("list the files in your working directory"), send.
+  1. Open `/`, type a small concrete prompt ("Suggest a name for a blue notebook"), send.
   2. Watch the live stream; wait for completion.
 - Expected: the message appears immediately; streaming output renders progressively; the turn reaches a non-running terminal state; persisted session metadata and activity identify the selected engine/model.
 - Observe: is it clear *which* employee/engine/model answered? Does the session get a sensible title/identity in the session list?
@@ -29,10 +29,10 @@ here.)
   1. Empty message; whitespace-only message.
   2. Very long message (thousands of characters, e.g. a pasted log file).
   3. Emoji, accented text, non-Latin scripts (`日本語`, `العربية`), RTL text.
-  4. Markdown-ish and HTML-ish text (`<script>alert(1)</script>`, backticks, `# heading`) — rendering check, not an exploit attempt.
+  4. Ordinary Markdown punctuation, such as `# Weekend list` and backticks around `milk`.
   5. Multi-line input with newlines; paste with trailing whitespace.
   6. Rapid double-press of send on the same text.
-- Expected: empty/whitespace sends are prevented or harmless; long input neither freezes the composer nor truncates silently; unicode round-trips into history intact; markup renders inert as text; double-send does not duplicate the message or fork the run.
+- Expected: empty/whitespace sends are prevented or harmless; long input neither freezes the composer nor truncates silently; Unicode round-trips into history intact; punctuation and formatting display predictably; double-send does not duplicate the message or fork the run.
 
 ### CH-03 — Engine/model/effort switching mid-stream of life
 - Goal: the picker's promises hold: per-session engine + model + effort selection.

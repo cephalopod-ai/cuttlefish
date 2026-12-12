@@ -28,6 +28,7 @@ import {
 import {
   createChangeRequest,
   getChangeRequest,
+  listChangeRequests,
   updateChangeRequest,
   updateChangeRequestStatus,
 } from "./org-changes.js";
@@ -37,7 +38,7 @@ import {
   assertAcyclic,
   OrgChangeBlockedError,
 } from "./org-policy.js";
-import { createApproval, getApproval, resolveApproval, resolveApprovalAsAutonomous } from "./approvals.js";
+import { createApproval, getApproval, listApprovals, resolveApproval, resolveApprovalAsAutonomous } from "./approvals.js";
 import { logger } from "../shared/logger.js";
 import {
   getSession,
@@ -122,8 +123,11 @@ export async function submitOrgChange(
 
   // 2. Classify + persist pending_critique.
   const tier = classifyChange(guardInput);
+  const decisionPolicy = context.getConfig().managementDecisions?.hr;
+  const trackAssessment = !deps.runCritique && decisionPolicy !== undefined && decisionPolicy.mode !== "existing";
   const request = createChangeRequest({
     ...input,
+    ...(trackAssessment ? { hrAssessmentPending: true } : {}),
     riskLevel: tier.riskLevel,
     requiresHumanApproval: tier.requiresHumanApproval,
     status: "pending_critique",
@@ -139,14 +143,22 @@ export async function submitOrgChange(
   const runCritique = deps.runCritique ?? defaultRunCritique;
   void runCritique(request, context)
     .then((result) => finishCritique(request.id, result, tier.requiresHumanApproval, context))
-    .catch((err) => {
+    .catch(async (err) => {
+      const current = getChangeRequest(request.id);
+      if (!current || current.status !== "pending_critique") return;
+      if (trackAssessment) {
+        logger.warn(`Management HR assessment failed for ${request.id}`);
+        await finishCritique(request.id, unavailableAssessment(), true, context);
+        return;
+      }
       logger.warn(`HR critique failed for ${request.id}: ${err instanceof Error ? err.message : String(err)}`);
       updateChangeRequest(request.id, {
         status: "error",
         hrCritique: `critique failed: ${err instanceof Error ? err.message : String(err)}`,
       });
       context.emit("org-change:updated", { id: request.id, status: "error" });
-    });
+    })
+    .catch(() => logger.error(`Could not record the HR assessment outcome for ${request.id}`));
   return { request, blocked: false };
 }
 
@@ -157,7 +169,8 @@ function buildOrgChangeVerdictPrompt(request: OrgChangeRequest): string {
     `Risk level: ${request.riskLevel}`,
     `Proposed by: ${request.proposedBy}`,
     `\nRationale:\n${request.rationale || "(none given)"}`,
-    request.hrCritique ? `\nHR critique:\n${request.hrCritique}` : null,
+    request.hrCritique && (!request.hrAssessment || request.hrAssessment.mode === "shadow")
+      ? `\nHR critique:\n${request.hrCritique}` : null,
     request.beforeYaml ? `\nCurrent state (YAML):\n${request.beforeYaml}` : "\n(no current state — this creates a new employee)",
     request.afterYaml ? `\nProposed state (YAML):\n${request.afterYaml}` : null,
   ].filter((line): line is string => line !== null).join("\n");
@@ -211,18 +224,55 @@ async function resolveAutonomousOrgChange(
   }
 }
 
+function unavailableAssessment(): CritiqueResult {
+  return { critique: "HR advisory assessment unavailable. Human review is required.", humanReviewRequired: true };
+}
+
+/** Recover opted-in reviews without replaying provider work or duplicating an approval. */
+export async function recoverInterruptedHrAssessments(context: ApiContext): Promise<void> {
+  const interrupted = listChangeRequests({ status: ["pending_critique", "pending_approval"] })
+    .filter((request) => request.hrAssessmentPending);
+  if (interrupted.length === 0) return;
+  const approvals = listApprovals({ type: "org-change" });
+  for (const request of interrupted) {
+    try {
+      const existing = approvals.find((approval) => approval.payload.changeRequestId === request.id);
+      if (existing) {
+        updateChangeRequest(request.id, { approvalId: existing.id, hrAssessmentPending: false });
+      } else {
+        await finishCritique(request.id, {
+          ...unavailableAssessment(),
+          ...(request.hrAssessment ? {
+            assessment: { ...request.hrAssessment, status: "stale", recommendation: undefined, selectedAttempt: undefined },
+          } : {}),
+        }, true, context, true);
+      }
+    } catch {
+      logger.error(`Could not recover the HR assessment for ${request.id}`);
+    }
+  }
+}
+
 /** Move a critiqued change to pending_approval (gate) or auto-apply it. */
 async function finishCritique(
   id: string,
   result: CritiqueResult,
   requiresHumanApproval: boolean,
   context: ApiContext,
+  recovering = false,
 ): Promise<void> {
-  const updated = updateChangeRequestStatus(id, "pending_approval", { hrCritique: result.critique ?? null });
+  const current = getChangeRequest(id);
+  if (!current || (current.status !== "pending_critique" && !(recovering && current.status === "pending_approval"))) return;
+  const reviewRequired = requiresHumanApproval || result.humanReviewRequired === true;
+  const updated = updateChangeRequestStatus(id, "pending_approval", {
+    hrCritique: result.critique ?? null,
+    ...(result.assessment ? { hrAssessment: result.assessment } : {}),
+    ...(current.hrAssessmentPending ? { requiresHumanApproval: reviewRequired } : {}),
+  });
   if (!updated) return;
   context.emit("org-change:updated", { id, status: "pending_approval" });
 
-  if (requiresHumanApproval) {
+  if (reviewRequired) {
     const approval = createApproval({
       // HR's critique session is an implementation detail. Keep the approval
       // with the chat that proposed the change so its human-review card is
@@ -234,9 +284,13 @@ async function finishCritique(
         changeType: updated.changeType,
         employeeName: updated.employeeName,
         riskLevel: updated.riskLevel,
+        ...(current.hrAssessmentPending ? { managementAssessment: true } : {}),
       },
     });
-    updateChangeRequest(id, { approvalId: approval.id });
+    updateChangeRequest(id, {
+      approvalId: approval.id,
+      ...(current.hrAssessmentPending ? { hrAssessmentPending: false } : {}),
+    });
     context.emit("approval:created", {
       approvalId: approval.id,
       sessionId: approval.sessionId,
@@ -253,7 +307,7 @@ async function finishCritique(
     // "to make it consistent" with the tool-checkpoint path; that would be
     // incorrect for the reason stated above, not a bug fix.
     const project = resolveAutonomousProject(context.getConfig());
-    if (project?.orgChangeOverride) {
+    if (project?.orgChangeOverride && !result.humanReviewRequired) {
       const critiqueSession = result.sessionId ? getSession(result.sessionId) : undefined;
       if (!critiqueSession || !isAutonomousVerdictSession(critiqueSession.transportMeta)) {
         void requestDualModelVerdict(
@@ -278,6 +332,7 @@ async function finishCritique(
   const fresh = getChangeRequest(id);
   if (fresh) {
     await applyOrgChange(fresh, context);
+    if (current.hrAssessmentPending) updateChangeRequest(id, { hrAssessmentPending: false });
   }
 }
 

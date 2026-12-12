@@ -1,5 +1,9 @@
 # 14 — Authorization, Pairing, and Approval Gates
 
+> **Engineering verification.** This file is outside the user-facing
+> playtest. See the [playtest selection](README.md#user-facing-playtest-selection)
+> for observable approval workflows.
+
 File `08` covers the core checkpoint gate, reject path, persistence, and
 orchestration hold/recovery (`AP-01`–`AP-08`). File `09` covers a basic
 pairing round-trip (`ST-07`). This file covers the *authorization* layer

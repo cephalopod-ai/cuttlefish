@@ -4,6 +4,7 @@ import type {
   CollaborationSendResponse,
   ManagementRecipientsResponse,
   ProjectDeleteRequest,
+  ProjectAssessmentView,
   ProjectSummary,
   ProjectTreeResponse,
 } from "@cuttlefish/contracts"
@@ -36,6 +37,10 @@ export const collaborationApi = {
     get<CollaborationFeedPage>(`/api/management/feed${query(params)}`),
   getManagementRecipients: (projectRootSessionId?: string | null) =>
     get<ManagementRecipientsResponse>(`/api/management/recipients${query({ projectRootSessionId })}`),
+  getProjectAssessment: (rootSessionId: string) =>
+    get<ProjectAssessmentView | null>(`/api/management/projects/${encodeURIComponent(rootSessionId)}/assessment`),
+  assessProject: (rootSessionId: string) =>
+    post<ProjectAssessmentView | null>(`/api/management/projects/${encodeURIComponent(rootSessionId)}/assessment`, {}),
   sendManagementMessage: (body: CollaborationSendRequest) =>
     post<CollaborationSendResponse>("/api/management/messages", body),
   deleteProject: async (rootSessionId: string, body: ProjectDeleteRequest) => {

@@ -360,7 +360,7 @@ export class RunLedgerStore {
     return rows.map(parseRunRow);
   }
 
-  listRuns(opts: { states?: string[]; engine?: string; sessionId?: string; limit?: number } = {}): RunRecord[] {
+  listRuns(opts: { states?: string[]; engine?: string; sessionId?: string; source?: string; sourceRef?: string; limit?: number } = {}): RunRecord[] {
     const conditions: string[] = [];
     const params: unknown[] = [];
     if (opts.states && opts.states.length > 0) {
@@ -374,6 +374,14 @@ export class RunLedgerStore {
     if (opts.sessionId) {
       conditions.push("session_id = ?");
       params.push(opts.sessionId);
+    }
+    if (opts.source) {
+      conditions.push("source = ?");
+      params.push(opts.source);
+    }
+    if (opts.sourceRef) {
+      conditions.push("source_ref = ?");
+      params.push(opts.sourceRef);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
     const limit = opts.limit && opts.limit > 0 ? ` LIMIT ${Math.floor(opts.limit)}` : "";

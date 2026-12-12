@@ -10,6 +10,7 @@ import { CollaborationComposer } from "./collaboration-composer"
 import { CollaborationFeed } from "./collaboration-feed"
 import { ProjectDeleteDialog } from "./project-delete-dialog"
 import { SessionInspector } from "./session-inspector"
+import { ProjectAssessment } from "./project-assessment"
 
 function flattenTree(nodes: ProjectTreeNode[]): ProjectTreeNode[] {
   return nodes.flatMap((node) => [node, ...flattenTree(node.children)])
@@ -179,6 +180,10 @@ export function CollaborationPane({
       ) : null}
       {projectionWarning ? (
         <div role="status" className="absolute inset-x-4 top-28 z-20 rounded-lg border border-[var(--system-orange)]/30 bg-[var(--material-thick)] px-3 py-2 text-xs text-[var(--system-orange)]">{projectionWarning}</div>
+      ) : null}
+
+      {lane === "management" && projectRootSessionId ? (
+        <ProjectAssessment key={projectRootSessionId} projectId={projectRootSessionId} />
       ) : null}
 
       <CollaborationFeed

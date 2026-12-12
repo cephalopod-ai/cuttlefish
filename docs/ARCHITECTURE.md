@@ -129,6 +129,9 @@ conformance and native containment remain unverified.
 - Session registry modules own persistence semantics.
 - Engine adapters own CLI invocation and stream normalization.
 - Orchestration runtime owns leases, continuations, holds, worktrees, and telemetry.
+- [Management assessments](management-decisions.md) use a bounded provider
+  interface from HR critique dispatch and the Program Manager collaboration
+  lane. The review and allocation paths retain their existing authority.
 - Local generated artifacts stay outside the tracked source tree.
 - Run attachment normalization lives in the gateway service layer; routes
   translate request shapes and session storage keeps the durable run-level

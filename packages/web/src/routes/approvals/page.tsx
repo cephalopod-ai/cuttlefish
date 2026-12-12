@@ -28,6 +28,7 @@ import { useCheckpoints, useDecideCheckpoint } from '@/hooks/use-checkpoints'
 import { cn } from '@/lib/utils'
 import type { Approval, ApprovalDecision, Checkpoint } from '@/lib/api'
 import { approvalDecisionRequest } from '@/lib/api-approvals'
+import { HrApprovalAssessment } from '@/components/chat/hr-approval-assessment'
 
 // --- helpers ---
 
@@ -247,6 +248,7 @@ function ApprovalDetail({ approval, readOnly }: { approval: Approval; readOnly?:
             {typeof approval.payload.riskLevel === 'string' ? `${approval.payload.riskLevel} risk` : 'Review required'}
             {typeof approval.payload.changeRequestId === 'string' && ` · request ${approval.payload.changeRequestId}`}
           </div>
+          {approval.payload.managementAssessment === true && typeof approval.payload.changeRequestId === 'string' ? <HrApprovalAssessment changeRequestId={approval.payload.changeRequestId} /> : null}
         </div>
       )}
 

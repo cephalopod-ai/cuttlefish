@@ -1,3 +1,5 @@
+import type { ManagementAssessment } from "./management-decisions.js";
+
 /**
  * Org change-request model — the unit of work the HR / Org Steward flow operates
  * on. A proposed mutation to the org (hire, instruction edit, model/engine/budget
@@ -83,6 +85,10 @@ export interface OrgChangeRequest {
   requiresHumanApproval: boolean;
   /** HR's critique text, attached once the auto-critique turn completes. */
   hrCritique?: string | null;
+  /** Structured critique and provider receipts, attached to this request only. */
+  hrAssessment?: ManagementAssessment;
+  /** Present while the opted-in critique is in flight. */
+  hrAssessmentPending?: boolean;
   /** The gating Approval id, when a human-approval gate was created. */
   approvalId?: string | null;
   createdAt: string;

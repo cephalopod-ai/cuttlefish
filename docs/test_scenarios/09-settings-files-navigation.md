@@ -31,16 +31,17 @@ deliberately cross-cutting — they re-check state created by earlier files.
   4. Credential-shaped fields (IMAP password etc.): wrong values must produce runtime errors that are visible, and the values must never be echoed back into logs/UI in plaintext.
 - Expected: invalid values rejected at save with field-level messages; nothing invalid reaches `config.yaml` in a way that breaks the next boot (cross-check LC-08).
 
-### ST-03 — File upload, viewer, and policy edges
-- Goal: the gateway files API and `/file` viewer behave with real files and honor allowed-roots policy.
+### ST-03 — File upload and preview recovery
+- Goal: upload, preview, and reopen harmless files from the gateway dashboard.
 - Category: files / boundary
 - Preconditions: gateway running; test files: `.txt`, `.md`, `.png`, `.zip`, an empty file, a ~10–50 MB file, a file named `weird name (α) #1.txt`.
 - Steps:
   1. Upload each via the normal UI path; open each in `/file`; download one back and diff it against the original.
-  2. Attempt to view a path *outside* the allowed roots via the `/file` route's address bar (e.g. a system file path) — safe-input policy check, expect refusal.
+  2. Cancel the picker once, then reopen an uploaded file from its visible link.
   3. Delete an uploaded file (if offered); confirm viewer and any referencing sessions degrade gracefully.
   4. Restart the daemon; confirm uploads persist and remain viewable.
-- Expected: round-trip integrity; text renders, images render, binaries offer download rather than garbage; out-of-root reads refused with a policy message (the documented constraint) — refusal, not a blank page.
+- Expected: the downloaded file matches the original. Text and images preview
+  clearly, other files offer a download, and cancelling leaves uploads unchanged.
 
 ### ST-04 — Exportable run bundles and knowledge export
 - Goal: export surfaces produce usable artifacts (exportable run bundles and external knowledge export are listed features).

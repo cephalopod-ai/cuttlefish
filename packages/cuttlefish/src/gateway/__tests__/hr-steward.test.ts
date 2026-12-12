@@ -67,6 +67,7 @@ const hoisted = vi.hoisted(() => {
 
 vi.mock("../approvals.js", () => ({
   createApproval: (input: unknown) => hoisted.createApprovalMock(input),
+  listApprovals: vi.fn(() => []),
 }));
 
 vi.mock("../api/session-dispatch.js", () => ({ dispatchWebSessionRun: hoisted.dispatchWebSessionRunMock }));
@@ -89,7 +90,7 @@ vi.mock("../../sessions/registry.js", () => ({
   updateSession: hoisted.updateSessionMock,
 }));
 
-import { submitOrgChange, applyOrgChange } from "../hr-steward.js";
+import { submitOrgChange, applyOrgChange, recoverInterruptedHrAssessments } from "../hr-steward.js";
 import { createChangeRequest, getChangeRequest } from "../org-changes.js";
 import { scanOrg } from "../org.js";
 import { invalidateModelRegistry } from "../../shared/models.js";
@@ -109,9 +110,9 @@ const testConfig = {
   },
 } as unknown as CuttlefishConfig;
 
-function fakeContext() {
+function fakeContext(config: CuttlefishConfig = testConfig) {
   return {
-    getConfig: () => testConfig,
+    getConfig: () => config,
     emit: vi.fn(),
     reloadOrg: vi.fn(),
     sessionManager: { getEngine: () => undefined },
@@ -440,5 +441,108 @@ describe("applyOrgChange", () => {
     expect(getChangeRequest(request.id)!.status).toBe("applied");
     // The org writer must have run exactly once, not twice.
     expect(scanOrg().has("ui-test-reviewer")).toBe(true);
+  });
+});
+
+describe("structured HR critique delivery", () => {
+  it("requires approval when the configured Muse host has no qualified tool-free lane", async () => {
+    const context = fakeContext({
+      ...testConfig,
+      managementDecisions: { hr: { mode: "advisory", primary: { provider: "muse" } } },
+    });
+    const result = await submitOrgChange({
+      changeType: "modify_instructions",
+      employeeName: "worker",
+      proposed: { displayName: "Renamed" },
+      proposedBy: "user",
+    }, context);
+    expect(result.request.hrAssessmentPending).toBe(true);
+    await vi.waitFor(() => expect(getChangeRequest(result.request.id)).toMatchObject({
+      status: "pending_approval",
+      requiresHumanApproval: true,
+      hrAssessmentPending: false,
+      hrAssessment: { originId: result.request.id, status: "unavailable", attempts: [{ status: "unqualified" }] },
+    }));
+    expect(dispatchWebSessionRunMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a Clef shadow result separate from the legacy critique and sends only curated state", async () => {
+    writeEmployee("general", "hr-manager", "name: hr-manager\ndisplayName: HR Manager\ndepartment: general\nrank: manager\nengine: claude\nmodel: sonnet\npersona: Review org changes.\n");
+    const context = {
+      ...(fakeContext({
+        ...testConfig,
+        managementDecisions: { hr: { mode: "shadow", primary: { provider: "muse" }, secondary: { provider: "clef" } } },
+      }) as Record<string, unknown>),
+      sessionManager: { getEngine: () => ({}) },
+    } as never;
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "a".repeat(32));
+    vi.stubEnv("CLOUDFLARE_AUTH_TOKEN", "fixture-token");
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      success: true,
+      result: {
+        model: "clef-2",
+        usage: { input_tokens: 100, output_tokens: 0 },
+        answers: {
+          recommendation: { type: "choice", choice: "revise", confidence: 0.8,
+            probabilities: { recommend: 0.1, revise: 0.8, reject: 0.05, insufficient_evidence: 0.05 } },
+          redundancy: { type: "noul", noul: 0.24 },
+          roleFit: { type: "noul", noul: 0.3 },
+          budgetFit: { type: "noul", noul: 0.88 },
+          risk: { type: "score", score: 0.8, confidence: 0.6, probabilities: { 0: 0.3, 1: 0.6, 2: 0.1 },
+            legend: { 0: "Routine", 1: "Needs review", 2: "High operational risk" } },
+        },
+      },
+    }));
+    vi.stubGlobal("fetch", fetcher);
+    getMessagesMock.mockReturnValueOnce([]).mockReturnValueOnce([
+      { role: "assistant", content: "Existing engine critique" },
+    ] as never);
+    try {
+      const result = await submitOrgChange({
+        changeType: "create_agent",
+        employeeName: "new-reviewer",
+        proposed: { ...VALID_HIRE, persona: "PRIVATE_PERSONA" },
+        rationale: "PRIVATE_RATIONALE",
+        evidenceRefs: ["PRIVATE_REFERENCE"],
+      }, context);
+      await waitForStatus(result.request.id, "pending_approval");
+      expect(getChangeRequest(result.request.id)).toMatchObject({
+        hrCritique: "Existing engine critique",
+        hrAssessment: {
+          originId: result.request.id,
+          mode: "shadow",
+          status: "answered",
+          recommendation: "revise",
+          selectedAttempt: 1,
+          attempts: [{ status: "unqualified" }, { status: "answered" }],
+        },
+      });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      const sent = String(fetcher.mock.calls[0]?.[1]?.body);
+      expect(sent).toContain("new-reviewer");
+      expect(sent).not.toMatch(/PRIVATE_|fixture-token/);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("recovers interrupted opted-in work as review without re-dispatching it", async () => {
+    const request = createChangeRequest({
+      changeType: "modify_instructions",
+      employeeName: "worker",
+      proposed: { displayName: "Renamed" },
+      status: "pending_critique",
+      requiresHumanApproval: false,
+      hrAssessmentPending: true,
+    });
+    await recoverInterruptedHrAssessments(fakeContext());
+    expect(getChangeRequest(request.id)).toMatchObject({
+      status: "pending_approval",
+      requiresHumanApproval: true,
+      hrAssessmentPending: false,
+      approvalId: "approval-1",
+    });
+    expect(dispatchWebSessionRunMock).not.toHaveBeenCalled();
   });
 });

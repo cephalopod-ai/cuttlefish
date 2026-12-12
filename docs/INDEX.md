@@ -87,6 +87,7 @@ those deliberate cases.
   supersedes any generated surface-metadata that conflicts with it.
 - `docs/engines-hermes.md`: Hermes engine behavior and caveats.
 - [Meta Muse Code](engines-muse.md) covers setup, billing, transport selection and verified capabilities.
+- [Management assessments](management-decisions.md) covers HR shadowing, Program Manager reviews, and provider policy.
 - `docs/TWILIO_SMS.md`: Twilio SMS credential, sender, allowlist, and signed-webhook setup.
 - `docs/orchestration/README.md`: provider-neutral matrix orchestration
   foundation, durable scheduler state, adapter contracts, CLI dry-run/observe

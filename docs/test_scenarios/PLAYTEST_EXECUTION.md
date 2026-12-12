@@ -6,10 +6,11 @@ preconditions, safety limits, or expected behavior.
 
 ## Before running cards
 
-1. Read `README.md`, `docs/INDEX.md`, this runbook, and the relevant scenario
-   card. Use the `audit-playtest-app` catalog workflow when it is available.
+1. Read `README.md`, `docs/INDEX.md`, this runbook, and the library's
+   user-facing selection before opening a selected card. Apply the
+   `audit-playtest-app` user-action boundary to steps, dependencies and variations.
 2. Record the checkout revision, Node and pnpm versions, engine availability,
-   and the exact command or API request used for each exercised card.
+   and the visible action or documented operator command for each exercised card.
 3. Create a unique disposable `CUTTLEFISH_HOME` and a free explicit gateway
    port. Never use, stop, pair, unpair, or modify a pre-existing operator
    gateway. Keep fixture artifacts, test employees, jobs, and tickets inside
@@ -46,18 +47,15 @@ ambiguous observations in the session log with their missing evidence.
 
 ## Execution order and safety rails
 
-Run the library in numeric filename order. Run setup, validation, lifecycle,
-and cleanup cards first; do not start high-concurrency, destructive,
-or connector cards until their isolation preconditions are proven. For any
+Run the selected user-facing cards in numeric filename order. For any
 engine turn, use a harmless deterministic prompt and wait for the terminal
 session state before reusing, archiving, or deleting it. For restart checks,
 capture the state before and after restart rather than relying on console
 output alone.
 
-Treat retries as their own evidence: record whether a duplicate request was
-accepted idempotently, rejected clearly, or applied again. This is required
-for approvals, checkpoints, cron jobs, skills, orchestration leases, and
-session authority-collision cards.
+For a repeated user action, record whether the interface applied it once,
+rejected it clearly, or showed duplicate effects. If a host or tool safeguard
+blocks an action, stop that action and record a blocker.
 
 ## Completion and reporting
 
@@ -75,6 +73,6 @@ After the pass:
    inventory for this tracked runbook, and the Giles feature ledger. State
    validation commands, failures, skipped checks, and residual risks plainly.
 
-The report must state both the number of cards in the library and the number
+The report must state both the number of eligible cards and the number
 of cards that actually ran. A pass with blocked cards is useful evidence, but
 it is not a claim that the entire scenario library passed.
