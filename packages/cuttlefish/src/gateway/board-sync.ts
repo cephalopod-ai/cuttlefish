@@ -97,12 +97,13 @@ function projectBoardEvent(event: string, payload: unknown, deps: BoardSyncDeps,
   if (!HANDLED.includes(event)) return false;
   const now = deps.now?.() ?? Date.now();
   const p = (payload ?? {}) as {
-    kind?: string; employeeRunId?: string; sessionId?: string; employee?: string | null; title?: string | null; state?: string;
+    kind?: string; pauseSession?: boolean; employeeRunId?: string; sessionId?: string; employee?: string | null; title?: string | null; state?: string;
   };
   const sessionId = p.sessionId;
   if (!sessionId) return false;
 
   const session = deps.getSession(sessionId);
+  if (p.pauseSession === false && (event === "checkpoint:created" || p.kind === "checkpoint")) return false;
   if (event === "approval:resolved" && p.kind !== "fallback" && p.kind !== "checkpoint") return false;
   if (event === "checkpoint:created" && session?.status !== "waiting") return false;
   if (event === "session:interrupted" && session?.status !== "interrupted") return false;

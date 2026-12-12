@@ -358,3 +358,10 @@ it("coalesces board contention and rereads the current wait before writing", asy
   await boardLock.withLock(key, async () => {});
   expect(readBoard("software-delivery")).toMatchObject([{ status: "blocked" }]);
 });
+
+it("leaves the board untouched by informational checkpoint activity", () => {
+  writeBoard("software-delivery", []);
+  expect(syncBoardForEvent("approval:resolved", { sessionId: "s1", state: "approved", kind: "checkpoint", pauseSession: false },
+    deps({ getSession: () => makeSession({ status: "idle" }) }))).toBe(false);
+  expect(readBoard("software-delivery")).toEqual([]);
+});

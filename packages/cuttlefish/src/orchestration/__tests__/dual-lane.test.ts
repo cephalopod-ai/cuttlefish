@@ -95,6 +95,12 @@ describe("dual-lane orchestration", () => {
     expect(fs.readFileSync(selection.archive.diffPath, "utf-8")).toContain("anthropic.txt");
     expect(fs.existsSync(worktreePaths.find((worktreePath) => worktreePath.includes("-anthropic")) ?? "")).toBe(false);
     expect(readDualLaneManifest("task-dual", "coord-dual")?.state).toBe("selected");
+    const originalArchive = fs.readFileSync(selection.archive.diffPath, "utf8");
+    fs.writeFileSync(selection.archive.diffPath, "incomplete archive");
+    expect(applyDualLaneWinner({ taskId: "task-dual", coordinatorId: "coord-dual", winnerLane: "openai" }))
+      .toMatchObject({ ok: false, reason: "conflict" });
+    expect(fs.existsSync(path.join(repo, "openai.txt"))).toBe(false);
+    fs.writeFileSync(selection.archive.diffPath, originalArchive);
     const apply = applyDualLaneWinner({ taskId: "task-dual", coordinatorId: "coord-dual", winnerLane: "openai", store: runtime.getStore() });
     expect(apply.ok).toBe(true);
     if (!apply.ok) return;
@@ -194,6 +200,9 @@ describe("dual-lane orchestration", () => {
       expect(result.sessions).toHaveLength(2);
       const anthropicLane = result.lanes.find((lane: DualLaneRunLane) => lane.id === "anthropic");
       expect(anthropicLane?.state).toBe("completed");
+      const saved = result.sessions.find(session => session.role === "anthropicImplementer")?.patchPath;
+      expect(saved).toBeTruthy();
+      expect(fs.readFileSync(saved!, "utf8")).toContain("anthropic.txt");
     }
     runtime.close();
   });

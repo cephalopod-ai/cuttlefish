@@ -180,3 +180,16 @@ describe("web-session turn accounting (PT-SC-04)", () => {
     });
   });
 });
+
+it("does not deliver a provisional preflight error to the parent before review publication", async () => {
+  const { reg, runWebSession } = await setup();
+  const parent = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:parent-preflight" });
+  const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:missing", parentSessionId: parent.id });
+  const sink = { sendSessionNotification: vi.fn(), sendConnectorNotification: vi.fn() };
+  const ctx = { emit: vi.fn(), getConfig: () => ({}), provisionalEmployeeSessionId: session.id, notificationSink: sink,
+    sessionManager: { getEngine: () => undefined } } as any;
+  await runWebSession(session, "task", fakeEngine(vi.fn()), ctx.getConfig(), ctx);
+  expect(reg.getSession(session.id)?.status).toBe("error");
+  expect(reg.getSession(session.id)?.transportMeta?.leaderAck).toBeUndefined();
+  expect(sink.sendSessionNotification).not.toHaveBeenCalled();
+});

@@ -14,3 +14,12 @@ it('keeps reconciliation visible on an empty queue and ignores unrelated updates
   expect(load).toHaveBeenCalledTimes(1)
   expect(screen.getByTitle('Confirm reconciliation and resume queue')).toBeTruthy()
 })
+
+it('recovers from an initial read failure and retires the error when refresh succeeds', async () => {
+  load.mockRejectedValueOnce(new Error('read unavailable')).mockResolvedValueOnce({ items: [], paused: true, uncertain: 0, sessionId: 'x', sessionKey: 'key' })
+  const view = render(<QueuePanel sessionId="x" events={[]} />)
+  await screen.findByText(/read unavailable/)
+  view.rerender(<QueuePanel sessionId="x" events={[{ event: 'queue:updated', payload: { sessionId: 'x' } }]} />)
+  await screen.findByTitle('Resume queue')
+  expect(screen.queryByText(/read unavailable/)).toBeNull()
+})

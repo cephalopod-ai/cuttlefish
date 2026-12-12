@@ -3,7 +3,7 @@ import { deletePartialMessages, enqueueQueueItem, getQueueItem, getSession, init
 import { queueDispatchAuthority } from "../sessions/execution-boundary.js";
 import { isHumanCheckpointPaused } from "../sessions/human-checkpoint-state.js";
 import type { ApiContext } from "./api/context.js";
-import { dispatchWebSessionRun } from "./api/session-dispatch.js";
+import { dispatchApprovedTurn } from "./approval-dispatch.js";
 import type { GatewayPrincipal } from "./auth.js";
 import { ApprovalAuthorityError, assertApprovalDecisionAuthority, readApprovalHandoff } from "./approval-binding.js";
 import { resolveApproval } from "./approvals.js";
@@ -40,6 +40,7 @@ export function approveOrdinaryApproval(approval: Approval, authority: ApprovalD
   }
   if (approval.state !== "pending") throw new ApprovalOperationError(409, `approval already ${approval.state}`);
   assertApprovalDecisionAuthority(approval, authority.principal, authority.reviewedRevision);
+  if (isHumanCheckpointPaused(session)) throw new ApprovalOperationError(409, "Resolve the current checkpoint before changing engines");
   const to = approval.payload.to as { engine?: string; model?: string; effortLevel?: string | null } | undefined;
   if (!to || typeof to.engine !== "string" || !to.engine) throw new ApprovalOperationError(400, "approval payload missing target engine");
   const engine = context.sessionManager.getEngine(to.engine);
@@ -53,7 +54,7 @@ export function approveOrdinaryApproval(approval: Approval, authority: ApprovalD
     const resolved = resolveApproval(approval.id, "approved", authority.actor, null, "resume_session", authority);
     const rolled = updateSession(session.id, { engine: to.engine!, model: to.model ?? session.model ?? undefined,
       effortLevel: to.effortLevel ?? session.effortLevel ?? undefined, engineSessionId: null,
-      status: isHumanCheckpointPaused(session) ? "waiting" : "idle", lastActivity: new Date().toISOString(), lastError: session.lastError })!;
+      status: "idle", lastActivity: new Date().toISOString(), lastError: session.lastError })!;
     const dispatchAuthority = queueDispatchAuthority(rolled, prompt);
     const binding = resolved.payload.reviewBinding as JsonObject;
     if (dispatchAuthority && binding?.version === 1) dispatchAuthority.decision = { approvalId: resolved.id, revision: binding.revision as string,
@@ -70,14 +71,17 @@ export function approveOrdinaryApproval(approval: Approval, authority: ApprovalD
   })();
   context.emit("approval:resolved", { kind: approval.type, approvalId: approval.id, sessionId: session.id, state: "approved" });
   context.emit("session:updated", { sessionId: session.id });
-  void dispatchWebSessionRun(outcome.session, prompt, engine, context.getConfig(), context, { queueItemId: operationId });
+  dispatchApprovedTurn(outcome.session, prompt, engine, context, operationId);
   return outcome;
 }
 
 export function rejectOrdinaryApproval(approval: Approval, authority: ApprovalDecisionAuthority, context: ApiContext): { approval: Approval } {
   if (approval.state !== "pending") throw new ApprovalOperationError(409, `approval already ${approval.state}`);
-  const resolved = resolveApproval(approval.id, "rejected", authority.actor, null, null, authority);
   const session = getSession(approval.sessionId);
+  if (approval.type === "fallback" && isHumanCheckpointPaused(session)) {
+    throw new ApprovalOperationError(409, "Resolve the current checkpoint before rejecting a fallback");
+  }
+  const resolved = resolveApproval(approval.id, "rejected", authority.actor, null, null, authority);
   if (session && approval.type === "fallback") {
     updateSession(session.id, { status: "error", lastError: "Model fallback rejected by operator", lastActivity: new Date().toISOString() });
     const previous = session.transportMeta?.modelFallback as JsonObject | undefined;

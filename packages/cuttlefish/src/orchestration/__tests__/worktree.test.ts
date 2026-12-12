@@ -4,8 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  applyPatchToGitWorkspace,
   cleanupReviewBundle,
   cleanupWorktree,
+  cleanupWorktreeByTaskLane,
+  retainWorktreeOutput,
   createReviewBundle,
   createImplementationWorktree,
   diffGitWorkspace,
@@ -37,6 +40,51 @@ afterEach(() => {
 });
 
 describe("orchestration worktrees", () => {
+  it("refuses export when an isolated check-out loses its Git linkage", () => {
+    const prepared = createImplementationWorktree({ taskId: "unlinked", lane: "one", baseCwd: repoDir,
+      worktrees: { root: worktreeRoot, maxWorktrees: 4 } });
+    if (prepared.mode !== "implementation_worktree") throw new Error("Expected isolated worktree");
+    fs.writeFileSync(path.join(prepared.cwd, "unsaved.txt"), "only copy");
+    fs.renameSync(path.join(prepared.cwd, ".git"), path.join(prepared.cwd, "git-backup"));
+    expect(() => diffWorktree(prepared.handle)).toThrow(/worktree/i);
+  });
+
+  it("protects a retained result when the in-tree marker disappeared, including the pre-create sweep", () => {
+    const prepared = createImplementationWorktree({ taskId: "retained", lane: "one", baseCwd: repoDir,
+      worktrees: { root: worktreeRoot, maxWorktrees: 4 } });
+    fs.writeFileSync(prepared.cwd + ".retain", "run");
+    fs.unlinkSync(path.join(prepared.cwd, ".cuttlefish-worktree.json"));
+    expect(reapOrphanedWorktrees(worktreeRoot, new Set())).toEqual([]);
+    expect(() => createImplementationWorktree({ taskId: "other", lane: "one", baseCwd: repoDir,
+      worktrees: { root: worktreeRoot, maxWorktrees: 1 } })).toThrow(/limit/);
+    expect(fs.existsSync(prepared.cwd)).toBe(true);
+  });
+
+  it("releases retained capacity after explicit lane cleanup", () => {
+    const options = { taskId: "retain", lane: "one", baseCwd: repoDir, worktrees: { root: worktreeRoot, maxWorktrees: 1 } };
+    const prepared = createImplementationWorktree(options);
+    if (prepared.mode !== "implementation_worktree") throw new Error("Expected isolated worktree");
+    retainWorktreeOutput(prepared.handle, "run");
+    expect(reapOrphanedWorktrees(worktreeRoot, new Set())).toEqual([]);
+    expect(cleanupWorktreeByTaskLane(worktreeRoot, "retain", "one").removed).toBe(true);
+    expect(fs.existsSync(prepared.cwd + ".retain")).toBe(false);
+    expect(createImplementationWorktree(options).mode).toBe("implementation_worktree");
+  });
+
+  it("refuses partial application when Git would silently skip a path outside the target subdirectory", () => {
+    const nested = path.join(repoDir, "sub");
+    fs.mkdirSync(nested);
+    fs.writeFileSync(path.join(nested, "inside.txt"), "inside");
+    fs.writeFileSync(path.join(repoDir, "outside.txt"), "outside");
+    const patch = diffGitWorkspace(repoDir);
+    fs.unlinkSync(path.join(nested, "inside.txt"));
+    fs.unlinkSync(path.join(repoDir, "outside.txt"));
+    expect(() => applyPatchToGitWorkspace(nested, patch)).toThrow(/outside/);
+    expect(fs.existsSync(path.join(nested, "inside.txt"))).toBe(false);
+    applyPatchToGitWorkspace(repoDir, patch);
+    expect(fs.readFileSync(path.join(repoDir, "outside.txt"), "utf8")).toBe("outside");
+  });
+
   it("creates, diffs, and cleans up a managed implementation worktree", () => {
     const prepared = createImplementationWorktree({
       taskId: "task-one",

@@ -59,6 +59,8 @@ function ScopedCollaborationPane({
   const [pageCursor, setPageCursor] = useState<string | null | undefined>()
   const [pageError, setPageError] = useState<string | null>(null)
   const pendingPage = useRef(false)
+  const previousHead = useRef<CollaborationFeedItem[]>([])
+  const historyRevision = useRef(0)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [announcement, setAnnouncement] = useState("")
   const [projectionWarning, setProjectionWarning] = useState<string | null>(null)
@@ -88,6 +90,26 @@ function ScopedCollaborationPane({
   // Once pagination begins, a refresh of the newest page must not reset
   // the oldest cursor, including the explicit null at the end of history.
   const olderCursor = pageCursor === undefined ? feedQuery.data?.nextCursor : pageCursor
+  useEffect(() => {
+    const head = feedQuery.data?.items
+    if (!head) return
+    const previous = previousHead.current
+    previousHead.current = head
+    if (pageCursor === undefined || previous === head) return
+    // Refresh can push the first entries off the newest page. They now sit
+    // between the refreshed page and the older history we already loaded.
+    const ids = new Set(head.map(item => item.id))
+    if (!previous.some(item => ids.has(item.id))) {
+      // More than a page arrived. Reopen pagination from the new boundary
+      // so the operator can load the intervening messages.
+      historyRevision.current++
+      setPageCursor(undefined)
+      setOlderItems([])
+      setPageError(null)
+      return
+    }
+    setOlderItems(current => mergeFeedItems(current, previous.filter(item => !ids.has(item.id))))
+  }, [feedQuery.data?.items, pageCursor])
   useEffect(() => {
     if (treeQuery.error && (treeQuery.error as Error).message.toLowerCase().includes("not found")) onInvalidProject()
   }, [treeQuery.error, onInvalidProject])
@@ -125,13 +147,16 @@ function ScopedCollaborationPane({
     setPageError(null)
     setPageCursor(olderCursor)
     setLoadingOlder(true)
+    const revision = historyRevision.current
     try {
       const page = lane === "team"
         ? await api.getProjectFeed(projectRootSessionId!, { cursor: olderCursor, sessionId: sessionFilterId, limit: 100 })
         : await api.getManagementFeed({ cursor: olderCursor, projectRootSessionId, limit: 100 })
+      if (revision !== historyRevision.current) return
       setOlderItems((current) => mergeFeedItems(page.items, current))
       setPageCursor(page.nextCursor)
     } catch (err) {
+      if (revision !== historyRevision.current) return
       setPageError(err instanceof Error ? err.message : "Could not load older activity")
     } finally {
       pendingPage.current = false
@@ -171,7 +196,7 @@ function ScopedCollaborationPane({
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold">{lane === "team" ? project?.title ?? "Loading project…" : "Management feed"}</div>
           <div className="truncate text-[11px] text-[var(--text-tertiary)]">
-            {lane === "team" && project ? `${project.sessionCount} sessions · ${project.participantIds.length} agents` : "Global operator conversations with managers and executives"}
+            {lane === "team" && project ? `${project.sessionCount} sessions · ${project.participantIds.length} agents` : projectRootSessionId ? "Management conversations for this project" : "Global operator conversations with managers and executives"}
           </div>
         </div>
         {sessionFilterId ? (
@@ -203,7 +228,7 @@ function ScopedCollaborationPane({
         hasOlder={Boolean(olderCursor)}
         loadingOlder={loadingOlder}
         onLoadOlder={() => void loadOlder()}
-        onRetry={() => void feedQuery.refetch()}
+        onRetry={() => pageError ? void loadOlder() : void feedQuery.refetch()}
         onInspectSession={onInspectSession}
       />
       <CollaborationComposer

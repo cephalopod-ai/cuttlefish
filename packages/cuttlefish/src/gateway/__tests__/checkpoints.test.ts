@@ -491,3 +491,50 @@ it("isolates informational decisions and keeps a linked, actionable decision aft
   expect(reg.getSession(session.id)?.status).toBe("idle");
   expect(store.getApproval(a.id)?.state).toBe("deferred");
 });
+
+it.each(["rejected", "approved"] as const)("records an informational %s decision without disturbing the pause owner", async decision => {
+  const { createCheckpoint, applyCheckpointDecision } = await import("../checkpoints.js");
+  const ctx = makeCtx();
+  const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:info-" + decision });
+  const input = { sessionId: session.id, payload: { decisionNeeded: "Choose", why: "Operator", resumePrompt: "Follow up" } };
+  const owner = createCheckpoint(input, ctx).checkpoint;
+  const info = createCheckpoint({ ...input, pauseSession: false }, ctx).checkpoint;
+  const result = await applyCheckpointDecision(info.id, { decision }, ctx);
+  expect(result.checkpoint.resultingAction).toBe("record_only");
+  expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", transportMeta: { humanCheckpoint: { checkpointId: owner.id } } });
+});
+
+it.each(["approve", "reject"])("holds a fallback %s decision while a different checkpoint owns the wait", async action => {
+  const { approveOrdinaryApproval, rejectOrdinaryApproval } = await import("../approval-decisions.js");
+  const { createCheckpoint } = await import("../checkpoints.js");
+  const ctx = makeCtx({ sessionManager: { getEngine: () => ({ name: "codex" }), getQueue: () => ({ enqueue: vi.fn(), isPaused: () => true }) } });
+  const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:competing-" + action });
+  const approval = store.createApproval({ sessionId: session.id, type: "fallback", payload: { to: { engine: "codex" } } });
+  const owner = createCheckpoint({ sessionId: session.id, payload: { decisionNeeded: "Choose", why: "Operator" } }, ctx).checkpoint;
+  const resolve = action === "approve" ? approveOrdinaryApproval : rejectOrdinaryApproval;
+  expect(() => resolve(approval, { actor: "operator" }, ctx)).toThrow(/checkpoint/i);
+  expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", engine: "claude", transportMeta: { humanCheckpoint: { checkpointId: owner.id } } });
+  expect(store.getApproval(approval.id)?.state).toBe("pending");
+});
+
+it.each(["checkpoint", "fallback"])("uses the employee review dispatcher on %s resume", async kind => {
+  const { approveOrdinaryApproval } = await import("../approval-decisions.js");
+  const { applyCheckpointDecision, createCheckpoint } = await import("../checkpoints.js");
+  const paired = await import("../mid-pair-orchestrator.js");
+  const dispatch = vi.spyOn(paired, "dispatchEmployeeSessionRun").mockResolvedValue(undefined);
+  const ctx = makeCtx({ sessionManager: { getEngine: () => ({ name: "codex" }), getQueue: () => ({ enqueue: vi.fn(), isPaused: () => true }) } });
+  const session = reg.createSession({ engine: "codex", source: "web", sourceRef: "web:employee-" + kind, employee: "program-manager" });
+  try {
+    if (kind === "fallback") {
+      const approval = store.createApproval({ sessionId: session.id, type: "fallback", payload: { to: { engine: "codex" } } });
+      approveOrdinaryApproval(approval, { actor: "operator" }, ctx);
+    } else {
+      const { checkpoint } = createCheckpoint({ sessionId: session.id, payload: { decisionNeeded: "Proceed?", why: "Timing", resumePrompt: "Go" } }, ctx);
+      await applyCheckpointDecision(checkpoint.id, { decision: "approved" }, ctx);
+    }
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ id: session.id }), expect.any(String), expect.anything(),
+      expect.anything(), ctx, expect.objectContaining({ name: "program-manager" }), expect.objectContaining({ queueItemId: expect.stringContaining(kind) }));
+  } finally {
+    dispatch.mockRestore();
+  }
+});

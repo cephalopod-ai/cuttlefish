@@ -43,6 +43,8 @@ export function prepareWebSessionRun(input: {
     (preferredPtyView ? input.context.ptyViewEngines?.[currentSession.engine] : undefined)
     ?? input.context.sessionManager.getEngine(currentSession.engine);
   if (!runtimeEngine) {
+    // Preserve pauses and cancellation even if an engine disappeared in the queue.
+    if (!admitSessionDispatch(currentSession, input.prompt, input.engine, input.context, input.dispatchAuthorization)) return undefined;
     const errMsg = `Engine "${currentSession.engine}" not available`;
     logger.error(`Web session ${currentSession.id} blocked: ${errMsg}`);
     insertMessage(currentSession.id, "assistant", `⛔ ${errMsg}`);
@@ -52,12 +54,12 @@ export function prepareWebSessionRun(input: {
       lastError: errMsg,
     });
     input.context.emit("session:completed", { sessionId: currentSession.id, result: null, error: errMsg });
+    if (input.context.provisionalEmployeeSessionId === currentSession.id || isRoleChildSession) return undefined;
     maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: input.context.emit });
     if (erroredSession) {
       notifyParentSession(erroredSession, {
         error: errMsg,
       }, {
-        alwaysNotify: isRoleChildSession ? false : undefined,
         sink: input.context.notificationSink,
       });
     }

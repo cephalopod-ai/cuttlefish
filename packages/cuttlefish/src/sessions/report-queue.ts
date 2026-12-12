@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Session } from "../shared/types.js";
-import { enqueueQueueItem, getSession, initDb, listChildSessions, updateSession, type QueueItem } from "./registry.js";
+import { cancelQueueItemForSession, enqueueQueueItem, getSession, initDb, listChildSessions, updateSession, type QueueItem } from "./registry.js";
 import { queueDispatchAuthority } from "./execution-boundary.js";
 import { acknowledgeLeaderAck, readLeaderAckMeta } from "./leader-ack.js";
 import { markManagerDelegationSynthesisDispatched, resolveManagerDelegationSynthesis } from "./manager-delegation.js";
@@ -42,6 +42,11 @@ export function acknowledgeConsumedReports(item: QueueItem, parent: Session): vo
     const ack = readLeaderAckMeta(child);
     if (!child || child.parentSessionId !== parent.id || child.executionBoundary?.cancelled
       || (child.transportMeta?.latestRunId ?? null) !== report.runId || ack?.reportId !== report.reportId) continue;
-    acknowledgeLeaderAck(child.id, child, { consumedBy: item.id, acknowledgedBy: ack.leaderName ?? parent.id });
+    initDb().transaction(() => {
+      if (!acknowledgeLeaderAck(child.id, child, { consumedBy: item.id, acknowledgedBy: ack.leaderName ?? parent.id })) return;
+      // A reminder may have queued behind the report while its parent was busy.
+      // Withdraw only the pending reminder for this exact acknowledged report.
+      cancelQueueItemForSession(`callback:reminder:${report.reportId}`, parent.id, item.sessionKey);
+    }).immediate();
   }
 }

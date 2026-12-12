@@ -14,6 +14,7 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
   const [paused, setPaused] = useState(initialPaused)
   const [error, setError] = useState<string | null>(null)
 
+  const [readError, setReadError] = useState<string | null>(null)
   const [uncertain, setUncertain] = useState(0)
   const revision = useRef(0)
   const sessionKey = useRef('')
@@ -23,12 +24,13 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
     try {
       const data = await api.getSessionQueueState(sessionId)
       if (request !== revision.current || data.sessionId !== sessionId) return
+      setReadError(null)
       sessionKey.current = data.sessionKey
       setItems(data.items)
       setPaused(data.paused)
       setUncertain(data.uncertain)
     } catch (err) {
-      if (request === revision.current) setError(err instanceof Error ? err.message : 'Queue state unavailable.')
+      if (request === revision.current) setReadError(err instanceof Error ? err.message : 'Queue state unavailable.')
     }
   }, [sessionId])
 
@@ -46,7 +48,7 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
 
   const pendingItems = items.filter(i => i.status === 'pending')
 
-  if (!sessionId || (!pendingItems.length && !paused && !uncertain && !error)) return null
+  if (!sessionId || (!pendingItems.length && !paused && !uncertain && !error && !readError)) return null
 
   async function handleCancel(itemId: string) {
     if (!sessionId) return
@@ -114,6 +116,7 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
         </div>
       </div>
       <div className="flex flex-col gap-0.5">
+        {readError && <button type="button" onClick={() => void refresh()}>{readError} · Retry</button>}
         {error && (
           <div className="rounded-[var(--radius-sm)] bg-[color-mix(in_srgb,var(--system-red)_10%,transparent)] px-[var(--space-2)] py-[3px] text-[length:var(--text-caption2)] text-[var(--system-red)]">
             {error}

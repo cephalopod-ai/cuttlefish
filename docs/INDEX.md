@@ -99,6 +99,11 @@ those deliberate cases.
 
 ## Session and Audit Log Summaries
 
+A December 12 follow-up reviewed the repair commit, with additional regression
+cases for worktree loss, checkpoint dispatch, nested delegation and queue
+recovery. See [the test ledger](TEST_LEDGER.md) and local report
+`docs/audits/2026-12-12-cf26-patch-reaudit.md`.
+
 December 12 workflow review and repairs covered 35 findings across scheduling,
 review, board dispatch, delivery, management, file provenance and engine recovery.
 See [workflow controls](feature_inventory.md#workflow-and-recovery),

@@ -10,7 +10,8 @@ import type {
 import { ApprovalStateError, createApproval, getApproval, listApprovals, resolveApproval, resolveApprovalAsAutonomous } from "./approvals.js";
 import { enqueueQueueItem, getSession, initDb, insertMessage, patchSessionTransportMeta, updateSession } from "../sessions/registry.js";
 import type { ApiContext } from "./api/context.js";
-import { dispatchPendingWebQueueHeadForSessionKey, dispatchWebSessionRun } from "./api/session-dispatch.js";
+import { dispatchPendingWebQueueHeadForSessionKey } from "./api/session-dispatch.js";
+import { dispatchApprovedTurn } from "./approval-dispatch.js";
 import { emitCheckpointDecisionBestEffort, knowledgeRelayOptions } from "../knowledge/outbox-service.js";
 import { logger } from "../shared/logger.js";
 import type { GatewayPrincipal } from "./auth.js";
@@ -100,36 +101,40 @@ export function createCheckpoint(input: {
   payload: CheckpointPayload;
   pauseSession?: boolean;
 }, context: ApiContext): { checkpoint: Approval; session: Session | undefined } {
-  const session = getSession(input.sessionId);
-  if (!session) throw new Error(`session ${input.sessionId} not found`);
-  if (input.pauseSession !== false && session.status === "waiting") throw new ApprovalAuthorityError("Resolve the current wait before opening another pausing checkpoint");
-  const checkpoint = createApproval({
-    sessionId: input.sessionId,
-    type: "checkpoint",
-    payload: { ...input.payload, pauseSession: input.pauseSession !== false },
-  });
-  let updated = session;
-  if (input.pauseSession !== false) {
-    updated = updateSession(session.id, {
-      status: "waiting",
-      lastActivity: new Date().toISOString(),
-      lastError: `Waiting on human checkpoint: ${input.payload.decisionNeeded}`,
-    }) ?? session;
-    insertMessage(
-      session.id,
-      "notification",
-      `⏸️ Human checkpoint: ${input.payload.decisionNeeded}. ${input.payload.why}`,
-    );
-    updateSessionCheckpointMeta(session.id, {
-      checkpointId: checkpoint.id,
-      state: "pending",
-      updatedAt: new Date().toISOString(),
+  const result = initDb().transaction(() => {
+    const session = getSession(input.sessionId);
+    if (!session) throw new Error(`session ${input.sessionId} not found`);
+    if (input.pauseSession !== false && session.status === "waiting") throw new ApprovalAuthorityError("Resolve the current wait before opening another pausing checkpoint");
+    const checkpoint = createApproval({
+      sessionId: input.sessionId,
+      type: "checkpoint",
+      payload: { ...input.payload, pauseSession: input.pauseSession !== false },
     });
-    context.emit("session:updated", { sessionId: session.id });
-  }
+    let updated = session;
+    if (input.pauseSession !== false) {
+      updated = updateSession(session.id, {
+        status: "waiting",
+        lastActivity: new Date().toISOString(),
+        lastError: `Waiting on human checkpoint: ${input.payload.decisionNeeded}`,
+      }) ?? session;
+      insertMessage(
+        session.id,
+        "notification",
+        `⏸️ Human checkpoint: ${input.payload.decisionNeeded}. ${input.payload.why}`,
+      );
+      updateSessionCheckpointMeta(session.id, {
+        checkpointId: checkpoint.id,
+        state: "pending",
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return { checkpoint, session: getSession(session.id) ?? updated };
+  }).immediate();
+  const { checkpoint } = result;
+  if (input.pauseSession !== false) context.emit("session:updated", { sessionId: input.sessionId });
   context.emit("approval:created", { approvalId: checkpoint.id, sessionId: checkpoint.sessionId, type: "checkpoint" });
-  context.emit("checkpoint:created", { checkpointId: checkpoint.id, sessionId: checkpoint.sessionId });
-  return { checkpoint, session: updated };
+  context.emit("checkpoint:created", { checkpointId: checkpoint.id, sessionId: checkpoint.sessionId, pauseSession: input.pauseSession !== false });
+  return result;
 }
 
 function decisionPrompt(payload: JsonObject, decision: ApprovalDecision, overridePrompt: string | null): string | null {
@@ -148,6 +153,7 @@ function defaultResultingAction(
   payload: JsonObject,
   overridePrompt: string | null,
 ): CheckpointResultingAction {
+  if (payload.pauseSession === false && decision !== "deferred") return "record_only";
   const prompt = decisionPrompt(payload, decision, overridePrompt);
   if (decision === "rejected") return "stop_session";
   if (decision === "deferred") return "stay_paused";
@@ -323,7 +329,7 @@ export async function applyCheckpointDecision(
           ? "📝 Human checkpoint revised the plan. Resuming with human instructions."
           : "✅ Human checkpoint approved. Resuming session.",
     );
-    dispatchWebSessionRun(rolled, prompt!, engine, context.getConfig(), context, { queueItemId });
+    dispatchApprovedTurn(rolled, prompt!, engine, context, queueItemId!);
     await exportCheckpointDecision(resolved, rolled, context);
     context.emit("session:updated", { sessionId: session.id });
     context.emit("approval:resolved", { kind: "checkpoint", approvalId: resolved.id, sessionId: resolved.sessionId, state: resolved.state });
@@ -374,7 +380,7 @@ export async function applyCheckpointDecision(
   const current = getSession(session.id) ?? session;
   await exportCheckpointDecision(resolved, current, context);
   context.emit("session:updated", { sessionId: recorded.id });
-  context.emit("approval:resolved", { kind: "checkpoint", approvalId: resolved.id, sessionId: resolved.sessionId, state: resolved.state });
+  context.emit("approval:resolved", { kind: "checkpoint", pauseSession: checkpoint.payload.pauseSession !== false, approvalId: resolved.id, sessionId: resolved.sessionId, state: resolved.state });
   context.emit("checkpoint:resolved", { checkpointId: resolved.id, sessionId: resolved.sessionId, state: resolved.state, resultingAction });
   return { checkpoint: resolved, session: current };
 }

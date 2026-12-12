@@ -529,8 +529,13 @@ session `cwd`. An isolated implementation exports a run-specific patch
 before cleanup. Its artifact records the base commit and SHA-256 digest.
 The diff captures committed and uncommitted changes plus non-ignored new
 files. Ignored files and the contents of submodules need separate inspection.
-If export fails, inspect the retained worktree and its sibling `.retain`
-marker before manual cleanup. The reaper skips marked worktrees.
+Before a worker starts, the gateway writes a sibling `.retain` marker.
+If export fails or Git linkage is lost, inspect the retained worktree and
+preserve its contents before cleanup. Retained directories count toward the
+worktree limit even when the marker inside the checkout has disappeared.
+The reaper skips them. Explicit managed cleanup releases the sibling marker.
+If a directory was removed manually, reconcile any remaining marker before
+reusing that task and lane.
 
 A shared workspace has weaker attribution. Dirty starting state or a known
 overlap can leave only a summary or an omitted diff with a reason. A clean
@@ -544,9 +549,16 @@ lane's diff and metadata under `~/.cuttlefish/tmp/orchestration-dual-lane/<task>
 and removes the loser worktree. The selected winner worktree remains for manual
 inspection/integration.
 
+If one lane fails, the gateway exports run-specific patches from both
+returned lanes before removing their worktrees. A failed pair cannot be
+selected. If a worker throws before returning or export fails, inspect
+retained work before retrying.
+
 Selection checks patch digests against the comparison evidence. If a lane
 changed or an older manifest lacks evidence, inspect it and repeat comparison
 on a fresh run before integration. Direct apply also archives the other lane.
+Apply verifies the archive and its metadata. A subdirectory target is
+refused if Git would silently skip some of the reviewed changes.
 If cleanup stopped with `cleanupPending`, select the recorded winner again
 to verify the archive and finish cleanup. Application requires a clean base
 at the recorded commit. A pending apply blocks another attempt. Compare its

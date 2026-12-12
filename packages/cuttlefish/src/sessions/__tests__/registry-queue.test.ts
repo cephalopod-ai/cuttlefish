@@ -47,17 +47,14 @@ describe("registry/queue.ts — FSR-CF-007 atomic dispatch claim", () => {
     // Crash: the process dies here — markQueueItemCompleted() is never called,
     // and no "dispatched" checkpoint exists beyond the claim itself.
 
-    // Restart: boot-time recovery finds the orphaned 'running' row and hands
-    // it back to 'pending' so it isn't stranded forever.
+    // Restart quarantines the orphaned claim for operator reconciliation.
     const recovered = reg.recoverStaleQueueItems();
     expect(recovered).toBe(1);
     expect(reg.getQueueItem(itemId)?.status).toBe("uncertain");
     expect(reg.getQueueItem(itemId)?.startedAt).not.toBeNull();
     expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", transportMeta: { dispatchRecovery: { state: "uncertain" } } });
 
-    // Post-recovery, the item is claimable again exactly once — the new
-    // process becomes the sole owner of the (re)dispatch, matching the
-    // invariant proven above: at most one live claim ever exists at a time.
+    // The historical claim must never be replayed.
     expect(reg.markQueueItemRunning(itemId)).toBe(false);
   });
 
@@ -145,4 +142,24 @@ describe("registry/queue.ts — DAT-SESS-007 atomic position assignment", () => 
     const next = reg.getQueueItem(nextId);
     expect(next?.position).toBe(2);
   });
+});
+
+it("keeps earlier reconciliation history out of the next restart count", async () => {
+  const reg = await setup();
+  const session = makeSession(reg, "web:repeat-crash");
+  const interrupt = (prompt: string) => {
+    const id = reg.enqueueQueueItem(session.id, session.sessionKey, prompt);
+    reg.markQueueItemRunning(id);
+    reg.recoverStaleQueueItems();
+    return id;
+  };
+  const first = interrupt("first");
+  const { resumeSessionQueue } = await import("../../gateway/session-lifecycle-service.js");
+  const { SessionQueue } = await import("../queue.js");
+  const queue = new SessionQueue();
+  const ctx = { sessionManager: { getQueue: () => queue }, emit: vi.fn() } as any;
+  expect((await resumeSessionQueue(session.id, ctx, { kind: "admin" } as any)).statusCode).toBe(200);
+  interrupt("second");
+  expect(reg.uncertainQueueCount(session.id)).toBe(1);
+  expect(reg.getQueueItem(first)?.status).toBe("uncertain");
 });

@@ -416,3 +416,19 @@ it("requires fresh output and accounts for failed delegated work", async () => {
   registry.updateSession(child.id, { status: "error" });
   expect(await project()).toMatchObject({ status: { state: TaskState.TASK_STATE_FAILED }, artifacts: [] });
 });
+
+it("attributes a failed grandchild to its direct parent and drops superseded subtrees", async () => {
+  const root = registry.createSession({ engine: "codex", source: "a2a", sourceRef: "a2a:tree" });
+  const branch = registry.createSession({ engine: "codex", source: "web", sourceRef: "branch", parentSessionId: root.id });
+  const leaf = registry.createSession({ engine: "codex", source: "web", sourceRef: "leaf", parentSessionId: branch.id });
+  const task = { id: "tree", contextId: "tree", artifacts: [], history: [], metadata: {} } as unknown as Task;
+  const project = () => mapper.createA2ATaskProjector(apiContext() as never)(taskRecord(task, root.id));
+  registry.insertMessage(root.id, "assistant", "root answer");
+  registry.updateSession(leaf.id, { status: "error" });
+  expect((await project()).status?.state).toBe(TaskState.TASK_STATE_FAILED);
+  registry.updateSession(leaf.id, { status: "waiting" });
+  expect(() => mapper.admitA2AFollowUp(root.id)).toThrow();
+  registry.updateSession(root.id, { executionBoundary: { ...root.executionBoundary!, generation: "subsequent" } });
+  expect(() => mapper.admitA2AFollowUp(root.id)).not.toThrow();
+  expect((await project()).status?.state).toBe(TaskState.TASK_STATE_COMPLETED);
+});

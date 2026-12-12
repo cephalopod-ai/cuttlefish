@@ -116,6 +116,10 @@ export function cancelQueueItemForSession(itemId: string, sessionId: string, ses
 }
 
 export function uncertainQueueCount(sessionId: string): number {
+  const marker = getSession(sessionId)?.transportMeta?.dispatchRecovery;
+  if (!marker || typeof marker !== 'object' || Array.isArray(marker) || marker.state !== 'uncertain') return 0;
+  if (typeof marker.count === 'number') return marker.count;
+  // Legacy recovery markers had no per-incident count.
   return (initDb().prepare("SELECT COUNT(*) AS count FROM queue_items WHERE session_id = ? AND status = 'uncertain'")
     .get(sessionId) as { count: number }).count;
 }
@@ -177,10 +181,11 @@ export function listPausedQueueKeys(): string[] {
 export function recoverStaleQueueItems(): number {
   const db = initDb();
   return db.transaction(() => {
-    const rows = db.prepare("SELECT DISTINCT session_id AS id FROM queue_items WHERE status = 'running'").all() as Array<{ id: string }>;
+    const rows = db.prepare("SELECT session_id AS id, COUNT(*) AS count FROM queue_items WHERE status = 'running' GROUP BY session_id").all() as Array<{ id: string; count: number }>;
+    for (const row of rows) row.count += uncertainQueueCount(row.id);
     const result = db.prepare("UPDATE queue_items SET status = 'uncertain' WHERE status = 'running'").run();
     for (const row of rows) {
-      patchSessionTransportMeta(row.id, (meta) => ({ ...meta, dispatchRecovery: { state: 'uncertain' },
+      patchSessionTransportMeta(row.id, (meta) => ({ ...meta, dispatchRecovery: { state: 'uncertain', count: row.count },
         ...(meta.operatorDelegation && typeof meta.operatorDelegation === 'object' && !Array.isArray(meta.operatorDelegation)
           ? { operatorDelegation: { ...meta.operatorDelegation, state: 'revoked' } } : {}) }));
       updateSession(row.id, { status: 'waiting', lastError: 'Uncertain engine dispatch after gateway restart; reconcile effects before resuming the queue' });

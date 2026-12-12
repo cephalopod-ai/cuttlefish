@@ -93,9 +93,15 @@ function generatedFileArtifacts(session: NonNullable<ReturnType<typeof getSessio
 }
 
 function relatedSessionIds(rootSessionId: string, sessions: ReturnType<typeof listSessions>): string[] {
+  const byId = new Map(sessions.map(session => [session.id, session]));
   const children = new Map<string, string[]>();
   for (const session of sessions) {
     if (!session.parentSessionId) continue;
+    const parent = byId.get(session.parentSessionId);
+    // The generation belongs to the immediate edge. Dropping a stale edge
+    // also excludes its entire subtree from waits, activity and outcomes.
+    const generation = session.executionBoundary?.parentGeneration;
+    if (generation && parent?.executionBoundary && generation !== parent.executionBoundary.generation) continue;
     const group = children.get(session.parentSessionId) ?? [];
     group.push(session.id);
     children.set(session.parentSessionId, group);
@@ -124,10 +130,14 @@ function approvalPrompt(task: Task, sessionIds: string[]): Message | undefined {
   return agentMessage(task, `approval-${first.id}`, `Operator input is required for a pending ${first.type} approval.${detail}`);
 }
 
-export function admitA2AFollowUp(sessionId: string): void {
+export function taskNeedsInput(sessionId: string): boolean {
   const sessions = listSessions();
-  const ids = relatedSessionIds(sessionId, sessions);
-  if (ids.some(id => getSession(id)?.status === "waiting" || listApprovals({ state: "pending", sessionId: id }).length)) {
+  const related = new Set(relatedSessionIds(sessionId, sessions));
+  return sessions.some(s => related.has(s.id) && (s.status === "waiting" || listApprovals({ state: "pending", sessionId: s.id }).length > 0));
+}
+
+export function admitA2AFollowUp(sessionId: string): void {
+  if (taskNeedsInput(sessionId)) {
     throw new RequestMalformedError("Operator input required. Follow-up declined. Retry the same message after resolution.");
   }
 }
@@ -181,15 +191,14 @@ export function createA2ATaskProjector(context: ApiContext): A2ATaskProjector {
       return task;
     }
 
-    const jobState = buildSessionJobStateMap(sessions, context).get(session.id);
+    const activeTree = sessions.filter(candidate => related.has(candidate.id));
+    const jobState = buildSessionJobStateMap(activeTree, context).get(session.id);
     if (jobState === "working") {
       task.status = status(task, TaskState.TASK_STATE_WORKING, undefined, session.lastActivity);
       return task;
     }
-    const failedChild = sessions.find(child => child.id !== session.id && related.has(child.id)
-      && !child.transportMeta?.executionDepth && (child.status === "error" || child.status === "interrupted")
-      && !(session.executionBoundary && child.executionBoundary?.parentGeneration
-        && child.executionBoundary.parentGeneration !== session.executionBoundary.generation));
+    const failedChild = activeTree.find(child => child.id !== session.id
+      && !child.transportMeta?.executionDepth && (child.status === "error" || child.status === "interrupted"));
     if (failedChild || jobState === "failed" || session.status === "error" || session.status === "interrupted") {
       task.status = status(
         task,

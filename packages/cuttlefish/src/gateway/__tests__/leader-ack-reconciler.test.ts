@@ -607,3 +607,17 @@ it("surfaces an interrupted escalation without sending it twice", () => {
   expect(ack.readLeaderAckMeta(reg.getSession(child.id))).toMatchObject({ state: "needs_attention", escalation: "unknown" });
   expect(deps.dispatchEscalation).not.toHaveBeenCalled();
 });
+
+it("withdraws a queued reminder when the matching report is consumed first", async () => {
+  const { queueParentReport, acknowledgeConsumedReports } = await import("../../sessions/report-queue.js");
+  const parent = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:delayed-parent" });
+  const child = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:child", parentSessionId: parent.id });
+  ack.markLeaderAckPending(child, { reportKind: "result" });
+  const report = queueParentReport(parent, "report", reg.getSession(child.id)).id!;
+  const reminder = queueParentReport(parent, "reminder", reg.getSession(child.id), true).id!;
+  const follower = reg.enqueueQueueItem(parent.id, parent.sessionKey, "next task");
+  acknowledgeConsumedReports(reg.getQueueItem(report)!, parent);
+  expect(ack.readLeaderAckMeta(reg.getSession(child.id))?.consumedBy).toBe(report);
+  expect(reg.getQueueItem(reminder)?.status).toBe("cancelled");
+  expect(reg.getQueueItem(follower)?.status).toBe("pending");
+});
