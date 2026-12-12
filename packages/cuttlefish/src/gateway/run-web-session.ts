@@ -429,7 +429,10 @@ export async function runWebSession(
     };
 
     const lease = parseLeaseTransportMeta(currentSession.transportMeta);
-    const ttl = lease && context.orchestration?.runtime?.listLeases().find(entry => entry.leaseId === lease.leaseId)?.leaseDurationMs;
+    // A validation-only runtime can authorize the turn without exposing a
+    // lease inventory. Only heartbeat cadence needs that optional detail.
+    const ttl = lease && (runtime?.listLeases?.().find(entry => entry.leaseId === lease.leaseId)?.leaseDurationMs
+      ?? config.orchestration?.leaseDurationMs);
     const heartbeatMs = ttl ? Math.min(10_000, Math.max(1, Math.floor(ttl / 3))) : 10_000;
     let lastHeartbeatAt = 0;
     const runHeartbeat = setInterval(() => {
@@ -445,7 +448,7 @@ export async function runWebSession(
       const leaseMeta = parseLeaseTransportMeta(live.transportMeta);
       if (leaseMeta && context.orchestration?.runtime) {
         try {
-          context.orchestration.runtime.heartbeatLease(leaseMeta.leaseId, leaseMeta.coordinatorId);
+          context.orchestration.runtime.heartbeatLease?.(leaseMeta.leaseId, leaseMeta.coordinatorId);
         } catch (err) {
           logger.warn(`Orchestration heartbeat failed for session ${currentSession.id}: ${err instanceof Error ? err.message : err}`);
         }

@@ -9,7 +9,6 @@ import { randomUUID } from "node:crypto";
 import { TaskState, type Message, type Task } from "@a2a-js/sdk";
 import { RequestMalformedError, TaskNotCancelableError, TaskNotFoundError } from "@a2a-js/sdk/errors";
 import type { ApiContext } from "../gateway/api/context.js";
-import { listApprovals } from "../gateway/approvals.js";
 import { findServiceProvider } from "../gateway/org-services.js";
 import { scanOrg } from "../gateway/org.js";
 import { stopSession } from "../gateway/session-lifecycle-service.js";
@@ -19,7 +18,7 @@ import { getSession, getSessionBySessionKey, listChildSessions, patchSessionTran
 import { listAdvertisedA2AServices, type AdvertisedA2AService } from "./card.js";
 import { getA2AMaxArtifactBytes, getA2AMaxInputBytes, getA2APollIntervalMs, getConfiguredA2AClient, normalizeServiceName } from "./config.js";
 import { parseA2AInput, resolveA2AService } from "./content.js";
-import { latestAssistantMessage, canceledA2ATask, interruptedDispatchA2ATask } from "./task-mapper.js";
+import { taskNeedsInput, latestAssistantMessage, canceledA2ATask, interruptedDispatchA2ATask } from "./task-mapper.js";
 import type { SqliteA2ATaskStore } from "./store.js";
 
 const TERMINAL_STATES = new Set([
@@ -143,9 +142,7 @@ export class CuttlefishA2AExecutor implements AgentExecutor {
       const record = await this.store.getRecord(initial.id, requestContext.context);
       if (!record) throw new TaskNotFoundError(`Task not found: ${initial.id}`);
 
-      const pendingApproval = record.sessionId
-        ? sessionTree(record.sessionId).some((session) => session.status === "waiting" || listApprovals({ state: "pending", sessionId: session.id }).length > 0)
-        : false;
+      const pendingApproval = record.sessionId && taskNeedsInput(record.sessionId);
       if (pendingApproval) {
         if (record.initialMessageId === requestContext.userMessage.messageId) {
           eventBus.publish(AgentEvent.task(initial));

@@ -148,6 +148,13 @@ function resourceOptions(session: Session, item: QueueItem) {
   return { attachments };
 }
 
+function failUnavailableQueueEngine(session: Session, item: QueueItem): void {
+  const lastError = `Engine "${session.engine}" not available`;
+  if (!cancelQueueItem(item.id)) return;
+  updateSession(session.id, { status: "error", lastActivity: new Date().toISOString(), lastError });
+  if (item.dispatchAuthority?.mail) markEmailMessageRunFailed(item.dispatchAuthority.mail.id, lastError);
+}
+
 export async function resumePendingWebQueueItems(context: ApiContext): Promise<void> {
   if (context.getConfig().sessions?.autoResumeOnBoot !== true) return;
 
@@ -177,8 +184,7 @@ export async function resumePendingWebQueueItems(context: ApiContext): Promise<v
     const config = context.getConfig();
     const engine = context.sessionManager.getEngine(session.engine);
     if (!engine) {
-      cancelQueueItem(item.id);
-      updateSession(session.id, { status: "error", lastActivity: new Date().toISOString(), lastError: `Engine "${session.engine}" not available` });
+      failUnavailableQueueEngine(session, item);
       continue;
     }
 
@@ -233,12 +239,7 @@ async function dispatchPendingQueueItem(context: ApiContext, item: QueueItem): P
   const config = context.getConfig();
   const engine = context.sessionManager.getEngine(session.engine);
   if (!engine) {
-    cancelQueueItem(item.id);
-    updateSession(session.id, {
-      status: "error",
-      lastActivity: new Date().toISOString(),
-      lastError: `Engine "${session.engine}" not available`,
-    });
+    failUnavailableQueueEngine(session, item);
     return false;
   }
 
@@ -329,7 +330,13 @@ export function dispatchWebSessionRun(
           const current = getSession(session.id);
           const currentEngine = current && (context.ptyViewEngines?.[current.engine] === engine ? engine : context.sessionManager.getEngine(current.engine));
           if (!current || opts?.eligible?.() === false) return;
-          if (currentEngine && !admitSessionDispatch(current, prompt, currentEngine, context, { queueItemId: opts?.queueItemId, authority })) return;
+          if (!admitSessionDispatch(current, prompt, currentEngine ?? engine, context, { queueItemId: opts?.queueItemId, authority })) {
+            const mail = item?.dispatchAuthority?.mail;
+            if (item && mail && getQueueItem(item.id)?.status === "denied") {
+              markEmailMessageRunFailed(mail.id, getSession(session.id)?.lastError ?? "Dispatch denied");
+            }
+            return;
+          }
           const turn = opts?.beforeTurn ? opts.beforeTurn(current) : session;
           if (!turn) return;
           context.emit("session:started", { sessionId: session.id });

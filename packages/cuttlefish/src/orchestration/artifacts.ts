@@ -1,5 +1,5 @@
 import { safeWriteFile } from "../shared/safe-write.js";
-import { archiveLosingLane, commitSelection, patchDigest, verifiedPatch } from "./lane-selection.js";
+import { archiveLosingLane, commitSelection, patchDigest, verifiedPatch, verifyLaneArchive } from "./lane-selection.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -130,6 +130,7 @@ export function applyDualLaneWinner(opts: {
     try {
       patch = verifiedPatch(winner);
       if (!archive) archive = archiveLosingLane(manifest, loser);
+      verifyLaneArchive(loser, archive);
     } catch (error) {
       return { ok: false, reason: "conflict", message: String(error) };
     }

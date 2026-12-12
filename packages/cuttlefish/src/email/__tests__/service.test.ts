@@ -510,4 +510,11 @@ it("ties provider acceptance to one queue intent and leaves a waiting thread unt
   expect(() => acceptScreenedEmail(next, session.id, "next", [])).toThrow(/paused/);
   expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", lastError: "human decision" });
   expect(reg.listPendingQueueItems(sessionKey)).toHaveLength(1);
+  reg.updateSession(session.id, { status: "idle", lastError: null });
+  const { dispatchPendingWebQueueHeadForSessionKey } = await import("../../gateway/api/session-dispatch.js");
+  const { SessionQueue } = await import("../../sessions/queue.js");
+  const queue = new SessionQueue();
+  const ctx = { getConfig: () => ({}), sessionManager: { getEngine: () => undefined, getQueue: () => queue } } as any;
+  await dispatchPendingWebQueueHeadForSessionKey(ctx, sessionKey);
+  expect(getEmailMessage(message.id)).toMatchObject({ status: "error", sessionId: session.id, error: expect.stringContaining("not available") });
 });

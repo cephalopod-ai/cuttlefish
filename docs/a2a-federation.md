@@ -88,8 +88,10 @@ with a new `messageId`. Later repeats of the ambiguous ID replay that failed
 task. This applies to initial messages and follow-ups.
 
 Completion requires a fresh assistant response for the current turn. A failed
-delegated child in the current generation can fail the task. Internal review
-sessions are excluded from that child-failure check.
+delegated descendant in the current generation can fail the task. Each
+generation is matched to its immediate parent. Superseded branches are
+excluded from input checks and task projection. Internal review sessions
+are excluded from the descendant-failure check.
 
 Tasks that share an authenticated caller and A2A `contextId` retain the first
 linked Cuttlefish session as their canonical context root. Root selection and

@@ -7,15 +7,23 @@
   covers exported patches, selection, cleanup and interrupted apply.
 - A paired employee turn publishes its outcome after review. The session API
   reports the reviewer target, independence and degraded state. The parent
-  retains required changes in execution metadata. An outstanding change blocks a successful fallback.
+  retains required changes in execution metadata. An outstanding change blocks
+  a successful fallback. Approved checkpoint and model-fallback continuations
+  use the employee review path when eligible.
 - The session queue panel reads `GET /api/sessions/:id/queue?state=1` for
   session identity, items, pause state and uncertain recovery count. Omitting
   the query keeps the original array response. Authorized operators can still
-  see and resume a paused queue with no pending follower.
+  see and resume a paused queue with no pending follower. Restart counts
+  cover the current incident. A failed state read can be retried.
 - A deferred pausing checkpoint leaves a linked pending decision. Only the
   checkpoint that owns the wait can release it. A queued child report is
-  acknowledged against its delivery record. Unrelated turns cannot clear it.
+  acknowledged against its delivery record. This withdraws a pending reminder
+  for that exact report. Informational approvals and rejections default to
+  recording the decision. A competing model fallback must wait for the
+  active human checkpoint to be resolved.
 - Management conversations have separate global and project histories.
+  Refresh preserves loaded page boundaries. When a newer page has no overlap
+  with the previous one, use **Load older activity** to reconnect the history.
   Project assessments check both input and policy freshness and expose sample
   coverage. Pending approvals block deletion of their project tree.
 - [A2A follow-ups](a2a-federation.md) preserve retryable admission refusals.

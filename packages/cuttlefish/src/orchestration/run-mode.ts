@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import { saveImplementationPatch } from "./artifacts.js";
 import { z } from "zod";
 import { createSession, getSession, insertMessage, updateSession } from "../sessions/registry.js";
@@ -14,6 +13,8 @@ import { resolveLiveLeaseDurationMs } from "./runtime.js";
 import type { Allocation, Lease, QueueItem, ReviewPolicyExplanation, ReviewPolicySummary, RoleDefinition, Worker } from "./types.js";
 import {
   beginWorkspaceReview,
+  retainWorktreeOutput,
+  releaseWorktreeOutput,
   diffGitWorkspace,
   cleanupReviewBundle,
   type ReviewBase,
@@ -218,6 +219,7 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           implementation = implementationWorkspace = workspace;
           if (workspace.mode === "shared") workspace.base = beginWorkspaceReview(workspace.cwd, opts.context.getConfig());
         }
+        if (workspace.mode === "implementation_worktree") retainWorktreeOutput(workspace.handle, runId);
         const session = await runOrchestrationLeaseTurn({
           context: opts.context,
           mode: opts.mode,
@@ -239,9 +241,9 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
             workspace.frozenPatch = diffWorktree(handle);
             session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
               runId, lease.role, handle.baseRevision, workspace.frozenPatch, runtime.getStore()).path;
+            releaseWorktreeOutput(handle);
           } catch (error) {
             laneWorktrees.delete(handle.lane);
-            fs.writeFileSync(`${handle.path}.retain`, runId);
             throw new Error(`Could not export changes. Retained ${handle.path}: ${String(error)}`);
           }
         }
@@ -265,7 +267,6 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
         if (implementation?.mode === "implementation_worktree" && implementation.frozenPatch === undefined) {
           const handle = implementation.handle;
           laneWorktrees.delete(handle.lane);
-          fs.writeFileSync(`${handle.path}.retain`, runId);
           logger.warn(`Retained interrupted implementation at ${handle.path}`);
         }
         releaseLeaseSafely(runtime, lease);

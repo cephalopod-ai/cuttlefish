@@ -26,12 +26,14 @@ import {
 } from "./telemetry.js";
 import {
   cleanupWorktree,
+  retainWorktreeOutput,
+  releaseWorktreeOutput,
   createImplementationWorktree,
   diffWorktree,
   resolveTaskBaseCwd,
   type WorktreeHandle,
 } from "./worktree.js";
-import { persistDualLaneArtifacts } from "./artifacts.js";
+import { persistDualLaneArtifacts, saveImplementationPatch } from "./artifacts.js";
 import {
   beginOrchestrationRun,
   finalizeOrchestrationRunCompleted,
@@ -203,6 +205,7 @@ export async function runAllocatedDualLaneTask(opts: {
         cwd: lane.worktreePath ?? lane.worktree?.path ?? baseCwd,
         handle: requireLaneWorktree(lane),
       };
+      retainWorktreeOutput(workspace.handle, runId);
       const session = await runOrchestrationLeaseTurn({
         context: opts.context,
         mode: "dual_lane",
@@ -226,6 +229,13 @@ export async function runAllocatedDualLaneTask(opts: {
     }
 
     if (firstFailure) {
+      // A sibling failure precludes selection, but cannot discard the only
+      // copy of an implementation. Export both results before cleanup.
+      for (const lane of lanes) {
+        const handle = requireLaneWorktree(lane);
+        if (lane.session) lane.session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
+          runId, lane.role, handle.baseRevision, diffWorktree(handle), runtime.getStore()).path;
+      }
       finalizeOrchestrationRunFailed(runId, firstFailure.errorSummary);
       const failed: DualLaneRunResult = {
         ok: false,
@@ -281,14 +291,8 @@ export async function runAllocatedDualLaneTask(opts: {
   } catch (err) {
     if (runId) finalizeOrchestrationRunFailed(runId, err instanceof Error ? err.message : String(err));
     releaseRunningAllocationLeases(runtime, opts.allocation);
-    // CAS-CF-001: this catch also covers unrelated downstream I/O failures that
-    // happen AFTER both lanes have already completed (e.g. writing the manifest
-    // or persisting artifacts). Destroying a completed lane's worktree here would
-    // discard real, already-produced work over a failure that has nothing to do
-    // with the lane itself. Only clean up lanes that never finished; leave
-    // completed lanes' worktrees in place so their results remain recoverable
-    // (and the write can be retried) rather than being unrecoverably lost.
-    cleanupPreparedLanes(lanes, { skipCompleted: true });
+    // A worker may have written useful output even when dispatch or export threw.
+    cleanupPreparedLanes(lanes, { unstartedOnly: true });
     throw err;
   }
 }
@@ -502,15 +506,13 @@ function stripLaneWorktreeHandle(lane: DualLaneRunLane): DualLaneRunLane {
   };
 }
 
-function cleanupPreparedLanes(lanes: DualLaneRunLane[], opts: { skipCompleted?: boolean } = {}): void {
+function cleanupPreparedLanes(lanes: DualLaneRunLane[], opts: { unstartedOnly?: boolean } = {}): void {
   for (const lane of lanes) {
     if (!lane.worktree) continue;
-    // CAS-CF-001: a "completed" lane already produced real work. Callers that
-    // hit an unrelated failure after both lanes finished pass skipCompleted so
-    // that work isn't destroyed alongside genuinely unfinished lanes.
-    if (opts.skipCompleted && lane.state === "completed") continue;
+    if (opts.unstartedOnly && lane.state !== "prepared") continue;
     try {
       cleanupWorktree(lane.worktree);
+      releaseWorktreeOutput(lane.worktree);
     } catch (err) {
       logger.warn(`Dual-lane cleanup failed for ${lane.id} worktree ${lane.worktree.path}: ${err instanceof Error ? err.message : err}`);
     }

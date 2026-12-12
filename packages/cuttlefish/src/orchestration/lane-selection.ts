@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { safeWriteFile } from "../shared/safe-write.js";
 import { dualLaneArchiveDir, updateDualLaneManifest, type DualLaneManifest, type DualLaneManifestLane } from "./dual-lane-state.js";
-import { cleanupWorktree, patchWorktree } from "./worktree.js";
+import { cleanupWorktree, patchWorktree, releaseWorktreeOutput } from "./worktree.js";
 
 export function patchDigest(patch: string): string {
   return createHash("sha256").update(patch).digest("hex");
@@ -44,15 +44,25 @@ export function commitSelection(manifest: DualLaneManifest, winner: DualLaneMani
   return finishArchivedCleanup(updated, loser, archive);
 }
 
+export function verifyLaneArchive(loser: DualLaneManifestLane, archive: NonNullable<DualLaneManifestLane["archive"]>) {
+  const metadata = JSON.parse(fs.readFileSync(archive.metadataPath, "utf8"));
+  if (metadata.lane !== loser.id || metadata.sessionId !== loser.session.sessionId
+    || metadata.baseRevision !== loser.worktree.baseRevision || metadata.patchDigest !== loser.patchDigest
+    || patchDigest(fs.readFileSync(archive.diffPath, "utf8")) !== loser.patchDigest) {
+    throw new Error("Archived work does not match the selected lane receipt");
+  }
+}
+
 export function finishArchivedCleanup(manifest: DualLaneManifest, loser: DualLaneManifestLane,
   archive: NonNullable<DualLaneManifestLane["archive"]>) {
-  if (manifest.archivedLane !== loser.id || manifest.selectedLane === loser.id
-    || patchDigest(fs.readFileSync(archive.diffPath, "utf8")) !== loser.patchDigest) {
+  verifyLaneArchive(loser, archive);
+  if (manifest.archivedLane !== loser.id || manifest.selectedLane === loser.id) {
     throw new Error("Archived work does not match the selected lane receipt");
   }
   if (fs.existsSync(loser.worktree.path)) {
     verifiedPatch(loser);
     cleanupWorktree(loser.worktree);
   }
+  releaseWorktreeOutput(loser.worktree);
   return updateDualLaneManifest({ ...manifest, cleanupPending: false });
 }

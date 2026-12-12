@@ -9,6 +9,12 @@
   supplies it. Dispatch requires a verified subscription and native sandbox.
 
 ### Fixed
+- Protected worktree output before dispatch, preserved the other lane's work
+  after a failure, and refused partial Git application and inconsistent archives.
+- Kept approval resumes on the employee review path, preserved active waits
+  and withdrew pending reminders for reports already consumed.
+- Corrected nested delegation outcomes, failed mail replay, recovery counts
+  and missing messages at the boundary between feed pages.
 - Scheduler claims, retries, lease stops and board assignment checks now
   follow the active work. Reviewed employee turns publish after the verdict.
 - Child reports track the specific delivery. Paused mail and A2A follow-ups
