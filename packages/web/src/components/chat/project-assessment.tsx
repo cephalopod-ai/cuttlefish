@@ -25,6 +25,10 @@ export function ProjectAssessment({ projectId }: { projectId: string }) {
     onSuccess: (result) => client.setQueryData(queryKey, result),
   })
   const view = query.data
+  if (query.error) return <p role="alert" className="p-3 text-sm text-destructive">
+    Could not read the Program Manager assessment. {query.error.message}{" "}
+    <Button size="sm" variant="outline" onClick={() => void query.refetch()}>Retry</Button>
+  </p>
   if (!view) return null
 
   return (
@@ -39,11 +43,16 @@ export function ProjectAssessment({ projectId }: { projectId: string }) {
         {view.facts.sessions} sessions, {view.facts.working} working, {view.facts.needsAttention} need attention,
         {" "}{view.facts.blockedTickets} of {view.facts.linkedTickets} linked tickets blocked
       </p>
+      {view.coverage ? <p className="text-muted-foreground">
+        Current sample includes {view.coverage.sessionsSampled} of {view.facts.sessions} sessions and{" "}
+        {view.coverage.ticketsSampled} of {view.facts.linkedTickets} tickets.
+        {view.coverage.unavailableBoards ? ` Unavailable boards: ${view.coverage.unavailableBoards}.` : null}
+      </p> : null}
       {run.error ? <p role="alert" className="text-destructive">{run.error.message}</p> : null}
       {view.latest ? (
         <div role="status" className="mt-1">
           {view.current ? (view.latest.recommendation ? recommendations[view.latest.recommendation] : null)
-            : <p>Project state changed. Run a new assessment for a current recommendation.</p>}
+            : <p>Project state changed or the policy no longer matches. Run a new assessment for a current recommendation.</p>}
           <ManagementAssessmentDetails assessment={view.latest} />
         </div>
       ) : null}

@@ -1,4 +1,5 @@
 import type { IncomingMessage as HttpRequest, ServerResponse } from "node:http";
+import { currentRunIdOf } from "../../run-ledger/index.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,6 +9,7 @@ import { readFileUnderPolicy } from "./read-security.js";
 import { logger } from "../../shared/logger.js";
 import {
   getFilesByIds,
+  getSession,
   insertMessage,
   setFilePath,
   updateArtifactMetadata,
@@ -100,7 +102,7 @@ async function finalizeAttachment(
     open: false,
     sessionId,
     artifactKind: opts.artifactKind ?? "manual",
-    producingRunId: opts.artifactKind === "generated" ? sessionId : null,
+    producingRunId: opts.artifactKind === "generated" ? currentRunIdOf(getSession(sessionId) ?? { transportMeta: null }) ?? sessionId : null,
     sourceUrl: opts.sourceUrl ?? null,
     sourcePath: opts.sourcePath ?? null,
     tags: opts.tags,

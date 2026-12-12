@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import type { CollaborationFeedItem, CollaborationSendRequest, ProjectTreeNode } from "@cuttlefish/contracts"
 import { AlertTriangle, Filter, RefreshCw, Trash2, Users, X } from "lucide-react"
@@ -21,19 +21,7 @@ function mergeFeedItems(older: CollaborationFeedItem[], latest: CollaborationFee
   return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))
 }
 
-export function CollaborationPane({
-  lane,
-  projectRootSessionId,
-  sessionFilterId,
-  inspectorOpen,
-  connectionSeq,
-  onInspectSession,
-  onCloseInspector,
-  onInvalidProject,
-  onInvalidSessionFilter,
-  onOpenUnderlyingSession,
-  onProjectDeleted,
-}: {
+type CollaborationPaneProps = {
   lane: "team" | "management"
   projectRootSessionId: string | null
   sessionFilterId: string | null
@@ -45,11 +33,32 @@ export function CollaborationPane({
   onInvalidSessionFilter: () => void
   onOpenUnderlyingSession: (sessionId: string) => void
   onProjectDeleted: (sessionIds: string[]) => void
-}) {
+}
+
+export function CollaborationPane(props: CollaborationPaneProps) {
+  const scope = JSON.stringify([props.lane, props.projectRootSessionId, props.sessionFilterId])
+  return <ScopedCollaborationPane key={scope} {...props} />
+}
+
+function ScopedCollaborationPane({
+  lane,
+  projectRootSessionId,
+  sessionFilterId,
+  inspectorOpen,
+  connectionSeq,
+  onInspectSession,
+  onCloseInspector,
+  onInvalidProject,
+  onInvalidSessionFilter,
+  onOpenUnderlyingSession,
+  onProjectDeleted,
+}: CollaborationPaneProps) {
   const qc = useQueryClient()
   const { data: org } = useOrg()
   const [olderItems, setOlderItems] = useState<CollaborationFeedItem[]>([])
-  const [olderCursor, setOlderCursor] = useState<string | null>(null)
+  const [pageCursor, setPageCursor] = useState<string | null | undefined>()
+  const [pageError, setPageError] = useState<string | null>(null)
+  const pendingPage = useRef(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [announcement, setAnnouncement] = useState("")
   const [projectionWarning, setProjectionWarning] = useState<string | null>(null)
@@ -76,14 +85,9 @@ export function CollaborationPane({
     enabled: lane === "management",
   })
 
-  useEffect(() => {
-    setOlderItems([])
-    setOlderCursor(null)
-    setProjectionWarning(null)
-  }, [lane, projectRootSessionId, sessionFilterId])
-  useEffect(() => {
-    if (feedQuery.data) setOlderCursor(feedQuery.data.nextCursor)
-  }, [feedQuery.data])
+  // Once pagination begins, a refresh of the newest page must not reset
+  // the oldest cursor, including the explicit null at the end of history.
+  const olderCursor = pageCursor === undefined ? feedQuery.data?.nextCursor : pageCursor
   useEffect(() => {
     if (treeQuery.error && (treeQuery.error as Error).message.toLowerCase().includes("not found")) onInvalidProject()
   }, [treeQuery.error, onInvalidProject])
@@ -116,15 +120,21 @@ export function CollaborationPane({
   }, [employeeById, treeQuery.data?.project.participantIds])
 
   async function loadOlder() {
-    if (!olderCursor || loadingOlder) return
+    if (!olderCursor || pendingPage.current) return
+    pendingPage.current = true
+    setPageError(null)
+    setPageCursor(olderCursor)
     setLoadingOlder(true)
     try {
       const page = lane === "team"
         ? await api.getProjectFeed(projectRootSessionId!, { cursor: olderCursor, sessionId: sessionFilterId, limit: 100 })
         : await api.getManagementFeed({ cursor: olderCursor, projectRootSessionId, limit: 100 })
       setOlderItems((current) => mergeFeedItems(page.items, current))
-      setOlderCursor(page.nextCursor)
+      setPageCursor(page.nextCursor)
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : "Could not load older activity")
     } finally {
+      pendingPage.current = false
       setLoadingOlder(false)
     }
   }
@@ -189,7 +199,7 @@ export function CollaborationPane({
       <CollaborationFeed
         items={items}
         loading={feedQuery.isLoading}
-        error={feedQuery.error instanceof Error ? feedQuery.error.message : null}
+        error={pageError ?? (feedQuery.error instanceof Error ? feedQuery.error.message : null)}
         hasOlder={Boolean(olderCursor)}
         loadingOlder={loadingOlder}
         onLoadOlder={() => void loadOlder()}

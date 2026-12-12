@@ -67,6 +67,15 @@ export function sessionDispatchDenial(session: Session, prompt: string, engine: 
     const source = getSession(authority.sourceSessionId);
     if (!source || source.parentSessionId !== session.id || source.transportMeta?.latestRunId !== authority.sourceRunId || source.executionBoundary?.cancelled) return "Callback does not match the current child attempt";
   }
+  for (const report of authority?.reports ?? []) {
+    const child = getSession(report.childId);
+    const ack = child?.transportMeta?.leaderAck;
+    if (!child || child.parentSessionId !== session.id || child.executionBoundary?.cancelled
+      || (child.transportMeta?.latestRunId ?? null) !== report.runId
+      || !ack || typeof ack !== "object" || Array.isArray(ack) || (ack.reportId ?? ack.reportedAt) !== report.reportId) {
+      return "Report does not match the current child attempt";
+    }
+  }
   if (authority?.decision) {
     const decision = authority.decision;
     const approval = getApprovalRecord(decision.approvalId);

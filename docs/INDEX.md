@@ -99,6 +99,13 @@ those deliberate cases.
 
 ## Session and Audit Log Summaries
 
+December 12 workflow review and repairs covered 35 findings across scheduling,
+review, board dispatch, delivery, management, file provenance and engine recovery.
+See [workflow controls](feature_inventory.md#workflow-and-recovery),
+[worktree recovery](orchestration/README.md#worktrees), [management assessments](management-decisions.md)
+and [validation evidence](TEST_LEDGER.md). The local summaries are
+`docs/audits/122026-audit-summary.md` and `docs/logs/session/122026-session-summary.md`.
+
 November 25 Muse integration audit: two review passes over every change since
 the November 1 audit, checked against the MSP schema exported from the installed
 Muse 1.4.25 and against its launcher. Eleven Muse defects and one pre-existing

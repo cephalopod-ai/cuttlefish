@@ -32,3 +32,12 @@ describe("Program Manager assessment", () => {
     expect(api.assessProject).toHaveBeenCalledWith("project")
   })
 })
+
+it("exposes an initial read failure and allows retry", async () => {
+  api.getProjectAssessment.mockRejectedValueOnce(new Error("read failed")).mockResolvedValue(base)
+  const client = new QueryClient()
+  render(<QueryClientProvider client={client}><ProjectAssessment projectId="unavailable" /></QueryClientProvider>)
+  expect((await screen.findByRole("alert")).textContent).toContain("read failed")
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(await screen.findByRole("button", { name: "Assess project" })).toBeTruthy()
+})

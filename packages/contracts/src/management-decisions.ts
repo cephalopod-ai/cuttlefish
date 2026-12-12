@@ -64,6 +64,7 @@ export interface ManagementAssessment {
   role: DecisionRole;
   rubricVersion: string;
   stateRevision: string;
+  policyRevision?: string;
   evaluatedAt: string;
   mode: DecisionPolicy["mode"];
   status: "answered" | "abstained" | "unavailable" | "disagreement" | "deterministic" | "stale";
@@ -78,7 +79,8 @@ export interface ProjectAssessmentView {
   latest: ManagementAssessment | null;
   lastSuccessfulAt: string | null;
   facts: { sessions: number; working: number; needsAttention: number; linkedTickets: number; blockedTickets: number };
-  /** Current project snapshot matches the material previously assessed. */
+  coverage?: { sessionsSampled: number; ticketsSampled: number; unavailableBoards: number };
+  /** Both the project snapshot and decision policy match the assessment. */
   current: boolean;
   assessmentCount: number;
   fallbackCount: number;

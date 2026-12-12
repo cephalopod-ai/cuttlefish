@@ -410,6 +410,8 @@ export const api = {
   },
   sttUpdateConfig: (languages: string[]) =>
     put<{ status: string; languages: string[] }>("/api/stt/config", { languages }),
+  getSessionQueueState: (id: string) =>
+    get<{ items: QueueItem[]; paused: boolean; uncertain: number; sessionId: string; sessionKey: string }>(`/api/sessions/${id}/queue?state=1`),
   getSessionQueue: (id: string) =>
     get<QueueItem[]>(`/api/sessions/${id}/queue`),
   cancelQueueItem: (sessionId: string, itemId: string) =>

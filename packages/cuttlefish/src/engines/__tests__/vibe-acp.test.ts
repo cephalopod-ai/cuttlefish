@@ -24,7 +24,9 @@ function fakeServer(onMessage?: (msg: Record<string, unknown>) => void) {
       if (msg.method === "initialize") reply({ protocolVersion: 1 });
       else if (msg.method === "session/new")
         reply({ sessionId: "V1", models: { currentModelId: "mistral-medium-3.5", availableModels: [] } });
-      else if (msg.method === "session/load") reply({});
+      else if (msg.method === "session/load" && (msg.params as { sessionId: string }).sessionId === "gone") {
+        fromServer.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "session expired" } }) + "\n");
+      } else if (msg.method === "session/load") reply({});
       else if (msg.method === "session/set_mode") reply({});
       else if (msg.method === "session/prompt") {
         const sid = ((msg.params as Record<string, unknown>)?.sessionId as string) ?? "V1";
@@ -76,6 +78,30 @@ describe("VibeAcpEngine.run", () => {
     await eng.run({ prompt: "user question", cwd: "/tmp", sessionId: "sys-1", systemPrompt: "PERSONA-XYZ" });
     expect(capturedPromptText).toContain("PERSONA-XYZ");
     expect(capturedPromptText).toContain("user question");
+  });
+
+  it("initializes a replacement ACP session exactly once after load fails", async () => {
+    let capturedPromptText = "";
+
+    class SysPromptEngine extends VibeAcpEngine {
+      protected spawnProc() {
+        const rpc = fakeServer((msg) => {
+          if (msg.method === "session/prompt") {
+            const params = msg.params as Record<string, unknown>;
+            const arr = params?.prompt as Array<{ text: string }> | undefined;
+            capturedPromptText = arr?.[0]?.text ?? "";
+          }
+        });
+        return { rpc, killProc: () => {}, isAliveProc: () => true, onExit: (_cb: () => void) => {}, onError: (_cb: (e: Error) => void) => {} };
+      }
+    }
+
+    const eng = new SysPromptEngine();
+    await eng.run({ prompt: "user question", cwd: "/tmp", sessionId: "sys-1", resumeSessionId: "gone", systemPrompt: "PERSONA-XYZ" });
+    expect(capturedPromptText).toContain("PERSONA-XYZ");
+    expect(capturedPromptText).toContain("user question");
+    await eng.run({ prompt: "follow-up", cwd: "/tmp", sessionId: "sys-1", systemPrompt: "PERSONA-XYZ" });
+    expect(capturedPromptText).toBe("follow-up");
   });
 
   it("resolves with error (not hangs) when handshake times out", async () => {

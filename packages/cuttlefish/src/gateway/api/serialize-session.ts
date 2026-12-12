@@ -25,6 +25,9 @@ function extractExecutionRunState(session: Session): ExecutionRunState | null {
     reviewContext: meta["executionReviewContext"] === "diff" || meta["executionReviewContext"] === "summary_only"
       ? meta["executionReviewContext"]
       : undefined,
+    reviewIndependence: typeof meta.executionReviewIndependence === "string" ? meta.executionReviewIndependence : undefined,
+    reviewerEngine: typeof meta.executionReviewerEngine === "string" ? meta.executionReviewerEngine : undefined,
+    reviewerModel: typeof meta.executionReviewerModel === "string" ? meta.executionReviewerModel : undefined,
     reviewContextReason: typeof meta["executionReviewContextReason"] === "string" ? meta["executionReviewContextReason"] : undefined,
   };
 }

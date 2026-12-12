@@ -10,7 +10,6 @@ import {
   createSession,
   getOrCreateSessionBySessionKey,
   insertCommunicationEvent,
-  patchSessionTransportMeta,
   type CommunicationEventInput,
 } from "../sessions/registry.js";
 import { HR_EMPLOYEE_NAME, HR_SESSION_KEY } from "../gateway/org-policy.js";
@@ -93,7 +92,7 @@ function createManagementSession(
   input: CollaborationDispatchInput,
 ): { session: Session; created: boolean } {
   const isHr = profile.employee === HR_EMPLOYEE_NAME;
-  const sessionKey = isHr ? HR_SESSION_KEY : target.sessionKey ?? `web:management:${target.recipientId}:${randomUUID()}`;
+  const sessionKey = isHr && !input.projectRootSessionId && !target.sessionKey ? HR_SESSION_KEY : target.sessionKey ?? `web:management:${target.recipientId}:${randomUUID()}`;
   const opts = {
     engine: profile.engine,
     model: profile.model,
@@ -142,11 +141,13 @@ export async function dispatchCollaborationMessage(
     if (!input.context.sessionManager.getEngine(profile!.engine)) {
       return { recipientId: target.recipientId, state: "unavailable", error: `Engine "${profile!.engine}" is unavailable` };
     }
-    const session = target.session ?? createManagementSession(target, profile!, input).session;
-    if (input.lane === "management" && input.projectRootSessionId && target.session) {
-      patchSessionTransportMeta(session.id, { managementProjectRootSessionId: input.projectRootSessionId });
-    }
+    let session: Session | undefined;
     try {
+      session = target.session ?? createManagementSession(target, profile!, input).session;
+      if (input.lane === "management" && input.ingressOrigin !== "peer"
+        && (session.transportMeta?.managementProjectRootSessionId ?? null) !== (input.projectRootSessionId ?? null)) {
+        throw new Error("Management session belongs to a different project");
+      }
       await input.beforeDispatch?.({ session, target });
       const result = await (input.dispatchTurn ?? continueSession)({
         sessionId: session.id,
@@ -173,7 +174,7 @@ export async function dispatchCollaborationMessage(
     } catch (error) {
       return {
         recipientId: target.recipientId,
-        sessionId: session.id,
+        sessionId: session?.id,
         state: "failed",
         error: error instanceof Error ? error.message : String(error),
       };

@@ -1,10 +1,16 @@
+import { randomUUID } from "node:crypto";
 import type { Session } from "../shared/types.js";
 import { patchSessionTransportMeta } from "./registry.js";
 
+type ContactOutcome = "attempted" | "accepted" | "failed" | "unknown" | "suppressed";
 const META_KEY = "leaderAck";
 
 export interface LeaderAckMeta {
-  state: "pending" | "acknowledged" | "escalated";
+  state: "pending" | "acknowledged" | "escalated" | "suppressed" | "escalating" | "needs_attention";
+  reportId?: string;
+  consumedBy?: string;
+  reminder?: ContactOutcome;
+  escalation?: ContactOutcome;
   parentSessionId: string;
   leaderSessionId: string;
   leaderName: string | null;
@@ -52,13 +58,18 @@ export function readLeaderAckMeta(session: Pick<Session, "transportMeta"> | null
   if (!isRecord(meta)) return null;
   const raw = meta[META_KEY];
   if (!isRecord(raw)) return null;
-  if (raw.state !== "pending" && raw.state !== "acknowledged" && raw.state !== "escalated") return null;
+  if (raw.state !== "pending" && raw.state !== "acknowledged" && raw.state !== "escalated" && raw.state !== "suppressed"
+    && raw.state !== "escalating" && raw.state !== "needs_attention") return null;
   if (typeof raw.parentSessionId !== "string" || !raw.parentSessionId.trim()) return null;
   if (typeof raw.leaderSessionId !== "string" || !raw.leaderSessionId.trim()) return null;
   if (raw.reportKind !== "result" && raw.reportKind !== "error") return null;
   if (typeof raw.reportedAt !== "string" || !raw.reportedAt.trim()) return null;
   return {
     state: raw.state,
+    reportId: typeof raw.reportId === "string" ? raw.reportId : raw.reportedAt,
+    consumedBy: typeof raw.consumedBy === "string" ? raw.consumedBy : undefined,
+    reminder: raw.reminder as ContactOutcome | undefined,
+    escalation: raw.escalation as ContactOutcome | undefined,
     parentSessionId: raw.parentSessionId,
     leaderSessionId: raw.leaderSessionId,
     leaderName: typeof raw.leaderName === "string" && raw.leaderName.trim() ? raw.leaderName : null,
@@ -95,6 +106,7 @@ export function markLeaderAckPending(
   patchSessionTransportMeta(session.id, {
     [META_KEY]: {
       state: "pending",
+      reportId: randomUUID(),
       parentSessionId: session.parentSessionId,
       leaderSessionId: input.leaderSessionId?.trim() || session.parentSessionId,
       leaderName: input.leaderName?.trim() || null,
@@ -113,7 +125,7 @@ export function markLeaderAckPending(
   });
 }
 
-export function markLeaderAckReminderSent(
+export function beginLeaderReminder(
   sessionId: string,
   existing: Pick<Session, "transportMeta"> | null | undefined,
   input?: { now?: string },
@@ -123,6 +135,7 @@ export function markLeaderAckReminderSent(
   patchSessionTransportMeta(sessionId, {
     [META_KEY]: {
       ...current,
+      reminder: "attempted",
       contactAttemptCount: (current.contactAttemptCount ?? 1) + 1,
       lastContactAttemptAt: input?.now ?? new Date().toISOString(),
     },
@@ -132,6 +145,7 @@ export function markLeaderAckReminderSent(
 
 export function acknowledgeLeaderAck(sessionId: string, existing: Pick<Session, "transportMeta"> | null | undefined, input?: {
   acknowledgedBy?: string | null;
+  consumedBy?: string;
   now?: string;
 }): boolean {
   const current = readLeaderAckMeta(existing);
@@ -140,6 +154,7 @@ export function acknowledgeLeaderAck(sessionId: string, existing: Pick<Session, 
     [META_KEY]: {
       ...current,
       state: "acknowledged",
+      ...(input?.consumedBy ? { consumedBy: input.consumedBy } : {}),
       acknowledgedAt: input?.now ?? new Date().toISOString(),
       acknowledgedBy: input?.acknowledgedBy?.trim() || current.leaderName || current.leaderSessionId,
     },
@@ -147,7 +162,7 @@ export function acknowledgeLeaderAck(sessionId: string, existing: Pick<Session, 
   return true;
 }
 
-export function markLeaderAckEscalated(sessionId: string, existing: Pick<Session, "transportMeta"> | null | undefined, input: {
+export function beginLeaderEscalation(sessionId: string, existing: Pick<Session, "transportMeta"> | null | undefined, input: {
   escalatedTo: string;
   now?: string;
 }): boolean {
@@ -156,7 +171,8 @@ export function markLeaderAckEscalated(sessionId: string, existing: Pick<Session
   patchSessionTransportMeta(sessionId, {
     [META_KEY]: {
       ...current,
-      state: "escalated",
+      state: "escalating",
+      escalation: "attempted",
       escalatedAt: input.now ?? new Date().toISOString(),
       escalatedTo: input.escalatedTo,
       escalationCount: (current.escalationCount ?? 0) + 1,

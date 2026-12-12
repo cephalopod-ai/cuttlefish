@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Session } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
-import { readBoardArray, writeBoardTickets, type BoardTicket } from "./board-service.js";
+import { boardLock, readBoardArray, writeBoardTickets, writeBoardTicketsWithinLock, type BoardTicket } from "./board-service.js";
 import { findBoardTicketForSession } from "./ticket-session-resolver.js";
 
 /**
@@ -86,17 +86,29 @@ function terminalBoardStateForSession(session: Session | undefined): {
  * Upsert a board ticket for a session lifecycle event. Returns true if a board was
  * written. Exported for tests; wired into the gateway emitter in server.ts.
  */
+const delayed = new Map<string, () => void>();
+
 export function syncBoardForEvent(event: string, payload: unknown, deps: BoardSyncDeps): boolean {
-  const HANDLED = ["session:started", "session:completed", "session:fallback-required", "approval:resolved"];
+  return projectBoardEvent(event, payload, deps);
+}
+
+function projectBoardEvent(event: string, payload: unknown, deps: BoardSyncDeps, held?: string): boolean {
+  const HANDLED = ["session:started", "session:completed", "session:fallback-required", "approval:resolved", "checkpoint:created", "session:interrupted"];
   if (!HANDLED.includes(event)) return false;
   const now = deps.now?.() ?? Date.now();
   const p = (payload ?? {}) as {
-    sessionId?: string; employee?: string | null; title?: string | null; state?: string;
+    kind?: string; employeeRunId?: string; sessionId?: string; employee?: string | null; title?: string | null; state?: string;
   };
   const sessionId = p.sessionId;
   if (!sessionId) return false;
 
   const session = deps.getSession(sessionId);
+  if (event === "approval:resolved" && p.kind !== "fallback" && p.kind !== "checkpoint") return false;
+  if (event === "checkpoint:created" && session?.status !== "waiting") return false;
+  if (event === "session:interrupted" && session?.status !== "interrupted") return false;
+  if (event === "session:completed" && (p as { preempted?: boolean }).preempted) return false;
+  if (p.employeeRunId && p.employeeRunId !== session?.transportMeta?.employeeRunId) return false;
+  if (event === "session:completed" && session?.status === "running" && !(p as { stalled?: boolean }).stalled) return false;
   const employee = session?.employee ?? p.employee ?? null;
   if (!employee) return false; // not an employee/worker job — don't ticket it
 
@@ -109,6 +121,22 @@ export function syncBoardForEvent(event: string, payload: unknown, deps: BoardSy
   const boardPath = path.join(deps.orgDir, dept, "board.json");
   if (!fs.existsSync(boardPath)) return false; // department hasn't opted into a board
 
+  if (held !== boardPath && boardLock.isLocked(boardPath)) {
+    const key = JSON.stringify([boardPath, sessionId]);
+    const pending = delayed.has(key);
+    const attempt = session?.transportMeta?.latestRunId;
+    delayed.set(key, () => {
+      const live = deps.getSession(sessionId);
+      if (!live || live.transportMeta?.latestRunId !== attempt) return;
+      projectBoardEvent(event, payload, deps, boardPath);
+    });
+    if (!pending) void boardLock.withLock(boardPath, async () => {
+      const latest = delayed.get(key);
+      delayed.delete(key);
+      latest?.();
+    }).catch(err => logger.warn(`[board-sync] reconciliation failed: ${String(err)}`));
+    return false;
+  }
   let tickets: BoardTicket[] | null;
   try {
     tickets = readBoardArray(deps.orgDir, dept);
@@ -125,7 +153,10 @@ export function syncBoardForEvent(event: string, payload: unknown, deps: BoardSy
   // decision shows as "blocked" (not invisibly idle), and clears when resolved.
   let status: BoardTicket["status"];
   let note: string;
-  if (event === "session:started") {
+  if (session?.status === "waiting" || session?.transportMeta?.executionPhase === "delegating") {
+    status = "blocked";
+    note = "waiting for input or delegated work";
+  } else if (event === "session:started") {
     status = "in_progress";
     note = "running";
   } else if (event === "session:fallback-required") {
@@ -133,18 +164,27 @@ export function syncBoardForEvent(event: string, payload: unknown, deps: BoardSy
     note = "waiting on human (model-fallback approval)";
   } else if (event === "approval:resolved") {
     const terminal = terminalBoardStateForSession(session);
-    if (terminal) {
+    if (p.kind === "checkpoint" && session?.status === "running") {
+      status = "in_progress";
+      note = "running";
+    } else if (p.kind === "checkpoint" && p.state !== "approved") {
+      status = "blocked";
+      note = "checkpoint requires attention";
+    } else if (p.state === "approved" && (session?.transportMeta?.modelFallback as {status?: string})?.status === "queued_on_fallback") {
+      status = "in_progress";
+      note = "fallback queued";
+    } else if (terminal) {
       status = terminal.status;
       note = terminal.note;
     } else if (p.state === "approved") {
       status = "in_progress";
       note = "running (fallback approved)";
     } else {
-      status = "done";
+      status = "blocked";
       note = "stopped (fallback rejected)";
     }
   } else {
-    const failed = Boolean((payload as { error?: unknown; stalled?: unknown })?.error || (payload as { stalled?: unknown })?.stalled || session?.status === "error");
+    const failed = Boolean((payload as { error?: unknown; stalled?: unknown })?.error || (payload as { stalled?: unknown })?.stalled || session?.status === "error" || session?.status === "interrupted");
     status = failed ? "blocked" : "done";
     note = failed ? "failed - see session" : "completed";
   }
@@ -180,7 +220,8 @@ export function syncBoardForEvent(event: string, payload: unknown, deps: BoardSy
   try {
     // Atomic + fsync (born-safe for F1/F2). No audit: board sync is high-churn
     // and would flood the ledger; the board itself is derived, not canonical.
-    writeBoardTickets(deps.orgDir, dept, tickets);
+    if (held === boardPath) writeBoardTicketsWithinLock(deps.orgDir, dept, tickets);
+    else writeBoardTickets(deps.orgDir, dept, tickets);
   } catch (err) {
     logger.warn(`[board-sync] failed to write ${dept}/board.json: ${err instanceof Error ? err.message : String(err)}`);
     return false;

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { saveImplementationPatch } from "./artifacts.js";
 import { z } from "zod";
 import { createSession, getSession, insertMessage, updateSession } from "../sessions/registry.js";
 import { logger } from "../shared/logger.js";
@@ -7,11 +9,14 @@ import { type WebSessionDispatcher, resolveDefaultWebSessionDispatcher } from ".
 import { buildCoordinatorTaskBrief, type CoordinatorMode } from "./coordinator.js";
 import { isReviewerRole } from "./cross-family.js";
 import { toLeaseTransportMeta } from "./lease-meta.js";
-import { LIVE_RUN_MODES, type LiveRunContinuationRecord, type LiveRunMode, type LiveRunTaskPayload } from "./live-run.js";
+import { LIVE_RUN_MODES, type LiveRunMode, type LiveRunTaskPayload } from "./live-run.js";
 import { resolveLiveLeaseDurationMs } from "./runtime.js";
 import type { Allocation, Lease, QueueItem, ReviewPolicyExplanation, ReviewPolicySummary, RoleDefinition, Worker } from "./types.js";
 import {
+  beginWorkspaceReview,
+  diffGitWorkspace,
   cleanupReviewBundle,
+  type ReviewBase,
   cleanupWorktree,
   createImplementationWorktree,
   createReviewBundle,
@@ -28,7 +33,6 @@ import {
 } from "./telemetry.js";
 import {
   beginOrchestrationRun,
-  createBlockedOrchestrationRun,
   finalizeOrchestrationRunCompleted,
   finalizeOrchestrationRunFailed,
 } from "./run-ledger-integration.js";
@@ -89,12 +93,13 @@ export interface OrchestrationRunSession {
   workspaceMode: OrchestrationLeaseWorkspace["mode"];
   worktreePath?: string;
   reviewBundlePath?: string;
+  patchPath?: string;
   reviewPolicy?: ReviewPolicyExplanation;
 }
 
 export type ImplementationWorkspace =
-  | { mode: "shared"; cwd: string; downgradeReason?: string }
-  | { mode: "implementation_worktree"; cwd: string; handle: WorktreeHandle };
+  | { mode: "shared"; cwd: string; downgradeReason?: string; base?: ReviewBase; frozenPatch?: string }
+  | { mode: "implementation_worktree"; cwd: string; handle: WorktreeHandle; frozenPatch?: string };
 
 export type OrchestrationLeaseWorkspace =
   | ImplementationWorkspace
@@ -131,21 +136,11 @@ export async function runOrchestrationTask(opts: RunOrchestrationTaskOptions): P
     leaseDurationMs: task.leaseDurationMs,
     mode: mode as CoordinatorMode,
   }, runtime.config);
-  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(brief.request);
+  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(brief.request, { mode, task });
   if (!allocationResult.ok) {
-    const blockedRunId = createBlockedOrchestrationRun(task.taskId, task.coordinatorId, mode, task.title);
-    const continuationRecord = buildContinuationRecord(runtime.getLiveContinuation(task.taskId, task.coordinatorId), task, mode);
-    continuationRecord.runId = blockedRunId;
-    runtime.queueLiveContinuation(continuationRecord);
     return { ok: false, state: "blocked_resource", mode, queueItem: allocationResult.queueItem, reviewPolicy: allocationResult.reviewPolicy };
   }
 
-  runtime.deleteLiveContinuation(task.taskId, task.coordinatorId);
-  // CONC-001: seed a "dispatching" continuation before running, and resolve
-  // it to completed/failed once the run settles, so an immediately-allocated
-  // task gets the same crash-recovery guarantee a queued/resumed one already
-  // has (see beginDispatchingLiveContinuation's doc comment in runtime.ts).
-  runtime.beginDispatchingLiveContinuation(mode, task);
   const allocationId = allocationResult.allocation.allocationId;
   try {
     const result = await runAllocatedOrchestrationTask({
@@ -178,7 +173,12 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
 
   let runId: string;
   try {
-    runId = beginOrchestrationRun(opts.allocation, opts.mode, opts.task.title);
+    const owner = runtime.getLiveContinuation(opts.task.taskId, opts.task.coordinatorId);
+    if (owner && (owner.state !== "dispatching" || owner.allocationId !== opts.allocation.allocationId)) {
+      throw new Error("Stale orchestration allocation");
+    }
+    runId = beginOrchestrationRun(opts.allocation, opts.mode, opts.task.title, undefined, undefined, owner?.runId);
+    if (owner?.allocationId === opts.allocation.allocationId) runtime.getStore().stampContinuationRunId(opts.task.taskId, opts.task.coordinatorId, runId, opts.allocation.allocationId);
   } catch (err) {
     // Ledger write failed before any lease turn started: release the leases
     // this allocation already holds instead of leaving them dangling until
@@ -202,6 +202,7 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
     for (const lease of opts.allocation.leases) {
       const worker = requireWorker(runtime.listWorkers(), lease.workerId);
       const role = roleDefinitions.get(lease.role);
+      let implementation: ImplementationWorkspace | undefined;
       try {
         const workspace = prepareLeaseWorkspace({
           baseCwd,
@@ -214,7 +215,8 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           implementationWorkspace,
         });
         if (!isReviewerRole(lease.role, role) && (workspace.mode === "shared" || workspace.mode === "implementation_worktree")) {
-          implementationWorkspace = workspace;
+          implementation = implementationWorkspace = workspace;
+          if (workspace.mode === "shared") workspace.base = beginWorkspaceReview(workspace.cwd, opts.context.getConfig());
         }
         const session = await runOrchestrationLeaseTurn({
           context: opts.context,
@@ -228,6 +230,21 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           model: opts.task.model,
           effortLevel: opts.task.effortLevel,
         });
+        if (workspace.mode === "shared" && workspace.base) {
+          workspace.frozenPatch = workspace.base.reason ? "" : diffGitWorkspace(workspace.cwd, [], 30_000, workspace.base.revision);
+        }
+        if (workspace.mode === "implementation_worktree") {
+          const handle = workspace.handle;
+          try {
+            workspace.frozenPatch = diffWorktree(handle);
+            session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
+              runId, lease.role, handle.baseRevision, workspace.frozenPatch, runtime.getStore()).path;
+          } catch (error) {
+            laneWorktrees.delete(handle.lane);
+            fs.writeFileSync(`${handle.path}.retain`, runId);
+            throw new Error(`Could not export changes. Retained ${handle.path}: ${String(error)}`);
+          }
+        }
         sessions.push(session);
         if (orchestrationSessionFailed(session)) {
           const errorSummary = `${lease.role} failed: ${session.error ?? session.status}`;
@@ -243,8 +260,18 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           };
         }
       } catch (err) {
+        // A thrown adapter may already have produced work, even without a
+        // completion receipt. Do not discard the only recoverable copy.
+        if (implementation?.mode === "implementation_worktree" && implementation.frozenPatch === undefined) {
+          const handle = implementation.handle;
+          laneWorktrees.delete(handle.lane);
+          fs.writeFileSync(`${handle.path}.retain`, runId);
+          logger.warn(`Retained interrupted implementation at ${handle.path}`);
+        }
         releaseLeaseSafely(runtime, lease);
         throw err;
+      } finally {
+        if (implementation?.mode === "shared") implementation.base?.release();
       }
     }
   } catch (err) {
@@ -357,10 +384,17 @@ export async function runOrchestrationLeaseTurn(opts: {
     completion = payload;
   });
   let dispatchError: unknown;
+  let outcomeError: string | null = null;
 
   try {
     const dispatch = opts.dispatch ?? (await resolveDefaultWebSessionDispatcher());
     await dispatch(session, opts.prompt, engine, opts.context.getConfig(), telemetryContext);
+    const settled = getSession(session.id);
+    const receipt = completion as CapturedCompletion | undefined;
+    if (!settled || settled.executionBoundary?.cancelled || settled.status !== "idle"
+      || !receipt || receipt.error || !runtime.validateLeaseForWorker(opts.worker.id, opts.lease.leaseId, opts.lease.taskId, opts.lease.coordinatorId).ok) {
+      outcomeError = settled?.lastError || String(receipt?.error || "Role did not complete with an active lease");
+    }
   } catch (err) {
     dispatchError = err;
     throw err;
@@ -380,7 +414,7 @@ export async function runOrchestrationLeaseTurn(opts: {
       mode: opts.mode,
       source: "orchestration",
       status: completed?.status ?? "interrupted",
-      error: completed?.lastError ?? completion?.error ?? dispatchError ?? null,
+      error: completed?.lastError ?? outcomeError ?? completion?.error ?? dispatchError ?? null,
       completion,
       tokens: completed?.lastContextTokens ?? null,
     }));
@@ -396,7 +430,7 @@ export async function runOrchestrationLeaseTurn(opts: {
     model: completed?.model ?? opts.model ?? null,
     role: opts.lease.role,
     status: completed?.status ?? "interrupted",
-    error: completed?.lastError ?? null,
+    error: completed?.lastError ?? outcomeError,
     cwd: opts.workspace.cwd,
     workspaceMode: opts.workspace.mode,
     worktreePath: "handle" in opts.workspace
@@ -421,7 +455,7 @@ function contextWithCompletionCapture(
           capture({
             cost: typeof record.cost === "number" ? record.cost : undefined,
             durationMs: typeof record.durationMs === "number" ? record.durationMs : undefined,
-            error: record.error,
+            error: record.preempted ? "Role preempted" : record.error,
           });
         }
       }
@@ -465,7 +499,7 @@ function buildRunTelemetry(opts: {
     review_blockers: null,
     human_edits: null,
     regressions: null,
-    disposition: opts.status === "error" || opts.error ? "failed" : "completed",
+    disposition: opts.status !== "idle" || opts.error ? "failed" : "completed",
     timestamp: new Date().toISOString(),
   };
 }
@@ -510,6 +544,8 @@ function prepareLeaseWorkspace(opts: {
       workerId: opts.worker.id,
       sourceCwd: source.cwd,
       sourceWorktree: "handle" in source ? source.handle : undefined,
+      frozenPatch: "frozenPatch" in source ? source.frozenPatch : undefined,
+      reviewBase: "base" in source ? source.base : undefined,
     });
     opts.reviewBundles.push(bundle);
     return {
@@ -539,27 +575,6 @@ function prepareLeaseWorkspace(opts: {
   return { mode: "implementation_worktree", cwd: prepared.cwd, handle: prepared.handle };
 }
 
-function buildContinuationRecord(
-  existing: LiveRunContinuationRecord | undefined,
-  task: LiveRunTaskPayload,
-  mode: LiveRunMode,
-): LiveRunContinuationRecord {
-  const now = new Date().toISOString();
-  return {
-    taskId: task.taskId,
-    coordinatorId: task.coordinatorId,
-    mode,
-    state: "queued",
-    task,
-    enqueuedAt: existing?.enqueuedAt ?? now,
-    updatedAt: now,
-    retryCount: existing?.retryCount ?? 0,
-    lastDispatchedAt: existing?.lastDispatchedAt,
-    allocationId: undefined,
-    lastError: undefined,
-  };
-}
-
 function normalizeTaskPayload(
   parsed: z.infer<typeof liveRunTaskSchema>,
   context: ApiContext,
@@ -585,7 +600,7 @@ function normalizeTaskPayload(
 }
 
 export function orchestrationSessionFailed(session: OrchestrationRunSession): boolean {
-  return session.status === "error" || Boolean(session.error);
+  return session.status !== "idle" || Boolean(session.error);
 }
 
 function releaseLeaseSafely(runtime: { listLeases(): Lease[]; releaseLease(leaseId: string, coordinatorId?: string): Lease }, lease: Lease): void {

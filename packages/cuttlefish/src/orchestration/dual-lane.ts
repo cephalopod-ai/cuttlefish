@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import { archiveLosingLane, commitSelection, finishArchivedCleanup, patchDigest, verifiedPatch } from "./lane-selection.js";
 import type { ApiContext } from "../gateway/api/context.js";
 import { logger } from "../shared/logger.js";
-import type { LiveRunContinuationRecord, LiveRunTaskPayload } from "./live-run.js";
+import type { LiveRunTaskPayload } from "./live-run.js";
 import {
   type OrchestrationRunSession,
   type OrchestrationLeaseWorkspace,
@@ -11,7 +10,6 @@ import {
   runOrchestrationLeaseTurn,
 } from "./run-mode.js";
 import {
-  dualLaneArchiveDir,
   readDualLaneManifest,
   updateDualLaneManifest,
   writeDualLaneManifest,
@@ -36,7 +34,6 @@ import {
 import { persistDualLaneArtifacts } from "./artifacts.js";
 import {
   beginOrchestrationRun,
-  createBlockedOrchestrationRun,
   finalizeOrchestrationRunCompleted,
   finalizeOrchestrationRunFailed,
 } from "./run-ledger-integration.js";
@@ -111,12 +108,8 @@ export async function runDualLaneTask(opts: {
 }): Promise<DualLaneRunResult> {
   const runtime = opts.context.orchestration?.runtime;
   if (!runtime) throw new Error("orchestration runtime is not enabled");
-  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(buildDualLaneAllocationRequest(opts.task));
+  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(buildDualLaneAllocationRequest(opts.task), { mode: "dual_lane", task: opts.task });
   if (!allocationResult.ok) {
-    const blockedRunId = createBlockedOrchestrationRun(opts.task.taskId, opts.task.coordinatorId, "dual_lane", opts.task.title);
-    const continuationRecord = buildDualLaneContinuation(runtime.getLiveContinuation(opts.task.taskId, opts.task.coordinatorId), opts.task);
-    continuationRecord.runId = blockedRunId;
-    runtime.queueLiveContinuation(continuationRecord);
     return {
       ok: false,
       state: "blocked_resource",
@@ -127,12 +120,6 @@ export async function runDualLaneTask(opts: {
     };
   }
 
-  runtime.deleteLiveContinuation(opts.task.taskId, opts.task.coordinatorId);
-  // CONC-001: seed a "dispatching" continuation before running, and resolve
-  // it to completed/failed once the run settles — mirrors the equivalent
-  // fix in run-mode.ts's runOrchestrationTask (see
-  // beginDispatchingLiveContinuation's doc comment in runtime.ts).
-  runtime.beginDispatchingLiveContinuation("dual_lane", opts.task);
   const allocationId = allocationResult.allocation.allocationId;
   try {
     const result = await runAllocatedDualLaneTask({
@@ -167,21 +154,21 @@ export async function runAllocatedDualLaneTask(opts: {
   const runtime = opts.context.orchestration?.runtime;
   if (!runtime) throw new Error("orchestration runtime is not enabled");
 
-  const baseCwd = resolveTaskBaseCwd(opts.task.cwd, opts.context.getConfig());
   const lanes = initialLanes(opts.task);
   const sessions: OrchestrationRunSession[] = [];
-
-  // DAT-BUS-002: the run-ledger's `engine` column stays the literal "orchestration"
-  // marker (consumers such as run-recovery.ts and sweepOrphanedOrchestrationRuns
-  // filter on that exact value), but the real worker/provider identity for each
-  // lane is resolvable from the allocation's leases up front. Thread it through
-  // as a distinct providerEngine field on the run's initial transition payload
-  // so provenance for this orchestration run isn't lost.
-  const providerEngine = resolveDualLaneProviderEngine(runtime, opts.allocation, lanes);
-  const runId = beginOrchestrationRun(opts.allocation, "dual_lane", opts.task.title, undefined, providerEngine);
-  opts.allocation.runId = runId;
-
+  let runId: string | undefined;
   try {
+    const previous = readDualLaneManifest(opts.task.taskId, opts.task.coordinatorId);
+    if (previous?.pendingApply || previous?.cleanupPending) throw new Error("Reconcile the previous lane operation before replacing this task");
+    const baseCwd = resolveTaskBaseCwd(opts.task.cwd, opts.context.getConfig());
+    const providerEngine = resolveDualLaneProviderEngine(runtime, opts.allocation, lanes);
+    const owner = runtime.getLiveContinuation(opts.task.taskId, opts.task.coordinatorId);
+    if (owner && (owner.state !== "dispatching" || owner.allocationId !== opts.allocation.allocationId)) {
+      throw new Error("Stale orchestration allocation");
+    }
+    runId = beginOrchestrationRun(opts.allocation, "dual_lane", opts.task.title, undefined, providerEngine, owner?.runId);
+    if (owner?.allocationId === opts.allocation.allocationId) runtime.getStore().stampContinuationRunId(opts.task.taskId, opts.task.coordinatorId, runId, opts.allocation.allocationId);
+    opts.allocation.runId = runId;
     for (const lane of lanes) {
       const prepared = createImplementationWorktree({
         taskId: opts.task.taskId,
@@ -254,8 +241,9 @@ export async function runAllocatedDualLaneTask(opts: {
       return failed;
     }
 
-    const report = buildComparisonReport(opts.task.taskId, lanes);
-    const manifestLanes = lanes.map(toManifestLane);
+    const patches = new Map(lanes.map(lane => [lane.id, diffWorktree(requireLaneWorktree(lane))]));
+    const report = buildComparisonReport(opts.task.taskId, lanes, patches);
+    const manifestLanes = lanes.map(lane => ({ ...toManifestLane(lane), patchDigest: patchDigest(patches.get(lane.id)!) }));
     writeDualLaneManifest({
       taskId: opts.task.taskId,
       coordinatorId: opts.task.coordinatorId,
@@ -271,6 +259,7 @@ export async function runAllocatedDualLaneTask(opts: {
       taskId: opts.task.taskId,
       coordinatorId: opts.task.coordinatorId,
       prompt: opts.task.prompt,
+      patches,
       lanes: manifestLanes,
       store: runtime.getStore(),
       runId,
@@ -290,7 +279,7 @@ export async function runAllocatedDualLaneTask(opts: {
       selection: { required: true, default: "human", options: ["openai", "anthropic"] },
     };
   } catch (err) {
-    finalizeOrchestrationRunFailed(runId, err instanceof Error ? err.message : String(err));
+    if (runId) finalizeOrchestrationRunFailed(runId, err instanceof Error ? err.message : String(err));
     releaseRunningAllocationLeases(runtime, opts.allocation);
     // CAS-CF-001: this catch also covers unrelated downstream I/O failures that
     // happen AFTER both lanes have already completed (e.g. writing the manifest
@@ -317,7 +306,8 @@ export function selectDualLaneWinner(opts: {
   if (!manifest) {
     return { ok: false, reason: "not_found", message: `no dual-lane run found for task ${opts.taskId}` };
   }
-  if (manifest.state !== "selection_required") {
+  const resumingCleanup = manifest.state === "selected" && manifest.selectedLane === winnerLane && manifest.cleanupPending;
+  if (manifest.pendingApply || (manifest.state !== "selection_required" && !resumingCleanup)) {
     return {
       ok: false,
       reason: "invalid_state",
@@ -330,18 +320,25 @@ export function selectDualLaneWinner(opts: {
     return { ok: false, reason: "invalid_lane", message: `dual-lane run ${opts.taskId} does not contain winner ${winnerLane}` };
   }
 
+  if (resumingCleanup && loser.archive) {
+    try {
+      finishArchivedCleanup(manifest, loser, loser.archive);
+      return { ok: true, state: "selected", taskId: manifest.taskId, selectedLane: winner.id, archivedLane: loser.id,
+        winnerWorktreePath: winner.worktree.path, archive: loser.archive };
+    } catch (error) {
+      return { ok: false, reason: "invalid_state", message: String(error) };
+    }
+  }
   const winnerCounts = laneTelemetryCounts(winner);
   const loserCounts = laneTelemetryCounts(loser);
-  const archive = archiveLane(manifest.taskId, manifest.coordinatorId, loser);
-  cleanupWorktree(loser.worktree);
-  loser.archive = archive;
-  const updated = updateDualLaneManifest({
-    ...manifest,
-    state: "selected",
-    selectedLane: winner.id,
-    archivedLane: loser.id,
-    lanes: manifest.lanes.map((lane) => lane.id === loser.id ? loser : lane),
-  });
+  let archive: DualLaneArchiveRecord;
+  try {
+    verifiedPatch(winner);
+    archive = archiveLosingLane(manifest, loser);
+  } catch (error) {
+    return { ok: false, reason: "invalid_state", message: String(error) };
+  }
+  const updated = commitSelection(manifest, winner, loser, archive);
   appendDualLaneSelectionTelemetrySafely(updated, winner, loser, winnerCounts, loserCounts);
 
   return {
@@ -418,10 +415,10 @@ function selectionTelemetryRecord(
   };
 }
 
-function buildComparisonReport(taskId: string, lanes: DualLaneRunLane[]): DualLaneComparisonReport {
+function buildComparisonReport(taskId: string, lanes: DualLaneRunLane[], patches: ReadonlyMap<string, string>): DualLaneComparisonReport {
   const generatedAt = new Date().toISOString();
   const summaries = lanes.map((lane) => {
-    const diff = diffWorktree(requireLaneWorktree(lane));
+    const diff = patches.get(lane.id)!;
     const changedFiles = changedFilesFromDiff(diff);
     return {
       laneId: lane.id,
@@ -455,26 +452,6 @@ function buildComparisonReport(taskId: string, lanes: DualLaneRunLane[]): DualLa
     uniqueFiles,
     majorDifferences,
   };
-}
-
-function archiveLane(taskId: string, coordinatorId: string, lane: DualLaneManifestLane): DualLaneArchiveRecord {
-  const archiveRoot = dualLaneArchiveDir(taskId, coordinatorId);
-  fs.mkdirSync(archiveRoot, { recursive: true });
-  const archivedAt = new Date().toISOString();
-  const diffPath = path.join(archiveRoot, `${lane.id}.patch.diff`);
-  const metadataPath = path.join(archiveRoot, `${lane.id}.metadata.json`);
-  fs.writeFileSync(diffPath, diffWorktree(lane.worktree));
-  fs.writeFileSync(metadataPath, `${JSON.stringify({
-    taskId,
-    coordinatorId,
-    archivedAt,
-    lane: lane.id,
-    role: lane.role,
-    workerId: lane.workerId,
-    sessionId: lane.session.sessionId,
-    worktreePath: lane.worktree.path,
-  }, null, 2)}\n`);
-  return { diffPath, metadataPath, archivedAt };
 }
 
 function changedFilesFromDiff(diff: string): string[] {
@@ -609,24 +586,4 @@ function initialLanes(task: LiveRunTaskPayload): DualLaneRunLane[] {
     role: laneRoles[lane.id],
     state: "prepared",
   }));
-}
-
-function buildDualLaneContinuation(
-  existing: LiveRunContinuationRecord | undefined,
-  task: LiveRunTaskPayload,
-): LiveRunContinuationRecord {
-  const now = new Date().toISOString();
-  return {
-    taskId: task.taskId,
-    coordinatorId: task.coordinatorId,
-    mode: "dual_lane",
-    state: "queued",
-    task,
-    enqueuedAt: existing?.enqueuedAt ?? now,
-    updatedAt: now,
-    retryCount: existing?.retryCount ?? 0,
-    lastDispatchedAt: existing?.lastDispatchedAt,
-    allocationId: undefined,
-    lastError: undefined,
-  };
 }

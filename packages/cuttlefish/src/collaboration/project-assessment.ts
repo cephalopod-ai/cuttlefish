@@ -29,7 +29,7 @@ function knownValue(value: unknown, allowed: readonly string[]): string | null {
 
 function projectSnapshot(
   project: ProjectGraphEntry<Session>, employees: Map<string, Employee>, manager: Employee, context: ApiContext,
-): { input: DecisionInput; facts: ProjectAssessmentView["facts"] } {
+): { input: DecisionInput; facts: ProjectAssessmentView["facts"]; coverage: ProjectAssessmentView["coverage"] } {
   const jobStates = buildSessionJobStateMap(project.sessions, context);
   const sessions = [...project.sessions].sort((a, b) => a.id.localeCompare(b.id));
   const sessionIds = new Set(sessions.map((session) => session.id));
@@ -104,7 +104,9 @@ function projectSnapshot(
       needsReview: { type: "noul", instructions: "Is there evidence that deliverables or blocked work need an additional review?" },
     },
   };
-  return { input, facts };
+  return { input, facts, coverage: {
+    sessionsSampled: Math.min(sessions.length, 35), ticketsSampled: Math.min(tickets.length, 35), unavailableBoards: unavailableBoardCount,
+  } };
 }
 
 function activeProgramManager(employees: Map<string, Employee>): Employee | undefined {
@@ -135,7 +137,9 @@ function assessmentView(
     latest,
     lastSuccessfulAt: history.find((result) => result.status === "answered")?.evaluatedAt ?? null,
     facts: snapshot.facts,
-    current: latest !== null && latest.status !== "stale" && latest.stateRevision === decisionRevision(snapshot.input),
+    coverage: snapshot.coverage,
+    current: latest !== null && latest.status !== "stale" && latest.stateRevision === decisionRevision(snapshot.input)
+      && latest.policyRevision === sha256Hex(JSON.stringify(policy)),
     assessmentCount: history.length,
     fallbackCount: history.filter((result) => result.mode !== "compare" && result.attempts.length > 1).length,
   };
@@ -145,7 +149,7 @@ function assessmentView(
 export async function projectAssessment(
   rootSessionId: string, context: ApiContext, evaluate: boolean, signal?: AbortSignal,
 ): Promise<ProjectAssessmentResponse> {
-  const policy = context.getConfig().managementDecisions?.programManager;
+  const policy = structuredClone(context.getConfig().managementDecisions?.programManager);
   if (!policy || policy.mode === "existing") return { statusCode: 200, body: null };
   const readProject = () => buildProjectGraph(listSessions()).projectBySessionId.get(rootSessionId);
   const project = readProject();
@@ -181,7 +185,7 @@ export async function projectAssessment(
         title: "Program Manager assessment",
         createdAt: result.evaluatedAt,
       });
-      ledger.transitionRun({ runId: result.id, nextState: "completed", payload: { assessment: result } });
+      ledger.transitionRun({ runId: result.id, nextState: "completed", payload: { assessment: { ...result, policyRevision: sha256Hex(JSON.stringify(policy)) } } });
     });
     return { statusCode: 200, body: assessmentView(policy, latestSnapshot ?? snapshot, assessmentHistory(rootSessionId)) };
   } finally {

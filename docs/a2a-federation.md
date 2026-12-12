@@ -75,7 +75,10 @@ resubscription is available while the corresponding in-process event stream
 still exists; durable polling is the restart-safe recovery path after dispatch
 has been confirmed.
 
-Every A2A `messageId` is recorded before dispatch. Repeating the same ID with
+A follow-up refused while a session is waiting for input or approval can be
+retried with the same `messageId` after the wait clears. A refusal before
+dispatch leaves no consumed receipt for that follow-up. Accepted messages
+reserve their ID before dispatch. Repeating the same ID with
 the same content replays its existing task after dispatch is confirmed; reusing
 it with different content is rejected. If the gateway restarts in the narrow
 window between reserving a receipt and durably confirming collaboration-queue
@@ -83,6 +86,10 @@ dispatch, Cuttlefish does not risk sending the turn twice: it stops any mapped
 session work, persists the A2A task as `FAILED`, and tells the caller to retry
 with a new `messageId`. Later repeats of the ambiguous ID replay that failed
 task. This applies to initial messages and follow-ups.
+
+Completion requires a fresh assistant response for the current turn. A failed
+delegated child in the current generation can fail the task. Internal review
+sessions are excluded from that child-failure check.
 
 Tasks that share an authenticated caller and A2A `contextId` retain the first
 linked Cuttlefish session as their canonical context root. Root selection and

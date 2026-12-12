@@ -26,6 +26,7 @@ export function beginOrchestrationRun(
   taskTitle?: string,
   now?: string,
   providerEngine?: string,
+  predecessor?: string,
 ): string {
   const runId = uuidv4();
   const createdAt = now ?? new Date().toISOString();
@@ -46,6 +47,9 @@ export function beginOrchestrationRun(
     at: createdAt,
     payload: providerEngine ? { providerEngine } : null,
   });
+  if (predecessor && ledger.getRun(predecessor)?.currentState === "blocked") {
+    ledger.transitionRun({ runId: predecessor, nextState: "completed", at: createdAt, payload: { promotedTo: runId } });
+  }
   recordOrchestrationPolicySnapshot(runId, "orchestration_run", createdAt);
   return runId;
 }

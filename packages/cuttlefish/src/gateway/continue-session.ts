@@ -6,7 +6,6 @@ import {
   getSession,
   hasPendingQueueItemBefore,
   insertMessage,
-  listChildSessions,
   patchSessionTransportMeta,
   updateSession,
 } from "../sessions/registry.js";
@@ -20,10 +19,8 @@ import {
   type OperatorDelegationScope,
   HUMAN_DELEGATION_MODELS_LABEL,
 } from "../sessions/operator-delegation.js";
-import {
-  claimManagerDelegationSynthesis,
-  markManagerDelegationSynthesisDispatched,
-} from "../sessions/manager-delegation.js";
+import { queueParentReport } from "../sessions/report-queue.js";
+import { randomUUID } from "node:crypto";
 import { maybeEmitTalkGraph } from "../talk/graph.js";
 import type { GatewayPrincipal } from "./auth.js";
 import type { ApiContext } from "./api/context.js";
@@ -167,6 +164,7 @@ export async function continueSession(input: ContinueSessionInput): Promise<Cont
     || (input.principal?.kind === "session" && input.principal.sessionId !== claimedSourceChildId))) {
     return { statusCode: 403, body: { error: "Callback does not match the current child attempt", code: "stale_callback" } };
   }
+  let queueItemId: string | undefined;
   const insertedMessageId = insertMessage(
     session.id,
     messageRole,
@@ -175,29 +173,13 @@ export async function continueSession(input: ContinueSessionInput): Promise<Cont
   );
   if (isNotification) {
     input.context.emit("session:notification", { sessionId: session.id, message: displayMessage });
-    const currentSession = getSession(session.id) ?? session;
-    const synthesis = claimManagerDelegationSynthesis(
-      currentSession.id,
-      currentSession.transportMeta,
-      listChildSessions(currentSession.id),
-      sourceChildSession,
-    );
-    if (!synthesis.shouldDispatch) {
-      return {
-        statusCode: 200,
-        body: {
-          status: "notification_recorded",
-          sessionId: session.id,
-          ...(synthesis.reason === "waiting_for_children" ? { pendingChildSessionIds: synthesis.pendingChildSessionIds } : {}),
-        },
-        insertedMessageId,
-      };
+    const report = queueParentReport(session, prompt, sourceChildSession);
+    if (!report.id) {
+      return { statusCode: 200, body: { status: "notification_recorded", sessionId: session.id,
+        ...(report.pending?.length ? { pendingChildSessionIds: report.pending } : {}) }, insertedMessageId };
     }
-    if (synthesis.tracked) {
-      session = updateSession(currentSession.id, {
-        transportMeta: markManagerDelegationSynthesisDispatched(currentSession.transportMeta),
-      }) ?? currentSession;
-    }
+    queueItemId = report.id;
+    session = getSession(session.id) ?? session;
   } else if (acknowledgeLeaderAck(session.id, session, { acknowledgedBy: session.parentSessionId ?? null })) {
     input.context.emit("session:updated", { sessionId: session.id });
   }
@@ -232,11 +214,10 @@ export async function continueSession(input: ContinueSessionInput): Promise<Cont
   const sessionKey = session.sessionKey || session.sourceRef || session.id;
   const queue = input.context.sessionManager.getQueue();
   const scheduled = typeof queue.hasScheduled === "function" ? queue.hasScheduled(sessionKey) : queue.isRunning(sessionKey);
-  let queueItemId: string | undefined;
-  if (!isNotification || session.status === "waiting" || scheduled) {
-    queueItemId = enqueueQueueItem(session.id, sessionKey, prompt, queueDispatchAuthority(session, prompt, sourceChildSession));
-    input.context.emit("queue:updated", { sessionId: session.id, sessionKey });
+  if (!queueItemId) {
+    queueItemId = enqueueQueueItem(session.id, sessionKey, prompt, queueDispatchAuthority(session, prompt, sourceChildSession), `turn:${randomUUID()}`);
   }
+  input.context.emit("queue:updated", { sessionId: session.id, sessionKey });
   if (attached.blocked) {
     return { statusCode: 200, body: { status: "checkpoint_required", sessionId: session.id }, insertedMessageId };
   }
@@ -250,7 +231,7 @@ export async function continueSession(input: ContinueSessionInput): Promise<Cont
     dispatchPendingWebQueueHeadForSessionKey(input.context, sessionKey);
   } else {
     let followUpEmployee;
-    if (session.employee && !session.parentSessionId) {
+    if (session.employee && (!session.parentSessionId || session.transportMeta?.crossRequest)) {
       const { scanOrg } = await import("./org.js");
       followUpEmployee = scanOrg().get(session.employee);
     }

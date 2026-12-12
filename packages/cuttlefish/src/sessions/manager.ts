@@ -151,6 +151,12 @@ export class SessionManager {
     return this.queue;
   }
 
+  private onConnectorSettled?: (key: string) => Promise<unknown>;
+
+  setConnectorDrain(drain: (key: string) => Promise<unknown>): void {
+    this.onConnectorSettled = drain;
+  }
+
   async route(msg: IncomingMessage, connector: Connector, opts: RouteOptions = {}): Promise<{ sessionId: string } | void> {
     if (await this.handleCommand(msg, connector)) return;
     return new SessionDispatcher({
@@ -158,7 +164,12 @@ export class SessionManager {
       queue: this.queue,
       runTurn: (session, incoming, attachments, replyConnector, target, employee) =>
         this.runSession(session, incoming, attachments, replyConnector, target, employee),
-    }).route(msg, connector, opts);
+    }).route(msg, connector, opts).finally(() => {
+      // Connector turns use the same serializer as web turns, but have no
+      // durable queue item of their own to trigger the normal drain.
+      void this.onConnectorSettled?.(msg.sessionKey).catch(err =>
+        logger.warn(`Could not wake queued reports after connector turn: ${String(err)}`));
+    });
   }
 
   private async runSession(
@@ -179,13 +190,15 @@ export class SessionManager {
 
     const engine = this.engines.get(session.engine);
     if (!engine) {
+      if (session.status !== "waiting") updateSession(session.id, { status: "error", lastError: `Engine "${session.engine}" not available` });
       logger.error(`Engine "${session.engine}" not found for session ${session.id}`);
       await connector.replyMessage(target, `Error: engine "${session.engine}" not available.`);
       return;
     }
     const initialDenial = sessionDispatchDenial(session, msg.text, engine, { authority });
     if (initialDenial || session.status === "waiting") {
-      if (initialDenial) updateSession(session.id, { status: session.status === "waiting" ? "waiting" : "error", lastError: initialDenial });
+      if (initialDenial && session.status !== "waiting") updateSession(session.id, { status: "error", lastError: initialDenial });
+      await connector.replyMessage(target, "Session paused or unavailable. Message not accepted. Please resend after the session resumes.");
       return;
     }
 
@@ -422,7 +435,10 @@ export class SessionManager {
       if (contextPacket) logContextPacketMetadata(contextPacket.metadata, session.id);
 
       const liveBeforeInvocation = getSession(session.id);
-      if (!liveBeforeInvocation || liveBeforeInvocation.status === "waiting" || isHumanCheckpointPaused(liveBeforeInvocation)) return;
+      if (!liveBeforeInvocation || liveBeforeInvocation.status === "waiting" || isHumanCheckpointPaused(liveBeforeInvocation)) {
+        await connector.replyMessage(target, "Session paused before execution. Please resend after the decision.");
+        return;
+      }
       const invocationDenial = sessionDispatchDenial(liveBeforeInvocation, msg.text, engine, { authority });
       if (invocationDenial) { updateSession(session.id, { status: "error", lastError: invocationDenial }); return; }
       session = beginSessionRun({ sessionId: session.id, prompt: msg.text, transportMeta: liveBeforeInvocation.transportMeta }) ?? session;

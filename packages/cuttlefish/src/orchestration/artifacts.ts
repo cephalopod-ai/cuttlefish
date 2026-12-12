@@ -1,3 +1,5 @@
+import { safeWriteFile } from "../shared/safe-write.js";
+import { archiveLosingLane, commitSelection, patchDigest, verifiedPatch } from "./lane-selection.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +17,7 @@ import {
 import type { OrchestrationStore, ArtifactKind, ArtifactRecord } from "./store.js";
 import {
   applyPatchToGitWorkspace,
+  gitHeadRevision,
   isGitWorkspaceDirty,
   patchWorktree,
 } from "./worktree.js";
@@ -84,6 +87,12 @@ export function applyDualLaneWinner(opts: {
   if (!selectedLane) return { ok: false, reason: "invalid_lane", message: `invalid dual-lane winner: ${opts.winnerLane}` };
   const manifest = readDualLaneManifest(opts.taskId, opts.coordinatorId);
   if (!manifest) return { ok: false, reason: "not_found", message: `no dual-lane run found for task ${opts.taskId}` };
+  if (manifest.cleanupPending) return { ok: false, reason: "invalid_state", message: "Repeat selection of the recorded winner to finish archived lane cleanup" };
+  if (manifest.pendingApply || manifest.appliedAttemptId) {
+    return { ok: false, reason: "invalid_state", message: manifest.pendingApply
+      ? `Reconcile pending apply ${manifest.pendingApply.attemptId} before retrying`
+      : `Already applied as ${manifest.appliedAttemptId}` };
+  }
   if (manifest.state !== "selection_required" && manifest.state !== "selected") {
     return {
       ok: false,
@@ -111,7 +120,19 @@ export function applyDualLaneWinner(opts: {
       recordPatchAttempt(opts.store, opts.taskId, selectedLane, "failed", manifest.baseCwd, null, "base working tree is dirty");
       return { ok: false, reason: "dirty_base", message: "base working tree is dirty; apply refused" };
     }
-    const patch = patchWorktree(winner.worktree);
+    if (!winner.worktree.baseRevision || gitHeadRevision(manifest.baseCwd) !== winner.worktree.baseRevision) {
+      return { ok: false, reason: "conflict", message: "Base revision changed or is unknown. Review against the current base before applying." };
+    }
+    const loser = manifest.lanes.find(lane => lane.id !== selectedLane);
+    if (!loser) return { ok: false, reason: "invalid_state", message: "Missing alternative lane" };
+    let patch: string;
+    let archive = loser.archive;
+    try {
+      patch = verifiedPatch(winner);
+      if (!archive) archive = archiveLosingLane(manifest, loser);
+    } catch (error) {
+      return { ok: false, reason: "conflict", message: String(error) };
+    }
     if (!patch.trim()) {
       recordPatchAttempt(opts.store, opts.taskId, selectedLane, "failed", manifest.baseCwd, null, "winner patch is empty");
       return { ok: false, reason: "empty_patch", message: "winner patch is empty" };
@@ -133,7 +154,8 @@ export function applyDualLaneWinner(opts: {
     const attemptId = `apply_${randomUUID()}`;
     const withPendingApply = updateDualLaneManifest({
       ...manifest,
-      pendingApply: { attemptId, lane: selectedLane, startedAt: new Date().toISOString(), patchPath: patchRecord.path },
+      pendingApply: { attemptId, lane: selectedLane, startedAt: new Date().toISOString(), patchPath: patchRecord.path,
+        patchDigest: patchDigest(patch), baseRevision: winner.worktree.baseRevision },
     });
     try {
       applyPatchToGitWorkspace(manifest.baseCwd, patch);
@@ -144,17 +166,9 @@ export function applyDualLaneWinner(opts: {
       return { ok: false, reason: "conflict", message: `winner patch conflicts or cannot apply: ${message}` };
     }
     const attempt = recordPatchAttempt(opts.store, opts.taskId, selectedLane, "applied", manifest.baseCwd, patchRecord.path, null, attemptId);
-    if (withPendingApply.state === "selection_required") {
-      updateDualLaneManifest({
-        ...withPendingApply,
-        state: "selected",
-        selectedLane,
-        archivedLane: withPendingApply.lanes.find((lane) => lane.id !== selectedLane)?.id,
-        pendingApply: null,
-      });
-    } else {
-      updateDualLaneManifest({ ...withPendingApply, pendingApply: null });
-    }
+    const applied = { ...withPendingApply, appliedAttemptId: attemptId, pendingApply: null };
+    if (loser.archive) updateDualLaneManifest(applied);
+    else commitSelection(applied, winner, loser, archive);
     return {
       ok: true,
       taskId: opts.taskId,
@@ -173,6 +187,7 @@ export function persistDualLaneArtifacts(opts: {
   coordinatorId: string;
   prompt: string;
   lanes: DualLaneManifestLane[];
+  patches?: ReadonlyMap<string, string>;
   store?: OrchestrationStore;
   now?: () => Date;
   /**
@@ -199,7 +214,7 @@ export function persistDualLaneArtifacts(opts: {
       logger.warn(`Dual-lane output artifact persistence failed for ${lane.id} (task ${opts.taskId}): ${err instanceof Error ? err.message : String(err)}`);
     }
     try {
-      writeDualLaneDiffArtifact(opts.taskId, opts.coordinatorId, lane.id, patchWorktree(lane.worktree), opts.store, { now: opts.now, runId: opts.runId });
+      writeDualLaneDiffArtifact(opts.taskId, opts.coordinatorId, lane.id, opts.patches?.get(lane.id) ?? patchWorktree(lane.worktree), opts.store, { now: opts.now, runId: opts.runId });
     } catch (err) {
       logger.warn(`Dual-lane diff artifact persistence failed for ${lane.id} (task ${opts.taskId}): ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -212,6 +227,15 @@ function rawOutputForSession(sessionId: string): string {
     .map((message) => message.content);
   if (assistantMessages.length === 0) return "[raw model output unavailable in session transcript]";
   return assistantMessages.join("\n\n");
+}
+
+export function saveImplementationPatch(taskId: string, coordinatorId: string, runId: string, role: string,
+  baseRevision: string | undefined, patch: string, store: OrchestrationStore): ArtifactRecord {
+  const digest = patchDigest(patch);
+  const record = writeArtifact({ taskId, coordinatorId, runId, lane: `${runId}-${role}`, kind: "diff",
+    content: patch, store, note: `base ${baseRevision}, sha256 ${digest}` });
+  if (patchDigest(fs.readFileSync(record.path, "utf8")) !== digest) throw new Error("Implementation export did not verify");
+  return record;
 }
 
 function writeArtifact(opts: {
@@ -229,7 +253,7 @@ function writeArtifact(opts: {
   fs.mkdirSync(dir, { recursive: true });
   const filename = `${opts.kind}${opts.lane ? `-${safePathSegment(opts.lane, "artifact lane path segment")}` : ""}.txt`;
   const file = path.join(dir, filename);
-  fs.writeFileSync(file, opts.content);
+  safeWriteFile(file, opts.content);
   const stat = fs.statSync(file);
   const createdAt = (opts.now?.() ?? new Date()).toISOString();
   const record: ArtifactRecord = {

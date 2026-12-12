@@ -171,7 +171,23 @@ describe("collaboration API routes", () => {
       body: { authorityGrant: { recipientId: "cuttlefish", scopes: ["approve"], oneTurn: true } },
     });
     const sessionId = eligible.body.receipts[0].sessionId;
+    const other = createProject("other-management");
+    const second = await call("POST", "/api/management/messages", {
+      message: "second project", recipientIds: ["cuttlefish"], projectRootSessionId: other.root.id,
+    });
+    const global = await call("POST", "/api/management/messages", { message: "global", recipientIds: ["cuttlefish"] });
+    expect(new Set([sessionId, second.body.receipts[0].sessionId, global.body.receipts[0].sessionId]).size).toBe(3);
     expect(registry.getSession(sessionId)?.transportMeta).toMatchObject({ managementProjectRootSessionId: project.root.id });
+  });
+
+  it("preserves decisions on idle descendants when deleting a project", async () => {
+    const project = createProject("pending-decision");
+    const approval = registry.createApprovalRecord({ sessionId: project.child.id, type: "checkpoint", payload: {} });
+    const result = await call("DELETE", `/api/projects/${project.root.id}`, {
+      expectedTitle: project.root.title, expectedSessionCount: 2, confirmation: project.root.title,
+    });
+    expect(result.status).toBe(409);
+    expect(registry.getApprovalRecord(approval.id)?.state).toBe("pending");
   });
 
   it("requires exact deletion confirmation and atomically removes a terminal tree", async () => {
@@ -212,6 +228,10 @@ describe("Program Manager assessments", () => {
       current: true,
       assessmentCount: 1,
     });
+    programPolicy = { mode: "advisory", primary: { provider: "clef" }, minProbability: 0.9 };
+    expect((await call("GET", route, undefined, admin)).body).toMatchObject({ current: false, latest: { id: result.body.latest.id } });
+    programPolicy = { mode: "deterministic" };
+    expect((await call("GET", route, undefined, admin)).body.current).toBe(true);
     registry.updateSession(project.child.id, { status: "error" });
     const after = await call("GET", route, undefined, admin);
     expect(after.body).toMatchObject({ current: false, latest: { id: result.body.latest.id }, facts: { needsAttention: 1 } });

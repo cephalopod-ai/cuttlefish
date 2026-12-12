@@ -58,15 +58,8 @@ export type {
  * and write phases.
  */
 export function transactionImmediate<T>(db: Database.Database, fn: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (err) {
-    if (db.inTransaction) db.exec("ROLLBACK");
-    throw err;
-  }
+  // Nested scheduler mutations use savepoints under the admission write lock.
+  return db.transaction(fn).immediate();
 }
 
 export class OrchestrationStore {
@@ -146,8 +139,8 @@ export class OrchestrationStore {
     deleteLiveContinuationFromDb(this.db, taskId, coordinatorId);
   }
 
-  stampContinuationRunId(taskId: string, coordinatorId: string, runId: string): void {
-    stampContinuationRunIdInDb(this.db, taskId, coordinatorId, runId);
+  stampContinuationRunId(taskId: string, coordinatorId: string, runId: string, allocationId?: string): void {
+    stampContinuationRunIdInDb(this.db, taskId, coordinatorId, runId, allocationId);
   }
 
   claimQueuedLiveContinuation(
@@ -155,7 +148,7 @@ export class OrchestrationStore {
     coordinatorId: string,
     opts: { updatedAt?: string; allocationId?: string } = {},
   ): LiveRunContinuationRecord | undefined {
-    return claimQueuedLiveContinuationInDb(this.db, taskId, coordinatorId, opts);
+    return claimQueuedLiveContinuationInDb(this.db, taskId, coordinatorId, { ...opts, generation: this.bootGenerationValue });
   }
 
   markLiveContinuationState(
@@ -167,6 +160,7 @@ export class OrchestrationStore {
       allocationId?: string | null;
       lastError?: string | null;
       expectedCurrentState?: LiveRunContinuationState;
+      expectedAllocationId?: string | null;
     } = {},
   ): LiveRunContinuationRecord | undefined {
     return markLiveContinuationStateInDb(this.db, taskId, coordinatorId, state, opts);

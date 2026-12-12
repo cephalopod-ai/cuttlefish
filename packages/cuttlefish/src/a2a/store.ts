@@ -191,7 +191,7 @@ export class SqliteA2ATaskStore implements TaskStore {
   }
 
   /** Reserve every message id before dispatch, including follow-up turns. */
-  reserveMessage(message: Message, context: ServerCallContext): A2ATaskReservation {
+  reserveMessage(message: Message, context: ServerCallContext, admit?: (sessionId: string) => void): A2ATaskReservation {
     if (!message.taskId) return this.reserveInitial(message, context);
     if (!message.messageId) throw new RequestMalformedError("message.messageId is required");
     const owner = ownerId(context);
@@ -214,6 +214,7 @@ export class SqliteA2ATaskStore implements TaskStore {
       if (message.contextId && message.contextId !== row.context_id) {
         throw new RequestMalformedError("message.contextId does not match the mapped task context");
       }
+      if (row.session_id) admit?.(row.session_id);
       const now = new Date().toISOString();
       db.prepare(
         `INSERT INTO a2a_messages (owner_id, message_id, task_id, input_hash, created_at)
@@ -221,6 +222,11 @@ export class SqliteA2ATaskStore implements TaskStore {
       ).run(owner, message.messageId, message.taskId, inputHash, now);
       return { task: recordFromRow(row).task, replayed: false, dispatched: false };
     })();
+  }
+
+  refuseUndispatched(taskId: string, messageId: string, context: ServerCallContext): void {
+    this.getDb().prepare("DELETE FROM a2a_messages WHERE task_id = ? AND owner_id = ? AND message_id = ? AND dispatched_at IS NULL")
+      .run(taskId, ownerId(context), messageId);
   }
 
   markMessageDispatched(messageId: string, context: ServerCallContext): void {

@@ -9,6 +9,16 @@
   supplies it. Dispatch requires a verified subscription and native sandbox.
 
 ### Fixed
+- Scheduler claims, retries, lease stops and board assignment checks now
+  follow the active work. Reviewed employee turns publish after the verdict.
+- Child reports track the specific delivery. Paused mail and A2A follow-ups
+  remain retryable. Deferred checkpoints retain a pending decision.
+- Stale HR edits and project deletion with pending approvals are refused.
+  Management conversations stay in scope and assessments check policy changes.
+- Isolated work exports a patch before cleanup. Dual-lane integration
+  checks reviewed content, archives the other lane and guards repeat apply.
+- Scheduled runs preserve employee identity and settle once. Hermes and Vibe
+  restore employee instructions when resume falls back to a new session.
 - **Muse answers cut by the host now fail the turn.** A final answer that
   Muse reported as `truncated` was returned as the complete result. The turn
   now fails and keeps the received text as partial output.

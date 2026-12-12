@@ -30,6 +30,8 @@ export interface DualLaneManifest {
    * this set, it is evidence that a git-apply attempt was in flight when the
    * process died, even though the git tree may already have been mutated.
    */
+  appliedAttemptId?: string;
+  cleanupPending?: boolean;
   pendingApply?: DualLaneApplyAttemptMarker | null;
 }
 
@@ -38,6 +40,8 @@ export interface DualLaneApplyAttemptMarker {
   lane: "openai" | "anthropic";
   startedAt: string;
   patchPath: string;
+  patchDigest?: string;
+  baseRevision?: string;
 }
 
 export interface DualLaneManifestLane {
@@ -48,6 +52,7 @@ export interface DualLaneManifestLane {
   leaseId: string;
   session: OrchestrationRunSession;
   worktree: WorktreeHandle;
+  patchDigest?: string;
   archive?: DualLaneArchiveRecord;
 }
 

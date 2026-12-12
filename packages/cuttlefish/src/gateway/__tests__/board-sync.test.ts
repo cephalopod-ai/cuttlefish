@@ -51,7 +51,7 @@ describe("syncBoardForEvent", () => {
   it("flips the SAME ticket to done on session:completed (idempotent, no duplicate)", () => {
     writeBoard("software-delivery", []);
     syncBoardForEvent("session:started", { sessionId: "s1" }, deps());
-    syncBoardForEvent("session:completed", { sessionId: "s1" }, deps());
+    syncBoardForEvent("session:completed", { sessionId: "s1" }, deps({ getSession: () => makeSession({ status: "idle" }) }));
     const b = readBoard("software-delivery");
     expect(b).toHaveLength(1);
     expect(b[0].status).toBe("done");
@@ -68,13 +68,13 @@ describe("syncBoardForEvent", () => {
     expect(b[0].description).toMatch(/waiting on human/);
   });
 
-  it("F2: approval:resolved approved → in_progress; rejected → done", () => {
+  it("F2: approval:resolved approved → in_progress; rejected → blocked", () => {
     writeBoard("software-delivery", []);
     syncBoardForEvent("session:fallback-required", { sessionId: "s1" }, deps());
-    syncBoardForEvent("approval:resolved", { sessionId: "s1", state: "approved" }, deps());
+    syncBoardForEvent("approval:resolved", { kind: "fallback", sessionId: "s1", state: "approved" }, deps());
     expect(readBoard("software-delivery")[0].status).toBe("in_progress");
-    syncBoardForEvent("approval:resolved", { sessionId: "s1", state: "rejected" }, deps());
-    expect(readBoard("software-delivery")[0].status).toBe("done");
+    syncBoardForEvent("approval:resolved", { kind: "fallback", sessionId: "s1", state: "rejected" }, deps());
+    expect(readBoard("software-delivery")[0].status).toBe("blocked");
   });
 
   it("does not regress a terminal session back to in_progress when approval resolves late", () => {
@@ -82,7 +82,7 @@ describe("syncBoardForEvent", () => {
     syncBoardForEvent("session:completed", { sessionId: "s1" }, deps({
       getSession: () => makeSession({ status: "idle" }),
     }));
-    syncBoardForEvent("approval:resolved", { sessionId: "s1", state: "approved" }, deps({
+    syncBoardForEvent("approval:resolved", { kind: "fallback", sessionId: "s1", state: "approved" }, deps({
       getSession: () => makeSession({ status: "idle" }),
     }));
     expect(readBoard("software-delivery")[0]).toMatchObject({
@@ -134,7 +134,7 @@ describe("syncBoardForEvent", () => {
     const ok = syncBoardForEvent("session:completed", { sessionId: "s1" }, deps({
       getSession: () =>
         makeSession({
-          employee: "code-implementer",
+          status: "idle", employee: "code-implementer",
           transportMeta: { boardTicketId: "ticket-1", boardDepartment: "software-delivery" } as any,
         }),
     }));
@@ -208,7 +208,7 @@ describe("syncBoardForEvent", () => {
 
   it("creates a terminal ticket even if the started event was missed", () => {
     writeBoard("software-delivery", []);
-    const ok = syncBoardForEvent("session:completed", { sessionId: "s1" }, deps());
+    const ok = syncBoardForEvent("session:completed", { sessionId: "s1" }, deps({ getSession: () => makeSession({ status: "idle" }) }));
     expect(ok).toBe(true);
     expect(readBoard("software-delivery")[0]).toMatchObject({ id: "session-s1", status: "done" });
   });
@@ -221,7 +221,7 @@ describe("syncBoardForEvent", () => {
         sessionId: `old${i}`, createdAt: new Date(NOW - (100 - i) * 1000).toISOString(), updatedAt: new Date(NOW - (100 - i) * 1000).toISOString() });
     }
     writeBoard("software-delivery", seed);
-    syncBoardForEvent("session:completed", { sessionId: "s1" }, deps());
+    syncBoardForEvent("session:completed", { sessionId: "s1" }, deps({ getSession: () => makeSession({ status: "idle" }) }));
     const b = readBoard("software-delivery");
     const terminal = b.filter((t: any) => t.source === "session" && (t.status === "done" || t.status === "blocked"));
     expect(terminal).toHaveLength(40);            // capped
@@ -333,4 +333,28 @@ describe("shouldExposeSessionForTicket", () => {
       makeSession({ status: "running", lastError: null, transportMeta: null }),
     )).toBe(true);
   });
+});
+
+it("keeps a checkpoint blocked across a completion and a deferred decision", () => {
+  writeBoard("software-delivery", []);
+  const waiting = deps({ getSession: () => makeSession({ status: "waiting" }) });
+  syncBoardForEvent("session:completed", { sessionId: "s1" }, waiting);
+  syncBoardForEvent("approval:resolved", { sessionId: "s1", state: "deferred", kind: "checkpoint" }, waiting);
+  expect(readBoard("software-delivery")[0].status).toBe("blocked");
+});
+
+it("coalesces board contention and rereads the current wait before writing", async () => {
+  const { boardLock } = await import("../board-service.js");
+  writeBoard("software-delivery", []);
+  const live = makeSession({ status: "idle" });
+  const options = deps({ getSession: () => live });
+  const key = path.join(orgDir, "software-delivery", "board.json");
+  await boardLock.withLock(key, async () => {
+    syncBoardForEvent("session:completed", { sessionId: live.id }, options);
+    live.status = "waiting";
+    syncBoardForEvent("checkpoint:created", { sessionId: live.id }, options);
+    expect(readBoard("software-delivery")).toHaveLength(0);
+  });
+  await boardLock.withLock(key, async () => {});
+  expect(readBoard("software-delivery")).toMatchObject([{ status: "blocked" }]);
 });

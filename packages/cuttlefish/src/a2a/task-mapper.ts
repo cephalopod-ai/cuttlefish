@@ -1,3 +1,5 @@
+import { RequestMalformedError } from "@a2a-js/sdk/errors";
+import { currentRunIdOf } from "../run-ledger/index.js";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import {
@@ -83,9 +85,11 @@ export function a2aArtifactFromFileMeta(meta: FileMeta): Artifact {
 }
 
 function generatedFileArtifacts(session: NonNullable<ReturnType<typeof getSession>>): Artifact[] {
-  const runId = session.transportMeta?.["employeeRunId"];
-  if (typeof runId !== "string" || !runId) return [];
-  return listArtifacts({ kind: "generated", producingRunId: runId, limit: 100 }).map(a2aArtifactFromFileMeta);
+  const runId = currentRunIdOf(session);
+  const legacy = session.transportMeta?.employeeRunId;
+  // Never give a peer an earlier turn's files when a run-specific key exists.
+  const producers = runId ? [runId] : [session.id, ...(typeof legacy === "string" ? [legacy] : [])];
+  return listArtifacts({ kind: "generated", producingRunIds: producers, limit: 100 }).map(a2aArtifactFromFileMeta);
 }
 
 function relatedSessionIds(rootSessionId: string, sessions: ReturnType<typeof listSessions>): string[] {
@@ -120,7 +124,15 @@ function approvalPrompt(task: Task, sessionIds: string[]): Message | undefined {
   return agentMessage(task, `approval-${first.id}`, `Operator input is required for a pending ${first.type} approval.${detail}`);
 }
 
-function latestAssistantMessage(sessionId: string) {
+export function admitA2AFollowUp(sessionId: string): void {
+  const sessions = listSessions();
+  const ids = relatedSessionIds(sessionId, sessions);
+  if (ids.some(id => getSession(id)?.status === "waiting" || listApprovals({ state: "pending", sessionId: id }).length)) {
+    throw new RequestMalformedError("Operator input required. Follow-up declined. Retry the same message after resolution.");
+  }
+}
+
+export function latestAssistantMessage(sessionId: string) {
   const messages = getMessages(sessionId);
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
@@ -141,6 +153,9 @@ export function createA2ATaskProjector(context: ApiContext): A2ATaskProjector {
     // Preserve them even when a crash occurred after the session was linked.
     if (typeof task.metadata?.["cuttlefish.dispatchFailedAt"] === "string") return task;
     if (!record.sessionId) return task;
+    // A stored task may still contain a prior turn's outputs. Rebuild only
+    // from a fresh terminal response, leaving the conversation history intact.
+    task.artifacts = [];
     const session = getSession(record.sessionId);
     if (!session) {
       task.status = status(
@@ -171,26 +186,26 @@ export function createA2ATaskProjector(context: ApiContext): A2ATaskProjector {
       task.status = status(task, TaskState.TASK_STATE_WORKING, undefined, session.lastActivity);
       return task;
     }
-    if (jobState === "failed" || session.status === "error" || session.status === "interrupted") {
+    const failedChild = sessions.find(child => child.id !== session.id && related.has(child.id)
+      && !child.transportMeta?.executionDepth && (child.status === "error" || child.status === "interrupted")
+      && !(session.executionBoundary && child.executionBoundary?.parentGeneration
+        && child.executionBoundary.parentGeneration !== session.executionBoundary.generation));
+    if (failedChild || jobState === "failed" || session.status === "error" || session.status === "interrupted") {
       task.status = status(
         task,
         TaskState.TASK_STATE_FAILED,
-        agentMessage(task, `failure-${task.id}`, sanitizeText(session.lastError || "The Cuttlefish task failed.")),
+        agentMessage(task, `failure-${task.id}`, sanitizeText(failedChild ? "A delegated session failed." : session.lastError || "The Cuttlefish task failed.")),
         session.lastActivity,
       );
       return task;
     }
 
     const response = latestAssistantMessage(session.id);
-    if (response || session.totalTurns > 0 || jobState === "finished") {
-      const fileArtifacts = generatedFileArtifacts(session);
-      if (response) {
-        task.artifacts = [stableArtifact(task, response.id, response.content), ...fileArtifacts];
-        const message = agentMessage(task, response.id, response.content);
-        if (!task.history.some((entry) => entry.messageId === message.messageId)) task.history.push(message);
-      } else {
-        task.artifacts = fileArtifacts;
-      }
+    const prior = session.transportMeta?.a2a as { previousResponseId?: string } | undefined;
+    if (response && response.id !== prior?.previousResponseId) {
+      task.artifacts = [stableArtifact(task, response.id, response.content), ...generatedFileArtifacts(session)];
+      const message = agentMessage(task, response.id, response.content);
+      if (!task.history.some((entry) => entry.messageId === message.messageId)) task.history.push(message);
       task.status = status(task, TaskState.TASK_STATE_COMPLETED, undefined, session.lastActivity);
       return task;
     }

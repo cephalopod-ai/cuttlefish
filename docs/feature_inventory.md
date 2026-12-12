@@ -1,5 +1,27 @@
 # Feature Inventory
 
+## Workflow and recovery
+
+- A live orchestration task key rejects another admission. Retry, stop and expiry
+  follow the current allocation. [Worktree recovery](orchestration/README.md#worktrees)
+  covers exported patches, selection, cleanup and interrupted apply.
+- A paired employee turn publishes its outcome after review. The session API
+  reports the reviewer target, independence and degraded state. The parent
+  retains required changes in execution metadata. An outstanding change blocks a successful fallback.
+- The session queue panel reads `GET /api/sessions/:id/queue?state=1` for
+  session identity, items, pause state and uncertain recovery count. Omitting
+  the query keeps the original array response. Authorized operators can still
+  see and resume a paused queue with no pending follower.
+- A deferred pausing checkpoint leaves a linked pending decision. Only the
+  checkpoint that owns the wait can release it. A queued child report is
+  acknowledged against its delivery record. Unrelated turns cannot clear it.
+- Management conversations have separate global and project histories.
+  Project assessments check both input and policy freshness and expose sample
+  coverage. Pending approvals block deletion of their project tree.
+- [A2A follow-ups](a2a-federation.md) preserve retryable admission refusals.
+  Generated attachments use the producing run when available. Historical
+  bundles also recognize earlier run and session identifiers.
+
 ## Management assessments
 
 - Settings edits separate HR and Program Manager decision policies. HR can
@@ -376,7 +398,7 @@ operational readiness for every standing scenario.
 - All execution-profile sessions carry `executionDepth`, `executionTier`, `profileId`, and `internalRole` in `transportMeta` for traceability.
 - Feature gated: `features.multiRoleEmployeeExecution: true` must be set in daemon config.
 - The mid-pair reviewer's verdict is host-validated (`validateReviewResult`); invalid output triggers exactly one in-place JSON repair retry (same reviewer session, bounded by the wall-clock deadline) before the reviewer loss policy applies, and the recorded degraded reason distinguishes "unparseable after retry" from an engine loss.
-- The mid-pair reviewer receives deterministic changed-file/diff context (bounded `git diff HEAD` of the implementer workspace via `session.cwd`, built by `gateway/review-context.ts`); when no diff can be produced it degrades to summary-only and records the reason.
+- A mid-pair reviewer receives a bounded diff against the clean starting commit, or summary-only context with a reason if attribution is uncertain. Dirty starts and detected overlapping paired runs suppress the diff. Unrelated writers in a shared directory can still affect the result.
 - Degraded/fallback/review-context state is surfaced on the API `executionRunState` (from parent-session `transportMeta`): `degraded`/`degradedReason`, the now-populated `fallbackActive`, and `reviewContext` (`diff` | `summary_only`) + `reviewContextReason`. A parent remains `running` and heartbeats while its internal reviewer or revision worker is live, then resolves to the appropriate terminal session state when the execution loop settles. If a manager implementer turn finishes with delegated children still outstanding, the parent instead reports phase `delegating`; the fan-out announcement is not reviewed, and the later all-child synthesis turn enters review normally.
 - Fidelity gaps:
   - Mid-pair review flow is wired at the session-write and org-execution layers, and degraded/fallback/review-context state is now surfaced on `executionRunState`; the web UI to display review status is still deferred.

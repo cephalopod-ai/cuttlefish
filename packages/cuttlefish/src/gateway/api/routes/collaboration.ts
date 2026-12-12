@@ -335,7 +335,7 @@ export async function handleCollaborationRoutes(
     const targets = resolution.recipientIds.map((recipientId) => ({
       recipientId,
       employee: recipientId === COO_RECIPIENT_ID ? undefined : state.getEmployees().get(recipientId),
-      session: latestDirectManagementSession(state.sessions, recipientId),
+      session: latestDirectManagementSession(state.sessions, recipientId, project?.rootSessionId),
     }));
     const result = await dispatchCollaborationMessage({
       lane: "management",

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { CUTTLEFISH_HOME, ORCH_WORKTREE_ROOT } from "../shared/paths.js";
 import { safeRmSync } from "../shared/safe-delete.js";
@@ -27,6 +28,7 @@ export interface WorktreeHandle {
   baseCwd: string;
   gitRoot: string;
   branch: string;
+  baseRevision?: string;
   createdAt: string;
 }
 
@@ -116,6 +118,7 @@ export function createImplementationWorktree(opts: {
     baseCwd: opts.baseCwd,
     gitRoot,
     branch,
+    baseRevision: runGit(["rev-parse", "HEAD"], gitRoot).trim(),
     createdAt,
   };
 
@@ -133,7 +136,7 @@ export function createImplementationWorktree(opts: {
   const pendingMarkerPath = `${worktreePath}${PENDING_WORKTREE_MARKER_SUFFIX}`;
   fs.writeFileSync(pendingMarkerPath, JSON.stringify(handle, null, 2));
   try {
-    runGit(["worktree", "add", "-b", branch, worktreePath, "HEAD"], gitRoot);
+    runGit(["worktree", "add", "-b", branch, worktreePath, handle.baseRevision!], gitRoot);
     fs.writeFileSync(path.join(worktreePath, WORKTREE_MARKER), JSON.stringify(handle, null, 2));
     removePendingMarker(pendingMarkerPath);
     return { mode: "implementation_worktree", cwd: worktreePath, handle };
@@ -154,23 +157,49 @@ function removePendingMarker(pendingMarkerPath: string): void {
 }
 
 export function diffWorktree(handle: WorktreeHandle): string {
-  return diffGitWorkspace(handle.path, [WORKTREE_MARKER]);
+  return patchWorktree(handle);
 }
 
 export function patchWorktree(handle: WorktreeHandle): string {
-  const untracked = listUntrackedGitFiles(handle.path, [WORKTREE_MARKER]);
-  if (untracked.length > 0) runGit(["add", "-N", "--", ...untracked], handle.path);
+  return diffGitWorkspace(handle.path, [WORKTREE_MARKER], 30_000, handle.baseRevision);
+}
+
+export interface ReviewBase {
+  revision?: string;
+  reason?: string;
+  release: () => void;
+}
+
+const writers = new Map<string, Set<ReviewBase>>();
+
+export function beginWorkspaceReview(cwd: string | null | undefined, config: CuttlefishConfig): ReviewBase {
+  const base: ReviewBase = { release: () => {} };
+  if (!cwd) return base;
   try {
-    return runGit(["diff", "--binary", "HEAD", "--"], handle.path);
-  } finally {
-    if (untracked.length > 0) {
-      try {
-        runGit(["reset", "--", ...untracked], handle.path);
-      } catch {
-        // Leave the winner worktree inspectable if index cleanup fails.
-      }
-    }
+    const dir = resolveTaskBaseCwd(cwd, config);
+    const git = (...args: string[]) => execFileSync("git", args, {
+      cwd: dir, timeout: 10_000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    const root = git("rev-parse", "--show-toplevel");
+    const active = writers.get(root) ?? new Set<ReviewBase>();
+    writers.set(root, active);
+    active.add(base);
+    base.release = () => {
+      active.delete(base);
+      if (!active.size) writers.delete(root);
+    };
+    if (active.size > 1) {
+      for (const writer of active) writer.reason = "overlapping employee runs in shared workspace";
+    } else if (git("status", "--porcelain")) base.reason = "pre-existing workspace changes";
+    else base.revision = git("rev-parse", "HEAD");
+  } catch {
+    base.reason = "workspace baseline unavailable";
   }
+  return base;
+}
+
+export function gitHeadRevision(cwd: string): string {
+  return runGit(["rev-parse", "HEAD"], cwd, 10_000).trim();
 }
 
 export function isGitWorkspaceDirty(cwd: string): boolean {
@@ -243,6 +272,8 @@ export function createReviewBundle(opts: {
   workerId: string;
   sourceCwd: string;
   sourceWorktree?: WorktreeHandle;
+  frozenPatch?: string;
+  reviewBase?: ReviewBase;
   now?: () => Date;
 }): ReviewBundleHandle {
   const bundleRoot = reviewBundleRoot();
@@ -251,9 +282,9 @@ export function createReviewBundle(opts: {
   const createdAt = (opts.now?.() ?? new Date()).toISOString();
   const patchPath = path.join(bundlePath, "patch.diff");
   const metadataPath = path.join(bundlePath, "metadata.json");
-  const patch = opts.sourceWorktree
+  const patch = opts.frozenPatch ?? (opts.sourceWorktree
     ? diffWorktree(opts.sourceWorktree)
-    : diffGitWorkspace(opts.sourceCwd);
+    : diffGitWorkspace(opts.sourceCwd));
   fs.writeFileSync(patchPath, patch);
   fs.writeFileSync(metadataPath, JSON.stringify({
     taskId: opts.taskId,
@@ -262,6 +293,9 @@ export function createReviewBundle(opts: {
     createdAt,
     sourceCwd: opts.sourceCwd,
     sourceWorktreePath: opts.sourceWorktree?.path ?? null,
+    baseRevision: opts.sourceWorktree?.baseRevision ?? opts.reviewBase?.revision ?? null,
+    omittedReason: opts.reviewBase?.reason ?? null,
+    exclusions: ["ignored files", "worktree marker", "uncommitted submodule contents"],
   }, null, 2));
   return {
     path: bundlePath,
@@ -310,7 +344,7 @@ export function reapExpiredReviewBundles(opts: ReviewBundleReapOptions = {}): Re
 export function reapOrphanedWorktrees(root: string, activeTaskIds: Set<string>): WorktreeHandle[] {
   const removed: WorktreeHandle[] = [];
   for (const handle of listManagedWorktrees(root)) {
-    if (activeTaskIds.has(handle.taskId)) continue;
+    if (activeTaskIds.has(handle.taskId) || fs.existsSync(`${handle.path}.retain`)) continue;
     cleanupWorktree(handle);
     removed.push(handle);
   }
@@ -483,6 +517,7 @@ function parseWorktreeMarker(raw: string, fallbackPath: string): WorktreeHandle 
     baseCwd: parsed.baseCwd,
     gitRoot: parsed.gitRoot,
     branch: parsed.branch,
+    baseRevision: parsed.baseRevision && /^[0-9a-f]{40,64}$/.test(parsed.baseRevision) ? parsed.baseRevision : undefined,
     createdAt: parsed.createdAt,
   };
 }
@@ -569,31 +604,23 @@ function makeWritable(target: string): void {
   }
 }
 
-/**
- * `timeoutMs` bounds the underlying git subprocess calls (SIGTERM if exceeded).
- * Optional and undefined by default — omitting it preserves the historical
- * unbounded behavior for existing callers (createReviewBundle, patchWorktree).
- * Callers on a request-serving hot path (e.g. gateway/review-context.ts) should
- * pass a bound so a pathological diff can't block the process indefinitely.
- */
-export function diffGitWorkspace(cwd: string, excludedUntracked: string[] = [], timeoutMs?: number): string {
-  const gitRoot = findGitRoot(cwd, timeoutMs);
-  if (!gitRoot) return "";
-  const diff = runGit(["diff", "HEAD", "--"], cwd, timeoutMs);
-  const untracked = listUntrackedGitFiles(cwd, excludedUntracked, timeoutMs);
-  if (untracked.length === 0) return diff;
-  return [
-    diff.trimEnd(),
-    "Untracked files:",
-    ...untracked.map((file) => `  ${file}`),
-    "",
-  ].filter((line, index) => index !== 0 || line.length > 0).join("\n");
-}
-
-function listUntrackedGitFiles(cwd: string, excludedUntracked: string[] = [], timeoutMs?: number): string[] {
-  const ignored = new Set(excludedUntracked);
-  return runGit(["ls-files", "--others", "--exclude-standard"], cwd, timeoutMs)
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !ignored.has(line));
+/** Use a disposable Git index. Do not stage or reset the operator's files.
+ * Diff against the allocation base even if a worker committed during its turn. */
+export function diffGitWorkspace(cwd: string, excluded: string[] = [], timeoutMs = 30_000, base = "HEAD"): string {
+  if (!findGitRoot(cwd, timeoutMs)) return "";
+  if (base !== "HEAD" && !/^[0-9a-f]{40,64}$/.test(base)) throw new Error("Invalid worktree base revision");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cuttlefish-index-"));
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, "index") };
+  const git = (args: string[]) => execFileSync("git", args, {
+    cwd, env, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    git(["read-tree", "HEAD"]);
+    const paths = ["--", ".", ...excluded.map(file => `:(exclude,literal)${file}`)];
+    git(["add", "--intent-to-add", ...paths]);
+    return git(["diff", "--no-ext-diff", "--no-textconv", "--binary", base, ...paths]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 }

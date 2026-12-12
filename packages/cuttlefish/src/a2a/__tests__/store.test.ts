@@ -271,3 +271,18 @@ describe("SqliteA2ATaskStore", () => {
     db.close();
   });
 });
+
+it("refuses fresh blocked follow-ups before reservation and preserves exact replay", () => {
+  const db = database();
+  const store = new SqliteA2ATaskStore(() => db);
+  const owner = context("partner-a");
+  const { task } = store.reserveInitial(message(), owner);
+  db.prepare("INSERT INTO sessions (id) VALUES (?)").run("root");
+  store.linkSession(task.id, owner, "root");
+  const followUp = { ...message("next", "next-id"), taskId: task.id };
+  const refuse = () => { throw new Error("operator required"); };
+  expect(() => store.reserveMessage(followUp, owner, refuse)).toThrow("operator required");
+  expect(store.reserveMessage(followUp, owner).replayed).toBe(false);
+  expect(store.reserveMessage(followUp, owner, refuse).replayed).toBe(true);
+  db.close();
+});

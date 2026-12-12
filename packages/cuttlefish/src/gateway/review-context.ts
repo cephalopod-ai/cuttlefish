@@ -4,7 +4,7 @@
  * The general orchestration path hands its reviewer a real diff bundle
  * (createReviewBundle -> diffGitWorkspace). The mid_pair path historically gave
  * the reviewer only the implementer's last assistant summary. This focused helper
- * ports the diff-context concept: it produces a bounded `git diff HEAD` of the
+ * ports the diff-context concept: it produces a bounded diff from a clean initial revision of the
  * implementer's workspace so the reviewer judges actual changes, not just a prose
  * summary. When no diff can be produced (no cwd, not a git repo, cwd outside the
  * allowed workspace roots, or a clean tree) it degrades to summary-only and
@@ -15,7 +15,8 @@
  * contract).
  */
 import type { CuttlefishConfig } from "../shared/types.js";
-import { diffGitWorkspace, resolveTaskBaseCwd } from "../orchestration/worktree.js";
+export { beginWorkspaceReview, type ReviewBase } from "../orchestration/worktree.js";
+import { diffGitWorkspace, resolveTaskBaseCwd, type ReviewBase } from "../orchestration/worktree.js";
 import { telemetryCountsFromDiff } from "../orchestration/telemetry.js";
 import { clampText } from "./content-screening.js";
 
@@ -41,6 +42,7 @@ export interface ReviewContext {
 }
 
 export interface BuildReviewContextOpts {
+  base?: ReviewBase;
   cwd?: string | null;
   config: CuttlefishConfig;
   /** Injectable diff producer (defaults to the orchestration git diff). Tests
@@ -55,7 +57,8 @@ export interface BuildReviewContextOpts {
  */
 export function buildReviewContext(opts: BuildReviewContextOpts): ReviewContext {
   const { cwd, config } = opts;
-  const diffProducer = opts.diffProducer ?? ((c: string) => diffGitWorkspace(c, [], REVIEW_DIFF_TIMEOUT_MS));
+  if (opts.base?.reason) return { mode: "summary_only", changedFiles: 0, reason: opts.base.reason };
+  const diffProducer = opts.diffProducer ?? ((c: string) => diffGitWorkspace(c, [], REVIEW_DIFF_TIMEOUT_MS, opts.base?.revision));
 
   if (!cwd || !cwd.trim()) {
     return { mode: "summary_only", changedFiles: 0, reason: "workspace cwd not set" };

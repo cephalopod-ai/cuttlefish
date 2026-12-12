@@ -12,7 +12,7 @@ import { getRecordedReset, usageConfig } from "../shared/usage-status.js";
 import { logger } from "../shared/logger.js";
 import { SessionQueue } from "./queue.js";
 import { maybeRevertEngineOverride, mergeTransportMeta } from "./manager-helpers.js";
-import { rateLimitPausedNotice } from "./rate-limit-handler.js";
+import { rateLimitPausedNotice, rateLimitSummary } from "./rate-limit-handler.js";
 
 export type RouteOptions = {
   /** Trusted caller assertion, never read from incoming content or metadata. */
@@ -70,6 +70,19 @@ export class SessionDispatcher {
       portalName: this.input.config.portal?.portalName,
     });
     let session = dispatchedSession;
+    const target = connector.reconstructTarget(msg.replyContext);
+    target.messageTs ??= msg.messageId;
+
+    // A refused inbound message must not redirect an existing reply or
+    // change the model, cancellation state or metadata of the held turn.
+    if (this.input.queue.isPaused(msg.sessionKey)) {
+      await connector.replyMessage(target, "The operator paused this queue. Your message and attachments were not queued. Please resend after it resumes.");
+      return { sessionId: session.id };
+    }
+    if (session.status === "waiting" && !session.lastError?.startsWith(rateLimitSummary(session.engine))) {
+      await connector.replyMessage(target, "This session is paused for a decision or recovery. Your message and attachments were not queued. Please resend after it resumes.");
+      return { sessionId: session.id };
+    }
     if (created) {
       logger.info(
         `Created new session ${session.id} for ${msg.sessionKey}` +
@@ -88,8 +101,6 @@ export class SessionDispatcher {
     session = maybeRevertEngineOverride(session);
     this.input.queue.clearCancelled(msg.sessionKey);
 
-    const target = connector.reconstructTarget(msg.replyContext);
-    target.messageTs ??= msg.messageId;
     const attachmentPaths = msg.attachments
       .map((attachment) => attachment.localPath)
       .filter((filePath): filePath is string => !!filePath);

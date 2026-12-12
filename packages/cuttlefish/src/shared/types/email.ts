@@ -63,7 +63,7 @@ export interface EmailMessageRecord {
   attachments: EmailAttachmentRecord[];
   // Lifecycle: cached (stored, not yet handed off) -> dispatching (a durable claim
   // written before the agent run is dispatched, so a crash/replay cannot re-run) ->
-  // ingested (run dispatched) | error (ingest or run failed). A row stuck in
+  // ingested (accepted by the gateway) | error (ingest or run failed). A row stuck in
   // `dispatching` means a crash happened mid-dispatch; it is never auto-retried
   // (at-most-once on untrusted email) and surfaces as degraded inbox health.
   status: "cached" | "dispatching" | "ingested" | "error";

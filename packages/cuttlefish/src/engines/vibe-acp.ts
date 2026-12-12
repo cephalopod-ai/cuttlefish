@@ -107,6 +107,7 @@ export class VibeAcpEngine implements InterruptibleEngine {
     const p = this.getOrSpawn(cuttlefishId, bin, opts.cwd);
     const { rpc } = p.handle;
 
+    let freshSession = false;
     let handshakeWatchdog: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -125,11 +126,13 @@ export class VibeAcpEngine implements InterruptibleEngine {
                   (loadErr instanceof Error ? loadErr.message : String(loadErr)),
                 );
                 const ns = await rpc.request<Record<string, unknown>>("session/new", { cwd: opts.cwd, mcpServers: [] });
+                freshSession = true;
                 p.vibeSessionId = String(ns.sessionId);
                 p.modelSelection = readAcpModelSelection(ns);
               }
             } else {
               const ns = await rpc.request<Record<string, unknown>>("session/new", { cwd: opts.cwd, mcpServers: [] });
+              freshSession = true;
               p.vibeSessionId = String(ns.sessionId);
               p.modelSelection = readAcpModelSelection(ns);
             }
@@ -164,7 +167,7 @@ export class VibeAcpEngine implements InterruptibleEngine {
     }
 
     const rawPrompt =
-      opts.systemPrompt && !opts.resumeSessionId
+      opts.systemPrompt && freshSession
         ? `${opts.systemPrompt}\n\n${opts.prompt}`
         : opts.prompt;
 

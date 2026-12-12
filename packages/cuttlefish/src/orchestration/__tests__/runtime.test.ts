@@ -637,6 +637,17 @@ describe("OrchestrationRuntime continuation dispatch", () => {
     runtime2.close();
   });
 
+  it("claims a previous boot's queued item in the current generation", () => {
+    const a = new OrchestrationRuntime({ config: config(), dbPath, startReaper: false });
+    a.queueLiveContinuation(continuation("restarted", "c"));
+    a.close();
+    const b = new OrchestrationRuntime({ config: config(), dbPath, startReaper: false });
+    const store = b.getStore();
+    store.claimQueuedLiveContinuation("restarted", "c", { allocationId: "new-owner" });
+    expect(store.listLiveContinuationsWithGeneration(["dispatching"])[0].bootGeneration).toBe(store.getBootGeneration());
+    b.close();
+  });
+
   it("prepareForShutdown fails dispatching continuations and releases running leases", async () => {
     const runtime = new OrchestrationRuntime({ config: config(), dbPath, startReaper: false });
     const allocation = runtime.requestAllocation(request("shutdown-task", "shutdown-coord"));
@@ -902,3 +913,23 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+it("renews the next serial reservation with the active lease, then stops after release", () => {
+  vi.useFakeTimers();
+  const cfg = twoWorkerConfig();
+  cfg.roles.push({ ...cfg.roles[0], id: "second" });
+  const runtime = new OrchestrationRuntime({ config: cfg, dbPath, startReaper: false });
+  try {
+    const allocation = runtime.requestAllocation({ ...request("serial", "owner"), requiredRoles: ["seniorImplementer", "second"] });
+    expect(allocation.ok).toBe(true);
+    if (!allocation.ok) return;
+    const [active, next] = allocation.allocation.leases;
+    vi.advanceTimersByTime(45_000);
+    runtime.heartbeatLease(active.leaseId, active.coordinatorId);
+    runtime.releaseLease(active.leaseId, active.coordinatorId);
+    vi.advanceTimersByTime(25_000);
+    expect(runtime.validateLeaseForWorker(next.workerId, next.leaseId, next.taskId, next.coordinatorId)).toMatchObject({ ok: true });
+    vi.advanceTimersByTime(40_000);
+    expect(runtime.validateLeaseForWorker(next.workerId, next.leaseId, next.taskId, next.coordinatorId).ok).toBe(false);
+  } finally { runtime.close(); vi.useRealTimers(); }
+});

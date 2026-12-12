@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { CronJob, Connector, CronRunEntry, CuttlefishConfig } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { appendRunLog } from "./jobs.js";
-import { scanOrg, findEmployee } from "../gateway/org.js";
+import { scanOrg, findEmployee, isActiveEmployee } from "../gateway/org.js";
 import { CronConnector } from "../connectors/cron/index.js";
 import type { SessionManager } from "../sessions/manager.js";
 import { getSession } from "../sessions/registry.js";
@@ -19,6 +19,7 @@ export async function runCronJob(
     sessionKey?: string;
     /** False after an external watchdog has already persisted the terminal outcome. */
     shouldRecordTerminal?: () => boolean;
+    onTerminalRecorded?: () => void;
   } = {},
 ): Promise<CronRunEntry> {
   const startTime = Date.now();
@@ -51,6 +52,7 @@ export async function runCronJob(
     resultPreview: null,
   });
 
+  let recorded: CronRunEntry | undefined;
   try {
     // Org scanning lives inside the try: org/ hot-reloads, and a malformed YAML
     // mid-edit must surface as a logged job failure, not an unhandled rejection.
@@ -58,6 +60,7 @@ export async function runCronJob(
     if (job.employee) {
       const orgRegistry = scanOrg();
       employee = findEmployee(job.employee, orgRegistry);
+      if (!employee || !isActiveEmployee(employee)) throw new Error(`Scheduled employee "${job.employee}" is missing or inactive`);
     }
 
     const routeResult = await sessionManager.route(
@@ -131,6 +134,8 @@ export async function runCronJob(
       return finalEntry;
     }
     appendRunLog(job.id, finalEntry);
+    recorded = finalEntry;
+    opts.onTerminalRecorded?.();
     if (sessionFailed) {
       logger.error(`Cron job "${job.name}" failed (session error) in ${durationMs}ms: ${finalEntry.error}`);
     } else {
@@ -170,6 +175,10 @@ export async function runCronJob(
     }
     return finalEntry;
   } catch (err) {
+    if (recorded) {
+      logger.warn(`Cron job "${job.name}" alert failed after terminal record: ${String(err)}`);
+      return recorded;
+    }
     const message = err instanceof Error ? err.message : String(err);
     const finishedAt = new Date().toISOString();
     const finalEntry: CronRunEntry = {
@@ -189,6 +198,8 @@ export async function runCronJob(
       return finalEntry;
     }
     appendRunLog(job.id, finalEntry);
+    recorded = finalEntry;
+    opts.onTerminalRecorded?.();
     logger.error(`Cron job "${job.name}" failed: ${message}`);
 
     // Send alert if configured

@@ -19,6 +19,8 @@ export interface QueueDispatchAuthority {
   /** A callback is evidence from this exact child attempt, not a new task grant. */
   sourceSessionId: string | null;
   sourceRunId: string | null;
+  reports?: Array<{ childId: string; runId: string | null; reportId: string }>;
+  mail?: { id: string; attachmentIds: string[] };
   decision?: { approvalId: string; revision: string; materialHash: string; engine: string; model: string | null;
     delegateSessionId: string | null; delegationId: string | null };
 }
@@ -42,6 +44,10 @@ export function isQueueDispatchAuthority(value: unknown): value is QueueDispatch
     && typeof value.payloadHash === "string" && /^[a-f0-9]{64}$/.test(value.payloadHash)
     && nullableIdentifier(value.delegationId) && nullableIdentifier(value.sourceSessionId) && nullableIdentifier(value.sourceRunId)
     && ((value.sourceSessionId === null) === (value.sourceRunId === null))
+    && (value.reports === undefined || (Array.isArray(value.reports) && value.reports.every(r =>
+      record(r) && identifier(r.childId) && nullableIdentifier(r.runId) && identifier(r.reportId))))
+    && (value.mail === undefined || (record(value.mail) && identifier(value.mail.id)
+      && Array.isArray(value.mail.attachmentIds) && value.mail.attachmentIds.every(identifier)))
     && (value.decision === undefined || (record(value.decision) && identifier(value.decision.approvalId) && identifier(value.decision.revision)
       && typeof value.decision.materialHash === "string" && /^[a-f0-9]{64}$/.test(value.decision.materialHash)
       && identifier(value.decision.engine) && nullableIdentifier(value.decision.model)
