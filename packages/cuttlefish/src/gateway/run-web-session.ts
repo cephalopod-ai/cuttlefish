@@ -135,6 +135,8 @@ export async function runWebSession(
   // parent session and double-run it. `employee` is intentionally unset on role
   // sessions, so `employee?.alwaysNotify` is undefined (not false) and would
   // otherwise pass the "notify" default — explicitly force it off here instead.
+  const provisional = context.provisionalEmployeeSessionId === currentSession.id;
+  const publishOutput = !isRoleChildSession && !provisional;
   const parentNotifyAlwaysNotify = isRoleChildSession ? false : employee?.alwaysNotify;
   const executionBudget = employee && !isRoleChildSession ? resolveEffectiveExecution(employee) : null;
   const executionWallClockMs = finitePositiveNumber(executionBudget?.maxWallClockMs);
@@ -151,8 +153,8 @@ export async function runWebSession(
       lastError: errMsg,
     });
     context.emit("session:completed", { sessionId: currentSession.id, result: null, error: errMsg });
-    maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
-    if (erroredSession) {
+    if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
+    if (publishOutput && erroredSession) {
       notifyParentSession(erroredSession, { error: errMsg }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
     }
     return;
@@ -426,10 +428,13 @@ export async function runWebSession(
       return true;
     };
 
+    const lease = parseLeaseTransportMeta(currentSession.transportMeta);
+    const ttl = lease && context.orchestration?.runtime?.listLeases().find(entry => entry.leaseId === lease.leaseId)?.leaseDurationMs;
+    const heartbeatMs = ttl ? Math.min(10_000, Math.max(1, Math.floor(ttl / 3))) : 10_000;
     let lastHeartbeatAt = 0;
     const runHeartbeat = setInterval(() => {
       const live = getSession(currentSession.id);
-      if (!live) {
+      if (!live || live.executionBoundary?.cancelled || live.transportMeta?.latestRunId !== currentSession.transportMeta?.latestRunId) {
         clearInterval(runHeartbeat);
         return;
       }
@@ -449,7 +454,7 @@ export async function runWebSession(
       // stale threshold, the UI's 15s stale hint, and the lease TTL (default
       // 1h). Stream deltas also refresh lastActivity, so this heartbeat only
       // carries quiet stretches of a turn.
-    }, 10_000);
+    }, heartbeatMs);
 
     let partialSeq = 0;
     let curTextId: string | null = null; // the growing text-block row, null between blocks
@@ -644,6 +649,7 @@ export async function runWebSession(
                 }
               },
               onLateRecovery: ({ result: lateText, sessionId: engineSid }) => {
+                if (!publishOutput) return;
                 const live = getSession(currentSession.id);
                 if (!live || live.status === "running" || isHumanCheckpointPaused(live) || live.executionBoundary?.cancelled
                   || live.transportMeta?.latestRunId !== currentSession.transportMeta?.latestRunId) return;
@@ -690,8 +696,8 @@ export async function runWebSession(
     }
     logManagerDelegationTelemetryOnce();
 
-    if (!getSession(currentSession.id)) {
-      logger.info(`Skipping completion for deleted web session ${currentSession.id}`);
+    if (!currentSessionAttempt(currentSession)) {
+      logger.info(`Skipping completion for inactive web session ${currentSession.id}`);
       return;
     }
 
@@ -710,8 +716,8 @@ export async function runWebSession(
         lastError: errMsg,
       });
       context.emit("session:completed", { sessionId: currentSession.id, result: null, error: errMsg, stalled: true });
-      maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
-      if (stalledSession) {
+      if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
+      if (publishOutput && stalledSession) {
         notifyParentSession(stalledSession, { error: errMsg }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
         void deliverConnectorReply(stalledSession, `⛔ ${errMsg}`, context.connectors, { emit: context.emit }).catch((err) => {
           logger.warn(`Failed to deliver connector reply for session ${stalledSession.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -849,8 +855,8 @@ export async function runWebSession(
             });
             if (completedFallback) {
               recordSuccessfulWebSessionTurn(completedFallback.id, fallbackResult);
-              if (!fallbackPaused) notifyParentSession(completedFallback, { result: fallbackResult.result, error: fallbackResult.error ?? null, cost: fallbackResult.cost, durationMs: fallbackResult.durationMs }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
-              if (fallbackResult.result) {
+              if (publishOutput && !fallbackPaused) notifyParentSession(completedFallback, { result: fallbackResult.result, error: fallbackResult.error ?? null, cost: fallbackResult.cost, durationMs: fallbackResult.durationMs }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
+              if (publishOutput && !fallbackPaused && fallbackResult.result) {
                 void deliverConnectorReply(completedFallback, fallbackResult.result, context.connectors, connectorReplyOptions(completedFallback, context.emit)).catch((err) => {
                   logger.warn(`Failed to deliver connector reply for session ${completedFallback.id}: ${err instanceof Error ? err.message : String(err)}`);
                 });
@@ -866,7 +872,7 @@ export async function runWebSession(
               cost: fallbackResult.cost,
               durationMs: fallbackResult.durationMs,
             });
-            maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
+            if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
           },
           onWaitingStart: ({ resumeAt }) => {
             const resumeText = resumeAt
@@ -923,8 +929,8 @@ export async function runWebSession(
                 `✅ ${rateLimitSummary(sourceEngine)} cleared. Session ${currentSession.id}${currentSession.employee ? ` (${currentSession.employee})` : ""} resumed.`,
                 { sink: context.notificationSink },
               );
-              if (!retryPaused) notifyParentSession(completedAfterRetry, { result: retryResult.result, error: retryResult.error ?? null, cost: retryResult.cost, durationMs: retryResult.durationMs }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
-              if (retryResult.result) {
+              if (publishOutput && !retryPaused) notifyParentSession(completedAfterRetry, { result: retryResult.result, error: retryResult.error ?? null, cost: retryResult.cost, durationMs: retryResult.durationMs }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
+              if (publishOutput && !retryPaused && retryResult.result) {
                 void deliverConnectorReply(completedAfterRetry, retryResult.result, context.connectors, connectorReplyOptions(completedAfterRetry, context.emit)).catch((err) => {
                   logger.warn(`Failed to deliver connector reply for session ${completedAfterRetry.id}: ${err instanceof Error ? err.message : String(err)}`);
                 });
@@ -940,7 +946,7 @@ export async function runWebSession(
               cost: retryResult.cost,
               durationMs: retryResult.durationMs,
             });
-            maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
+            if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
           },
           onTimeout: () => {
             if (!currentSessionAttempt(currentSession) || isHumanCheckpointPaused(getSession(currentSession.id))) return;
@@ -955,7 +961,7 @@ export async function runWebSession(
               lastActivity: new Date().toISOString(),
               lastError: timeoutError,
             });
-            if (erroredSession) {
+            if (publishOutput && erroredSession) {
               notifyParentSession(erroredSession, { error: timeoutError }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
             }
             context.emit("session:completed", {
@@ -963,7 +969,7 @@ export async function runWebSession(
               result: null,
               error: timeoutError,
             });
-            maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
+            if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
           },
         },
       });
@@ -1010,15 +1016,15 @@ export async function runWebSession(
     const reportedError = quietPreempted ? null : (result.error ?? null);
     if (completedSession && !quietPreempted) {
       recordSuccessfulWebSessionTurn(completedSession.id, result);
-      if (!checkpointPaused) {
+      if (publishOutput && !checkpointPaused) {
         notifyParentSession(completedSession, { result: result.result, error: reportedError, cost: result.cost, durationMs: result.durationMs }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
       }
     }
 
-    if (completedSession && !quietPreempted && result.result) {
+    if (publishOutput && !checkpointPaused && completedSession && !quietPreempted && result.result) {
       await deliverConnectorReply(completedSession, result.result, context.connectors, connectorReplyOptions(completedSession, context.emit));
     }
-    if (completedSession && !quietPreempted && context.knowledgeSink) {
+    if (publishOutput && !checkpointPaused && completedSession && !quietPreempted && context.knowledgeSink) {
       try {
         await emitSessionSummaryBestEffort({
           session: completedSession,
@@ -1036,11 +1042,12 @@ export async function runWebSession(
       employee: currentSession.employee || config.portal?.portalName || "Cuttlefish",
       title: currentSession.title,
       result: quietPreempted ? null : result.result,
+      ...(quietPreempted ? { preempted: true } : {}),
       error: reportedError,
       cost: result.cost,
       durationMs: result.durationMs,
     });
-    maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
+    if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
 
     logger.info(
       `Web session ${currentSession.id} completed` +
@@ -1062,7 +1069,7 @@ export async function runWebSession(
       lastActivity: new Date().toISOString(),
       lastError: checkpointPaused ? latest?.lastError : errMsg,
     });
-    if (erroredSession && !checkpointPaused) {
+    if (publishOutput && erroredSession && !checkpointPaused) {
       notifyParentSession(erroredSession, { error: errMsg }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
     }
     context.emit("session:completed", {
@@ -1070,7 +1077,7 @@ export async function runWebSession(
       result: null,
       error: errMsg,
     });
-    maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
+    if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
     logger.error(`Web session ${currentSession.id} error: ${errMsg}`);
   }
 }

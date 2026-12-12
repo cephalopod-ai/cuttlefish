@@ -145,6 +145,9 @@ export interface ExecutionRunState {
   reviewContext?: "diff" | "summary_only";
   /** When reviewContext is "summary_only", why a diff could not be produced. */
   reviewContextReason?: string;
+  reviewIndependence?: string;
+  reviewerEngine?: string;
+  reviewerModel?: string;
 }
 
 export function buildExecutionRunState(

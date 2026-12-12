@@ -488,3 +488,26 @@ describe("EmailService", () => {
     expect(inboxes[0].address).toBe("ops@example.com");
   });
 });
+
+it("ties provider acceptance to one queue intent and leaves a waiting thread untouched", async () => {
+  const reg = await import("../../sessions/registry.js");
+  const { acceptScreenedEmail } = await import("../queue.js");
+  const { getEmailMessage } = await import("../store.js");
+  const sessionKey = "email:support:thread";
+  const session = reg.createSession({ source: "email", sourceRef: sessionKey, engine: "claude", sessionKey, prompt: "initial" });
+  const message: import("../../shared/types.js").EmailMessageRecord = {
+    id: "mail-1", inboxId: "support", providerMessageId: "first", threadKey: "thread", textBody: "body",
+    messageIdHeader: null, fromAddress: null, toAddresses: [], ccAddresses: [], subject: null, receivedAt: null,
+    htmlBody: null, headers: {}, authResults: null, attachments: [], status: "cached", sessionId: null, error: null,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  };
+  const first = acceptScreenedEmail(message, session.id, "screened", ["attachment"]);
+  expect(acceptScreenedEmail(message, session.id, "screened", ["attachment"])).toBe(first);
+  expect(getEmailMessage(message.id)).toMatchObject({ status: "ingested", sessionId: session.id });
+  expect(reg.getQueueItem(first)).toMatchObject({ status: "pending", dispatchAuthority: { mail: { attachmentIds: ["attachment"] } } });
+  reg.updateSession(session.id, { status: "waiting", lastError: "human decision" });
+  const next = { ...message, id: "mail-2", providerMessageId: "second" };
+  expect(() => acceptScreenedEmail(next, session.id, "next", [])).toThrow(/paused/);
+  expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", lastError: "human decision" });
+  expect(reg.listPendingQueueItems(sessionKey)).toHaveLength(1);
+});

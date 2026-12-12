@@ -74,8 +74,13 @@ session hierarchy, and the organization must already have an active
 `program-manager` employee. The assessment uses compact session status,
 queue state, and linked ticket metadata. It excludes conversation messages,
 ticket descriptions, paths, and attachments. Project changes during assessment
-mark the receipt stale. Changing the project state later hides the previous
-recommendation until a new assessment is requested. Management shows provider
+mark the receipt stale. The assessment view compares the sampled input revision
+and the decision policy hash with the saved receipt. Changed inputs, a changed
+policy or an older receipt without a policy hash require a fresh assessment
+before a recommendation is current. Coverage reports the sample size (up to
+35 sessions and 35 tickets) and unavailable boards. Changes outside the sample
+can be invisible if they do not affect the summary.
+Management shows provider
 status, recent fallback frequency, the last successful assessment, and per-attempt
 usage. A deterministic-only policy shows status counts and skips provider calls.
 

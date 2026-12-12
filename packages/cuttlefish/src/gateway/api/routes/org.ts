@@ -404,6 +404,10 @@ export async function handleOrgRoutes(
         json(res, { reason: result.reason, error: "Assigned agent is not active (draft, disabled, or retired)." }, 409);
         return true;
       }
+      if (result.reason === "stale-ticket") {
+        json(res, { reason: result.reason, error: "Ticket or assignment changed during dispatch. Refresh and retry." }, 409);
+        return true;
+      }
       if (result.reason === "already-running") {
         json(res, { reason: result.reason, error: "Ticket already has a running session." }, 409);
         return true;

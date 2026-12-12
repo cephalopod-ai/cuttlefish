@@ -144,12 +144,12 @@ export function startCronJobRun(
     inFlight.delete(job.id);
   };
   const maxRunMs = config?.cron?.maxRunMs ?? DEFAULT_CRON_MAX_RUN_MS;
-  let timedOut = false;
+  let terminalRecorded = false;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   if (maxRunMs > 0) {
     watchdog = setTimeout(() => {
-      if (activeRunId.get(job.id) !== runId) return;
-      timedOut = true;
+      if (activeRunId.get(job.id) !== runId || terminalRecorded) return;
+      terminalRecorded = true;
       const killed = killStuckCronSession(
         sessionManager,
         sessionKey,
@@ -178,7 +178,11 @@ export function startCronJobRun(
     runId,
     trigger,
     sessionKey,
-    shouldRecordTerminal: () => !timedOut,
+    shouldRecordTerminal: () => !terminalRecorded,
+    onTerminalRecorded: () => {
+      terminalRecorded = true;
+      if (watchdog) clearTimeout(watchdog);
+    },
   })
     .finally(() => {
       if (watchdog) clearTimeout(watchdog);

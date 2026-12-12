@@ -720,6 +720,10 @@ export function deleteSessionTreeAtomically(input: {
       rows.filter((row) => row.status === "running" || row.status === "waiting").map((row) => row.id),
     );
     for (const row of queued) activeIds.add(row.id);
+    // HR and record-only decisions may belong to idle sessions.
+    const decisions = db.prepare(`SELECT DISTINCT session_id AS id FROM approvals
+      WHERE session_id IN (${placeholders}) AND state = 'pending'`).all(...ids) as Array<{ id: string }>;
+    for (const row of decisions) activeIds.add(row.id);
     if (activeIds.size > 0) {
       return { ok: false, code: "active", activeSessionIds: [...activeIds].sort() };
     }

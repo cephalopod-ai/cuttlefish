@@ -12,6 +12,7 @@ import {
 import { dispatchEmployeeSessionRun } from "./mid-pair-orchestrator.js";
 import { findEmployee, isActiveEmployee, scanOrg } from "./org.js";
 import { HR_EMPLOYEE_NAME } from "./org-policy.js";
+import { isDeepStrictEqual } from "node:util";
 import { boardLock, boardPath, readBoardArray, writeBoardTicketsWithinLock, type BoardTicket } from "./board-service.js";
 import type { ApiContext } from "./api/context.js";
 import { orgWorkerIdForName, orgWorkerRoleForName } from "./org-worker-bridge.js";
@@ -24,6 +25,7 @@ import { screenAttachmentContent } from "./content-screening.js";
 import type { RunAttachment } from "../shared/types.js";
 
 export type DispatchTicketFailureReason =
+  | "stale-ticket"
   | "no-assignee"
   | "not-found"
   | "unknown-employee"
@@ -340,7 +342,7 @@ export async function dispatchTicket(
   if (ticket.manualOnly && opts.source !== "manual") {
     return { ok: false, reason: "manual-only" };
   }
-  const engine = deps.context.sessionManager.getEngine(employee.engine);
+  let engine = deps.context.sessionManager.getEngine(employee.engine);
   if (!engine) {
     // Every other dispatch failure is a typed result that callers skip past. A
     // throw here escapes the board-worker's per-candidate loop and the
@@ -380,6 +382,7 @@ export async function dispatchTicket(
       return { ok: false, reason: refreshed.reason };
     }
 
+    if (!isDeepStrictEqual(ticket, refreshed.ticket)) return { ok: false, reason: "stale-ticket" };
     const lockedTickets = refreshed.tickets;
     const dispatchTicket = refreshed.ticket;
     const now = deps.now?.() ?? Date.now();
@@ -398,6 +401,17 @@ export async function dispatchTicket(
       logger.warn(`[ticket-dispatch] blocked ${department}/${ticketId}: ticket resource failed content screening`);
       return { ok: false, reason: "resource-blocked" };
     }
+    // Resource IO yields even inside the board lock. Revalidate the exact
+    // claim and the live personnel record before the first durable mutation.
+    const latest = readBoardArray(deps.orgDir, department);
+    const live = latest && getTicket(latest, ticketId);
+    const target = live && resolveDispatchEmployee(department, live, scanOrg(), opts.routeToManager);
+    if (!live || !isDeepStrictEqual(lockedTickets, latest) || !target || target.reason
+      || !isDeepStrictEqual(employee, target.employee) || (live.manualOnly && opts.source !== "manual")) {
+      return { ok: false, reason: "stale-ticket" };
+    }
+    engine = deps.context.sessionManager.getEngine(employee.engine);
+    if (!engine) return { ok: false, reason: "engine-unavailable" };
     const dispatchTransportMeta = {
       ...(resolvedResources.attachments.length > 0
         ? setRunAttachmentsOnTransportMeta(reusableSession?.transportMeta ?? null, resolvedResources.attachments)

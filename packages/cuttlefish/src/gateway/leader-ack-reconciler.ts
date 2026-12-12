@@ -1,4 +1,4 @@
-import { getMessages, getSession, insertMessage, listChildSessions, listSessions } from "../sessions/registry.js";
+import { getSession, patchSessionTransportMeta, insertMessage, listChildSessions, listSessions } from "../sessions/registry.js";
 import { resolveOrgHierarchy, withPortalExecutive } from "./org-hierarchy.js";
 import { scanOrg } from "./org.js";
 import { resolveManagerDelegationSynthesis } from "../sessions/manager-delegation.js";
@@ -8,7 +8,7 @@ import { logger } from "../shared/logger.js";
 import { DEFAULT_MODEL_LADDER } from "../shared/model-escalation.js";
 import { getModelRegistry, isKnownEngine } from "../shared/models.js";
 import type { CuttlefishConfig, Employee, ModelRegistry, Session } from "../shared/types.js";
-import { acknowledgeLeaderAck, isLeaderAckNoOpResult, markLeaderAckEscalated, markLeaderAckReminderSent, readLeaderAckMeta, type LeaderAckMeta } from "../sessions/leader-ack.js";
+import { beginLeaderEscalation, beginLeaderReminder, readLeaderAckMeta, type LeaderAckMeta } from "../sessions/leader-ack.js";
 
 const DEFAULT_INTERVAL_MS = 60_000;
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
@@ -34,7 +34,7 @@ export interface LeaderAckReconcilerDeps {
   intervalMs?: number;
   now?: () => number;
   dispatchEscalation?: (input: LeaderAckEscalationDispatch) => Promise<void>;
-  dispatchParentReminder?: (parentSessionId: string, message: string, displayMessage: string) => Promise<void>;
+  dispatchParentReminder?: (parentSessionId: string, message: string, displayMessage: string, child: Session) => Promise<void>;
 }
 
 function buildParentReminderMessage(child: Session): { message: string; displayMessage: string } {
@@ -102,7 +102,7 @@ function escalationTargetLabel(recipient: Employee | null): string {
 function buildChildEscalationMessage(child: Session, timeoutMs: number, recipient: Employee | null, ackLeaderName: string | null): string {
   const minutes = formatDurationMinutes(timeoutMs);
   const leader = ackLeaderName || "the assigned leader";
-  return `🧭 Leader acknowledgement timeout: ${leader} did not acknowledge this report within ${minutes} minute${minutes === 1 ? "" : "s"}. Escalated to ${escalationTargetLabel(recipient)} for reassignment or backlog guidance.`;
+  return `🧭 Leader acknowledgement timeout: ${leader} did not acknowledge this report within ${minutes} minute${minutes === 1 ? "" : "s"}. Escalation requested for ${escalationTargetLabel(recipient)} for reassignment or backlog guidance.`;
 }
 
 /**
@@ -129,7 +129,7 @@ function buildChildEscalationMessage(child: Session, timeoutMs: number, recipien
  *
  * What is holding the ack here is the batch, not an unresponsive leader, so the
  * ack clock does not apply. Once the last sibling settles the synthesis turn
- * runs and its assistant message acknowledges every member of the batch.
+ * consumes the queue item that identifies each report in the batch.
  */
 function isHeldByManagerDelegationBarrier(ack: LeaderAckMeta, childSessionId: string): boolean {
   const parent = getSession(ack.parentSessionId);
@@ -142,17 +142,17 @@ function isHeldByManagerDelegationBarrier(ack: LeaderAckMeta, childSessionId: st
   return decision.tracked && !decision.shouldDispatch && decision.reason === "waiting_for_children";
 }
 
-function hasParentNoOpAcknowledgement(ack: LeaderAckMeta): boolean {
-  const parent = getSession(ack.parentSessionId);
-  if (!parent) return false;
-  const reportedAt = Date.parse(ack.reportedAt);
-  if (!Number.isFinite(reportedAt)) return false;
-  return getMessages(parent.id).some((message) => {
-    if (message.timestamp < reportedAt) return false;
-    if (message.role === "assistant") return true;
-    if (message.role === "user") return isLeaderAckNoOpResult(message.content);
-    return false;
-  });
+function recordContact(childId: string, ack: LeaderAckMeta, channel: "reminder" | "escalation",
+  outcome: "accepted" | "failed" | "unknown" | "suppressed") {
+  const live = readLeaderAckMeta(getSession(childId));
+  if (!live || live.reportId !== ack.reportId) return;
+  patchSessionTransportMeta(childId, { leaderAck: { ...live, [channel]: outcome,
+    ...(channel !== "escalation" ? {} : {
+      state: outcome === "suppressed" ? "suppressed" : outcome === "accepted" ? "escalated" : "needs_attention",
+    }) } });
+  if (outcome === "failed" || outcome === "unknown") {
+    insertMessage(childId, "notification", `Supervisor ${channel} delivery ${outcome}. Check the handoff before retrying. Report ${ack.reportId}.`);
+  }
 }
 
 export function buildLeaderAckEscalationPrompt(input: LeaderAckEscalationDispatch): string {
@@ -182,16 +182,17 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
 
   for (const session of listSessions()) {
     const ack = readLeaderAckMeta(session);
-    if (!ack || ack.state !== "pending") continue;
-    if (hasParentNoOpAcknowledgement(ack)) {
-      acknowledgeLeaderAck(session.id, session, {
-        acknowledgedBy: ack.leaderName || ack.leaderSessionId,
-        now: new Date(now).toISOString(),
-      });
-      deps.emit("session:updated", { sessionId: session.id });
-      logger.info(`[leader-ack] session ${session.id} acknowledged by parent no-op/closure response`);
+    if (ack?.state === "escalating") {
+      // A process may die after the durable claim but before receipt. Surface
+      // the ambiguous send once, preserving its claim against automatic replay.
+      const started = Date.parse(ack.escalatedAt ?? ack.reportedAt);
+      if (!Number.isFinite(started) || now - started >= timeoutMs) {
+        recordContact(session.id, ack, "escalation", "unknown");
+        deps.emit("session:updated", { sessionId: session.id });
+      }
       continue;
     }
+    if (!ack || ack.state !== "pending") continue;
     const lastContactAt = Date.parse(ack.lastContactAttemptAt ?? ack.reportedAt);
     if (!Number.isFinite(lastContactAt) || now - lastContactAt < timeoutMs) continue;
     // The ack is armed when a callback is PARKED behind background activity, not
@@ -219,22 +220,25 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
     // window before routing the handoff to an executive or manual review.
     if ((ack.contactAttemptCount ?? 1) < MIN_SUPERVISOR_CONTACT_ATTEMPTS) {
       const attemptedAt = new Date(now).toISOString();
-      if (!markLeaderAckReminderSent(session.id, session, { now: attemptedAt })) continue;
+      if (!beginLeaderReminder(session.id, session, { now: attemptedAt })) continue;
       const reminder = buildParentReminderMessage(session);
       const parent = getSession(ack.parentSessionId);
       if (parent) {
         if (deps.dispatchParentReminder) {
-          void deps.dispatchParentReminder(parent.id, reminder.message, reminder.displayMessage).catch((err) => {
+          void deps.dispatchParentReminder(parent.id, reminder.message, reminder.displayMessage, session)
+            .then(() => recordContact(session.id, ack, "reminder", "accepted")).catch((err) => {
+            recordContact(session.id, ack, "reminder", "failed");
             logger.warn(`[leader-ack] failed second supervisor contact for ${session.id}: ${err instanceof Error ? err.message : String(err)}`);
           });
         } else {
+          recordContact(session.id, ack, "reminder", "unknown");
           insertMessage(parent.id, "notification", reminder.displayMessage);
           deps.emit("session:updated", { sessionId: parent.id });
         }
-      }
-      insertMessage(session.id, "notification", `⏱️ Supervisor acknowledgement is overdue; a second notice was sent to ${ack.leaderName || "the assigned leader"}.`);
+      } else recordContact(session.id, ack, "reminder", "failed");
+      insertMessage(session.id, "notification", `⏱️ Supervisor acknowledgement is overdue. Second notice attempted for ${ack.leaderName || "the assigned leader"}.`);
       deps.emit("session:updated", { sessionId: session.id });
-      logger.warn(`[leader-ack] session ${session.id} sent second supervisor contact before escalation`);
+      logger.warn(`[leader-ack] session ${session.id} attempted second supervisor contact before escalation`);
       continue;
     }
 
@@ -245,10 +249,7 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
     // Once this session lineage has already escalated maxEscalations times, stop paging
     // and settle quietly instead — a human already saw this once.
     if ((ack.escalationCount ?? 0) >= maxEscalations) {
-      acknowledgeLeaderAck(session.id, session, {
-        acknowledgedBy: `leader-ack-cap (suppressed repeat escalation #${(ack.escalationCount ?? 0) + 1})`,
-        now: new Date(now).toISOString(),
-      });
+      recordContact(session.id, ack, "escalation", "suppressed");
       deps.emit("session:updated", { sessionId: session.id });
       logger.warn(`[leader-ack] session ${session.id} hit repeat timeout after ${ack.escalationCount ?? 0} prior escalation(s); suppressing duplicate escalation`);
       continue;
@@ -256,7 +257,7 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
 
     const recipient = escalationRecipientFor(session, deps.getConfig());
     const recipientName = recipient?.name ?? "manual-review";
-    if (!markLeaderAckEscalated(session.id, session, {
+    if (!beginLeaderEscalation(session.id, session, {
       escalatedTo: recipientName,
       now: new Date(now).toISOString(),
     })) {
@@ -272,7 +273,7 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
       insertMessage(
         parent.id,
         "notification",
-        `⏱️ A report from ${session.employee || "a report"} went unacknowledged and was escalated to ${escalationTargetLabel(recipient)}.`,
+        `⏱️ A report from ${session.employee || "a report"} went unacknowledged and requires escalation to ${escalationTargetLabel(recipient)}.`,
       );
       deps.emit("session:updated", { sessionId: parent.id });
     }
@@ -283,10 +284,12 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
         recipient,
         ackLeaderName: ack.leaderName,
         timeoutMs,
-      }).catch((err) => {
+      }).then(() => recordContact(session.id, ack, "escalation", "accepted")).catch((err) => {
+        recordContact(session.id, ack, "escalation", "failed");
         logger.warn(`[leader-ack] failed to dispatch escalation for ${session.id}: ${err instanceof Error ? err.message : String(err)}`);
       });
-    } else if (!recipient) {
+    } else {
+      recordContact(session.id, ack, "escalation", "unknown");
       // No executive to route to (no org root, or the unresponsive leader IS the
       // executive). Both notifications above land in session transcripts — the
       // child's, and the parent's that already ignored two contact attempts — so
@@ -301,7 +304,7 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
     }
 
     logger.warn(
-      `[leader-ack] session ${session.id} escalated after ${formatDurationMinutes(timeoutMs)}m without leader acknowledgement` +
+      `[leader-ack] session ${session.id} escalation requested after ${formatDurationMinutes(timeoutMs)}m without leader acknowledgement` +
       (recipient ? ` -> ${recipient.name}` : " -> manual review"),
     );
     escalated++;

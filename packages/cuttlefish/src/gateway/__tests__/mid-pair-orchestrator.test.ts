@@ -127,6 +127,7 @@ const hoisted = vi.hoisted(() => {
         status: "idle",
         transportMeta: null,
         employee: "backend-dev",
+        engine: "claude", model: "sonnet",
         parentSessionId: null,
         source: "web",
         connector: "web",
@@ -147,7 +148,15 @@ const orgHoisted = vi.hoisted(() => {
 });
 vi.mock("../org.js", () => ({ scanOrg: () => orgHoisted.orgEmployees }));
 
-vi.mock("../api/session-dispatch.js", () => ({ dispatchWebSessionRun: hoisted.dispatchWebSessionRunMock }));
+vi.mock("../api/session-dispatch.js", () => ({ dispatchWebSessionRun: async (session: FakeSession, _prompt: string, _engine: unknown, _config: unknown, ctx: any, opts: any) => {
+  const cursor = hoisted.messagesById.get(session.id)?.length ?? 0;
+  const turn = opts?.beforeTurn ? opts.beforeTurn(session) : session;
+  await hoisted.dispatchWebSessionRunMock(turn);
+  if (opts?.afterTurn) {
+    (opts.turnContext ?? ctx).emit("session:completed", { sessionId: session.id, result: hoisted.messagesById.get(session.id)?.slice(cursor).at(-1)?.content });
+    await opts.afterTurn();
+  }
+} }));
 vi.mock("../../sessions/registry.js", () => ({
   createSession: hoisted.createSessionMock,
   getSession: hoisted.getSessionMock,
@@ -159,6 +168,7 @@ vi.mock("../../sessions/registry.js", () => ({
 // Keep the loop hermetic: never shell out to git for diff context. Fake sessions
 // also have no cwd, so buildReviewContext would short-circuit anyway.
 vi.mock("../review-context.js", () => ({
+  beginWorkspaceReview: () => ({ release() {} }),
   buildReviewContext: hoisted.buildReviewContextMock,
 }));
 
@@ -562,7 +572,7 @@ describe("dispatchEmployeeSessionRun — review loop", () => {
     expect((final.transportMeta as any).executionReviewContextReason).toBeUndefined(); // not the stale pass-1 reason
   });
 
-  it("degrades when changes_requested but maxInternalPasses is exhausted (default 1) — no revision spawned", async () => {
+  it("fails when changes_requested but maxInternalPasses is exhausted (default 1) — no revision spawned", async () => {
     const top = hoisted.seedTopSession();
     hoisted.script.push({ status: "idle", assistantText: "v1" });
     hoisted.script.push({ status: "idle", assistantText: changesRequestedVerdict });
@@ -573,7 +583,7 @@ describe("dispatchEmployeeSessionRun — review loop", () => {
 
     expect(hoisted.createSessionMock).toHaveBeenCalledTimes(1); // reviewer only, no revision
     const final = hoisted.sessionsById.get(top.id)!;
-    expect((final.transportMeta as any).executionPhase).toBe("degraded");
+    expect((final.transportMeta as any).executionPhase).toBe("failed");
     expect((final.transportMeta as any).executionDegraded).toBe(true);
     expect((final.transportMeta as any).executionDegradedReason).toMatch(/max internal passes exhausted/);
   });
@@ -609,7 +619,7 @@ describe("dispatchEmployeeSessionRun — review loop", () => {
     expect((final.transportMeta as any).executionDegraded).toBe(true);
   });
 
-  it("caps revision loops at maxChildSessions, degrading before spawning past the budget", async () => {
+  it("caps revision loops at maxChildSessions, blocking before spawning past the budget", async () => {
     const top = hoisted.seedTopSession();
     hoisted.script.push({ status: "idle", assistantText: "v1" }); // implementer
     hoisted.script.push({ status: "idle", assistantText: changesRequestedVerdict }); // reviewer pass 1 (childCount -> 1)
@@ -620,7 +630,7 @@ describe("dispatchEmployeeSessionRun — review loop", () => {
 
     expect(hoisted.createSessionMock).toHaveBeenCalledTimes(1); // only the reviewer; no revision spawned
     const final = hoisted.sessionsById.get(top.id)!;
-    expect((final.transportMeta as any).executionPhase).toBe("degraded");
+    expect((final.transportMeta as any).executionPhase).toBe("failed");
     expect((final.transportMeta as any).executionDegradedReason).toMatch(/child-session budget/);
   });
 
@@ -655,7 +665,7 @@ describe("dispatchEmployeeSessionRun — review loop", () => {
 
       expect(hoisted.createSessionMock).toHaveBeenCalledTimes(2); // reviewer pass 1 + revision pass 1 — pass 2 never starts
       const final = hoisted.sessionsById.get(top.id)!;
-      expect((final.transportMeta as any).executionPhase).toBe("degraded");
+      expect((final.transportMeta as any).executionPhase).toBe("failed");
       expect((final.transportMeta as any).executionDegradedReason).toMatch(/wall-clock/);
     } finally {
       nowSpy.mockRestore();
@@ -933,7 +943,7 @@ describe("dispatchEmployeeSessionRun — reviewer loss policy", () => {
     expect((final.transportMeta as any).executionPhase).toBe("degraded");
   });
 
-  it("terminates as degraded when a revision pass fails on every implementer target — no repeat review of unrevised output", async () => {
+  it("terminates as failed when a revision pass fails on every implementer target — no repeat review of unrevised output", async () => {
     const top = hoisted.seedTopSession();
     hoisted.script.push({ status: "idle", assistantText: "v1" }); // implementer
     hoisted.script.push({ status: "idle", assistantText: changesRequestedVerdict }); // reviewer pass 1
@@ -951,7 +961,7 @@ describe("dispatchEmployeeSessionRun — reviewer loss policy", () => {
     const roles = hoisted.createSessionMock.mock.calls.map((c) => (c[0].transportMeta as any).internalRole);
     expect(roles).toEqual(["reviewer", "implementer"]);
     const final = hoisted.sessionsById.get(top.id)!;
-    expect((final.transportMeta as any).executionPhase).toBe("degraded");
+    expect((final.transportMeta as any).executionPhase).toBe("failed");
     expect((final.transportMeta as any).executionDegradedReason).toMatch(/revision pass 1 failed/);
   });
 
@@ -991,4 +1001,61 @@ describe("dispatchEmployeeSessionRun — reviewer loss policy", () => {
     const final = hoisted.sessionsById.get(top.id)!;
     expect((final.transportMeta as any).executionPhase).toBe("done");
   });
+});
+
+it("protects effective required changes after reviewer loss and publishes no rejected implementation", async () => {
+  const top = hoisted.seedTopSession();
+  hoisted.script.push({ status: "idle", assistantText: "v1" },
+    { status: "idle", assistantText: changesRequestedVerdict.replace("changes_requested", "approved") },
+    { status: "idle", assistantText: "v2" }, { status: "error" });
+  const events: Array<{ event: string; payload: unknown }> = [];
+  await dispatchEmployeeSessionRun(top as any, "task", fakeEngine(), baseConfig(), makeContext(events),
+    midPairEmployee({ execution: { tier: "mid_pair", maxInternalPasses: 2 } }));
+  expect(hoisted.sessionsById.get(top.id)?.status).toBe("error");
+  expect(events.filter(e => e.event === "session:completed").map(e => e.payload)).toEqual([expect.objectContaining({ result: null })]);
+});
+
+it("does not publish a previous turn when the current implementation has no output", async () => {
+  const top = hoisted.seedTopSession();
+  hoisted.messagesById.set(top.id, [{ role: "assistant", content: "old implementation" }]);
+  hoisted.script.push({ status: "idle" }, { status: "idle", assistantText: approvedVerdict });
+  const events: Array<{ event: string; payload: unknown }> = [];
+  await dispatchEmployeeSessionRun(top as any, "task", fakeEngine(), baseConfig(), makeContext(events), midPairEmployee());
+  expect(events.filter(e => e.event === "session:completed").map(e => e.payload)).toEqual([expect.objectContaining({ result: "" })]);
+});
+
+it("publishes only the accepted revision on the parent", async () => {
+  const top = hoisted.seedTopSession();
+  hoisted.script.push({ status: "idle", assistantText: "v1" }, { status: "idle", assistantText: changesRequestedVerdict },
+    { status: "idle", assistantText: "v2" }, { status: "idle", assistantText: approvedVerdict });
+  const events: Array<{ event: string; payload: unknown }> = [];
+  await dispatchEmployeeSessionRun(top as any, "task", fakeEngine(), baseConfig(), makeContext(events),
+    midPairEmployee({ execution: { tier: "mid_pair", maxInternalPasses: 2 } }));
+  expect(events.filter(e => e.event === "session:completed").map(e => e.payload)).toEqual([expect.objectContaining({ result: "v2" })]);
+  expect(hoisted.messagesById.get(top.id)?.at(-1)?.content).toBe("v2");
+});
+
+it("leaves a parent paused during review untouched", async () => {
+  const top = hoisted.seedTopSession();
+  hoisted.dispatchWebSessionRunMock.mockImplementationOnce(async () => {}).mockImplementationOnce(async session => {
+    hoisted.updateSessionMock(top.id, { status: "waiting" });
+    hoisted.messagesById.set(session.id, [{ role: "assistant", content: approvedVerdict }]);
+  });
+  await dispatchEmployeeSessionRun(top as any, "task", fakeEngine(), baseConfig(), makeContext([]), midPairEmployee());
+  expect(hoisted.sessionsById.get(top.id)?.status).toBe("waiting");
+});
+
+it("interrupts an in-flight child at the attempt deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const top = hoisted.seedTopSession();
+    hoisted.dispatchWebSessionRunMock.mockImplementationOnce(async () => {})
+      .mockImplementationOnce(() => new Promise<void>(() => {}));
+    const run = dispatchEmployeeSessionRun(top as any, "task", fakeEngine(), baseConfig(), makeContext([]),
+      midPairEmployee({ execution: { tier: "mid_pair", maxWallClockMs: 1000, reviewerLossPolicy: "block" } }));
+    await vi.advanceTimersByTimeAsync(1001);
+    await run;
+    expect(hoisted.sessionsById.get("child-2")?.status).toBe("interrupted");
+    expect(hoisted.sessionsById.get(top.id)?.status).toBe("error");
+  } finally { vi.useRealTimers(); }
 });

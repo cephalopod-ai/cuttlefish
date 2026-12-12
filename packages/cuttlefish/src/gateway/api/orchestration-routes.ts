@@ -3,10 +3,8 @@ import { selectDualLaneWinner } from "../../orchestration/dual-lane.js";
 import { applyDualLaneWinner, listArtifactContents } from "../../orchestration/artifacts.js";
 import { listDualLaneManifests } from "../../orchestration/dual-lane-state.js";
 import type { IncomingMessage as HttpRequest, ServerResponse } from "node:http";
-import { listSessions, updateSession } from "../../sessions/registry.js";
-import type { Session } from "../../shared/types.js";
+import { ActiveTaskError } from "../../orchestration/runtime.js";
 import { authorizeManagerScope, employeeNamesForOrgWorkerIds } from "../manager-auth.js";
-import { parseLeaseTransportMeta } from "../../orchestration/lease-meta.js";
 import { loadDefaultOrchestrationConfig, loadOrchestrationConfig } from "../../orchestration/config.js";
 import { liveRunModeSchema, runOrchestrationTask } from "../../orchestration/run-mode.js";
 import type { OrchestrationRuntime } from "../../orchestration/runtime.js";
@@ -24,7 +22,7 @@ import { readJsonBody } from "../http-helpers.js";
 import type { ApiContext } from "./context.js";
 import { matchRoute } from "./match-route.js";
 import { json } from "./responses.js";
-import { killSessionEngines } from "./session-dispatch.js";
+import { stopOrchestrationLease } from "../orchestration-stop.js";
 
 const DASHBOARD_TELEMETRY_MAX_BYTES = 1_000_000;
 const DASHBOARD_TELEMETRY_MAX_RECORDS = 5_000;
@@ -203,7 +201,8 @@ export async function handleOrchestrationRoutes(
       json(res, { error: "leaseId is required" }, 400);
       return true;
     }
-    jsonLeaseStop(res, context, runtime, body.leaseId, typeof body.reason === "string" ? body.reason : undefined);
+    const result = stopOrchestrationLease(context, runtime, body.leaseId, typeof body.reason === "string" ? body.reason : undefined);
+    json(res, result.body, result.status);
     return true;
   }
   if (pathname === "/api/orchestration/dual-lane/select") {
@@ -368,7 +367,8 @@ export async function handleOrchestrationRoutes(
       });
       json(res, result, result.ok ? 200 : (result.state === "failed" ? 500 : 409));
     } catch (err) {
-      json(res, { error: "orchestration run failed", detail: formatZodError(err) }, 400);
+      if (err instanceof ActiveTaskError) json(res, { error: err.message }, 409);
+      else json(res, { error: "orchestration run failed", detail: formatZodError(err) }, 400);
     }
     return true;
   }
@@ -611,54 +611,6 @@ function requireLiveRuntime(method: string, res: ServerResponse, context: ApiCon
   return runtime;
 }
 
-function jsonLeaseStop(
-  res: ServerResponse,
-  context: ApiContext,
-  runtime: OrchestrationRuntime,
-  leaseId: string,
-  reason: string | undefined,
-): void {
-  const lease = runtime.listLeases().find((candidate) => candidate.leaseId === leaseId);
-  if (!lease || lease.state !== "running") {
-    json(res, { error: "running lease not found", leaseId }, lease ? 409 : 404);
-    return;
-  }
-  const session = findSessionByLeaseId(leaseId);
-  if (!session) {
-    json(res, { error: "no session is mapped to this orchestration lease", leaseId }, 409);
-    return;
-  }
-  const message = sanitizeStopReason(reason) ?? "Interrupted by orchestration lease stop";
-  if (session.status !== "running") {
-    try {
-      const released = runtime.releaseLease(lease.leaseId, lease.coordinatorId);
-      json(res, { status: "released_terminal_session", lease: released, sessionId: session.id }, 200);
-    } catch (err) {
-      json(res, { error: err instanceof Error ? err.message : String(err), leaseId }, 409);
-    }
-    return;
-  }
-  const stopped = killSessionEngines(context, session, message);
-  if (stopped.interruptible === 0 || stopped.killed === 0) {
-    json(res, { error: "mapped session engine is not interruptible", leaseId, sessionId: session.id }, 409);
-    return;
-  }
-  context.sessionManager.getQueue().clearQueue(session.sessionKey || session.sourceRef || session.id);
-  updateSession(session.id, { status: "interrupted", lastActivity: new Date().toISOString(), lastError: message });
-  context.emit("session:interrupted", { sessionId: session.id, reason: message });
-  context.emit("session:updated", { sessionId: session.id });
-  json(res, { status: "stop_requested", leaseId, sessionId: session.id, released: false, interruptible: true }, 202);
-}
-
-function findSessionByLeaseId(leaseId: string): Session | undefined {
-  return listSessions().find((session) => parseLeaseTransportMeta(session.transportMeta)?.leaseId === leaseId);
-}
-
-function sanitizeStopReason(reason: string | undefined): string | null {
-  const trimmed = typeof reason === "string" ? reason.trim() : "";
-  return trimmed ? trimmed.slice(0, 500) : null;
-}
-
 function parseStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return [...new Set(value
@@ -701,6 +653,9 @@ function summarizeDualLaneManifest(manifest: DualLaneManifestSummaryInput) {
     baseCwd: manifest.baseCwd,
     selectedLane: manifest.selectedLane ?? null,
     archivedLane: manifest.archivedLane ?? null,
+    pendingApply: manifest.pendingApply ?? null,
+    cleanupPending: manifest.cleanupPending ?? false,
+    appliedAttemptId: manifest.appliedAttemptId ?? null,
     lanes: manifest.lanes.map((lane) => ({
       id: lane.id,
       role: lane.role,

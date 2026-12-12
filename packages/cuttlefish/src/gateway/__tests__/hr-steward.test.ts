@@ -377,6 +377,14 @@ describe("submitOrgChange — critique pipeline", () => {
 });
 
 describe("applyOrgChange", () => {
+  it("refuses an otherwise valid stale change after another edit", async () => {
+    const yaml = "name: drift\ndisplayName: Old\ndepartment: engineering\nrank: employee\nengine: claude\nmodel: sonnet\npersona: legacy\n";
+    writeEmployee("engineering", "drift", yaml);
+    const request = createChangeRequest({ changeType: "retire_agent", employeeName: "drift", proposed: {}, status: "approved" });
+    writeEmployee("engineering", "drift", yaml.replace("Old", "Edited"));
+    expect(await applyOrgChange(request, fakeContext())).toMatchObject({ ok: false, error: expect.stringMatching(/changed/i) });
+    expect(scanOrg().get("drift")?.displayName).toBe("Edited");
+  });
   it("creates a new employee and hot-reloads", async () => {
     const ctx = fakeContext();
     const request = createChangeRequest({

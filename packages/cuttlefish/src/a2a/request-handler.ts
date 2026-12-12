@@ -17,6 +17,7 @@ import type {
   TaskPushNotificationConfig,
 } from "@a2a-js/sdk";
 import type { A2ARequestHandler, ExecutionEventBusManager, ServerCallContext } from "@a2a-js/sdk/server";
+import { admitA2AFollowUp } from "./task-mapper.js";
 import type { CuttlefishA2AExecutor } from "./executor.js";
 import type { SqliteA2ATaskStore } from "./store.js";
 
@@ -49,7 +50,7 @@ export class CuttlefishA2ARequestHandler implements A2ARequestHandler {
   } {
     const message = params.message;
     if (!message) return { params, replayed: false, dispatched: false };
-    const reservation = this.store.reserveMessage(message, context);
+    const reservation = this.store.reserveMessage(message, context, admitA2AFollowUp);
     const key = `${context.user?.userName ?? "unknown"}\u0000${message.messageId}`;
     const mappedParams = message.taskId ? params : {
       ...params,

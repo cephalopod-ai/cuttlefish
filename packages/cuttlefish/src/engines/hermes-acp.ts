@@ -109,6 +109,7 @@ export class HermesAcpEngine implements InterruptibleEngine {
 
     // Fix 2(b): guard the entire pre-prompt handshake with a timeout so a hung
     // or dead server can't stall run() forever.
+    let freshSession = false;
     let handshakeWatchdog: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -130,11 +131,13 @@ export class HermesAcpEngine implements InterruptibleEngine {
                   (loadErr instanceof Error ? loadErr.message : String(loadErr)),
                 );
                 const ns = await rpc.request<Record<string, unknown>>("session/new", { cwd: opts.cwd, mcpServers: [] });
+                freshSession = true;
                 p.hermesSessionId = String(ns.sessionId);
                 p.modelSelection = readAcpModelSelection(ns);
               }
             } else {
               const ns = await rpc.request<Record<string, unknown>>("session/new", { cwd: opts.cwd, mcpServers: [] });
+              freshSession = true;
               p.hermesSessionId = String(ns.sessionId);
               p.modelSelection = readAcpModelSelection(ns);
             }
@@ -169,7 +172,7 @@ export class HermesAcpEngine implements InterruptibleEngine {
     // Fix 1: prepend systemPrompt on fresh (non-resume) sessions only, mirroring
     // the grok engine pattern.
     const rawPrompt =
-      opts.systemPrompt && !opts.resumeSessionId
+      opts.systemPrompt && freshSession
         ? `${opts.systemPrompt}\n\n${opts.prompt}`
         : opts.prompt;
 

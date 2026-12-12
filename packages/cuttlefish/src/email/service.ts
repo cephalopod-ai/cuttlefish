@@ -253,7 +253,8 @@ export class EmailService {
         // Fail-closed: auto-ingest of untrusted external mail requires explicit opt-in.
         // `dispatching` and `ingested` are already-claimed states that must never be
         // re-dispatched (at-most-once across a crash/replay).
-        const alreadyHandled = existing?.status === "ingested" || existing?.status === "dispatching";
+        const alreadyHandled = existing?.status === "ingested" || existing?.status === "dispatching"
+          || (existing?.status === "error" && !!existing.sessionId);
         const senderAllowed = emailSenderAllowed(inbox.allowFrom, persisted.fromAddress);
         if (inbox.autoIngest === true && (!inbox.allowFrom || inbox.allowFrom.length === 0)) {
           logger.warn(`[email] Inbox "${inbox.id}" has autoIngest enabled but no allowFrom — all mail cached, none auto-ingested`);
@@ -274,7 +275,11 @@ export class EmailService {
           );
           try {
             const sessionId = await Promise.resolve().then(() => this.onAutoIngest!(persisted));
-            results.push(persistEmailMessageWithState(
+            const linked = getEmailMessage(persisted.id);
+            // The durable queue may have committed acceptance and even recorded
+            // a fast failure before the async callback returned.
+            results.push(linked?.sessionId && linked.sessionId === sessionId && linked.status !== "dispatching"
+              ? linked : persistEmailMessageWithState(
               { ...persisted, status: "ingested", sessionId, error: null },
               { status: "ingested", sessionId, error: null },
             ));

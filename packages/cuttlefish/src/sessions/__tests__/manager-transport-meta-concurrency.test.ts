@@ -201,3 +201,29 @@ describe("SessionManager transport metadata concurrency", () => {
     expect(updated?.transportMeta).not.toHaveProperty("engineOverride");
   });
 });
+
+it.each(["waiting", "paused"])("refuses a %s connector turn without replacing the active reply route", async state => {
+  const { SessionDispatcher } = await import("../session-dispatcher.js");
+  const { SessionQueue } = await import("../queue.js");
+  const key = "decline-" + state;
+  const session = reg.createSession({ engine: "fixture", source: "slack", sourceRef: key,
+    sessionKey: key, replyContext: { thread: "original" }, messageId: "old", model: "current" });
+  const queue = new SessionQueue();
+  if (state === "paused") queue.pauseQueue(key);
+  else reg.updateSession(session.id, { status: "waiting", lastError: "Human decision pending" });
+  const runTurn = vi.fn();
+  const dispatcher = new SessionDispatcher({ queue, runTurn, config: { engines: { default: "fixture" } } as any });
+  const replyMessage = vi.fn();
+  try {
+    await dispatcher.route({
+      source: "slack", connector: "fixture", sessionKey: key, replyContext: { thread: "new" },
+      messageId: "new", text: "follow up", channel: "test", user: "test", userId: "test",
+      attachments: [], raw: null,
+    }, { reconstructTarget: () => ({}), replyMessage } as unknown as Connector, { model: "alternate" });
+    expect(replyMessage).toHaveBeenCalledWith(expect.anything(), expect.stringContaining("resend"));
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(reg.getSession(session.id)).toMatchObject({ messageId: "old", replyContext: { thread: "original" }, model: "current" });
+  } finally {
+    if (state === "paused") queue.resumeQueue(key);
+  }
+});

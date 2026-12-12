@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { currentRunIdOf } from "../run-ledger/index.js";
 import { TaskState, type Artifact, type Message, type Part, type Task } from "@a2a-js/sdk";
 import type { Employee, Session } from "../shared/types.js";
 import {
@@ -375,9 +376,7 @@ async function registerRemoteArtifacts(
 ): Promise<string[]> {
   const registered: string[] = [];
   const currentSession = getSession(sessionId);
-  const activeRunId = typeof currentSession?.transportMeta?.activeRunId === "string"
-    ? currentSession.transportMeta.activeRunId
-    : sessionId;
+  const activeRunId = currentSession ? currentRunIdOf(currentSession) ?? sessionId : sessionId;
   for (const artifact of task.artifacts) {
     for (const [index, part] of artifact.parts.entries()) {
       const bytes = partBytes(part);

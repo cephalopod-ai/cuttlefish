@@ -1,5 +1,5 @@
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { X, Pause, Play, Trash2 } from 'lucide-react'
 import { api, type QueueItem } from '@/lib/api'
 
@@ -14,34 +14,39 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
   const [paused, setPaused] = useState(initialPaused)
   const [error, setError] = useState<string | null>(null)
 
+  const [uncertain, setUncertain] = useState(0)
+  const revision = useRef(0)
+  const sessionKey = useRef('')
   const refresh = useCallback(async () => {
     if (!sessionId) return
+    const request = ++revision.current
     try {
-      const data = await api.getSessionQueue(sessionId)
-      setItems(data)
-    } catch {
-      // non-fatal
+      const data = await api.getSessionQueueState(sessionId)
+      if (request !== revision.current || data.sessionId !== sessionId) return
+      sessionKey.current = data.sessionKey
+      setItems(data.items)
+      setPaused(data.paused)
+      setUncertain(data.uncertain)
+    } catch (err) {
+      if (request === revision.current) setError(err instanceof Error ? err.message : 'Queue state unavailable.')
     }
   }, [sessionId])
 
-  useEffect(() => { refresh() }, [refresh])
-
-  // Refresh on queue:updated WS event
   useEffect(() => {
-    if (!events.length) return
-    const latest = events[events.length - 1]
-    if (latest.event === 'queue:updated') {
-      refresh()
-      const payload = latest.payload as Record<string, unknown>
-      if (typeof payload?.paused === 'boolean') {
-        setPaused(payload.paused as boolean)
-      }
-    }
-  }, [events, refresh])
+    void refresh()
+    return () => { revision.current++ }
+  }, [refresh])
+
+  useEffect(() => {
+    const latest = events.at(-1)
+    const p = latest?.payload as { sessionId?: string; sessionKey?: string } | undefined
+    if (latest?.event === 'queue:updated' && (p?.sessionId === sessionId ||
+      (sessionKey.current && p?.sessionKey === sessionKey.current))) void refresh()
+  }, [events, refresh, sessionId])
 
   const pendingItems = items.filter(i => i.status === 'pending')
 
-  if (!sessionId || pendingItems.length === 0) return null
+  if (!sessionId || (!pendingItems.length && !paused && !uncertain && !error)) return null
 
   async function handleCancel(itemId: string) {
     if (!sessionId) return
@@ -73,13 +78,12 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
     if (!sessionId) return
     try {
       setError(null)
-      if (paused) {
+      if (paused || uncertain) {
         await api.resumeSessionQueue(sessionId)
-        setPaused(false)
       } else {
         await api.pauseSessionQueue(sessionId)
-        setPaused(true)
       }
+      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update queue.')
     }
@@ -87,6 +91,7 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
 
   return (
     <div className="border-t border-[var(--separator)] px-[var(--space-4)] py-[var(--space-2)] bg-[var(--fill-quaternary)] shrink-0">
+      {uncertain > 0 && <p role="alert">{uncertain} interrupted dispatch(es) have unknown outcomes. An administrator must check their effects before resuming. They will not replay automatically.</p>}
       <div className="flex items-center justify-between mb-[var(--space-1)]">
         <span className="text-[length:var(--text-caption2)] font-semibold text-[var(--text-secondary)] uppercase tracking-[0.5px]">
           {pendingItems.length} queued {paused && '· Paused'}
@@ -94,10 +99,10 @@ export function QueuePanel({ sessionId, events, paused: initialPaused = false }:
         <div className="flex gap-[var(--space-1)]">
           <button
             onClick={handlePauseResume}
-            title={paused ? 'Resume queue' : 'Pause queue'}
+            title={uncertain ? 'Confirm reconciliation and resume queue' : paused ? 'Resume queue' : 'Pause queue'}
             className="bg-transparent border-none cursor-pointer text-[var(--text-secondary)] p-0.5 flex items-center"
           >
-            {paused ? <Play size={13} /> : <Pause size={13} />}
+            {paused || uncertain ? <Play size={13} /> : <Pause size={13} />}
           </button>
           <button
             onClick={handleClear}

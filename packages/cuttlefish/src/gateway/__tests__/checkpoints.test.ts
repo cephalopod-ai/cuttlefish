@@ -473,3 +473,21 @@ describe("checkpoint routes", () => {
     ]);
   });
 });
+
+it("isolates informational decisions and keeps a linked, actionable decision after deferral", async () => {
+  const { createCheckpoint, applyCheckpointDecision } = await import("../checkpoints.js");
+  const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:cp-linked", prompt: "x" });
+  const ctx = makeCtx();
+  const input = { sessionId: session.id, payload: { decisionNeeded: "Proceed?", why: "timing" } };
+  const a = createCheckpoint(input, ctx).checkpoint;
+  expect(() => createCheckpoint(input, ctx)).toThrow(/current wait/);
+  const b = createCheckpoint({ ...input, pauseSession: false }, ctx).checkpoint;
+  await applyCheckpointDecision(b.id, { decision: "approved", resultingAction: "record_only" }, ctx);
+  expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", transportMeta: { humanCheckpoint: { checkpointId: a.id } } });
+  await applyCheckpointDecision(a.id, { decision: "deferred" }, ctx);
+  const followUp = store.listApprovals({ sessionId: session.id, state: "pending" }).find(c => c.payload.previousCheckpointId === a.id)!;
+  expect(followUp.id).not.toBe(a.id);
+  await applyCheckpointDecision(followUp.id, { decision: "approved", resultingAction: "record_only" }, ctx);
+  expect(reg.getSession(session.id)?.status).toBe("idle");
+  expect(store.getApproval(a.id)?.state).toBe("deferred");
+});

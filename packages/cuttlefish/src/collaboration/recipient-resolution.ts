@@ -150,11 +150,12 @@ export function resolveManagementRecipients(input: {
   };
 }
 
-export function latestDirectManagementSession(sessions: readonly Session[], recipientId: string): Session | undefined {
+export function latestDirectManagementSession(sessions: readonly Session[], recipientId: string, projectRootSessionId?: string): Session | undefined {
   return sessions
     .filter((session) =>
       !session.parentSessionId
       && session.source === "web"
+      && (session.transportMeta?.managementProjectRootSessionId ?? null) === (projectRootSessionId ?? null)
       && !isInboundA2ASession(session)
       && (recipientId === COO_RECIPIENT_ID ? !session.employee : session.employee === recipientId),
     )

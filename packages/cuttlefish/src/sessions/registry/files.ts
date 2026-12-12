@@ -22,6 +22,7 @@ export interface FileMeta {
 export interface ArtifactListFilter {
   kind?: ArtifactKind;
   producingRunId?: string;
+  producingRunIds?: string[];
   sourceUrl?: string;
   sourcePath?: string;
   tag?: string;
@@ -188,6 +189,10 @@ export function listArtifacts(filter: ArtifactListFilter = {}): FileMeta[] {
   if (filter.producingRunId) {
     clauses.push('producing_run_id = ?');
     params.push(filter.producingRunId);
+  }
+  if (filter.producingRunIds) {
+    clauses.push('producing_run_id IN (SELECT value FROM json_each(?))');
+    params.push(JSON.stringify(filter.producingRunIds));
   }
   if (filter.sourceUrl) {
     clauses.push('source_url = ?');

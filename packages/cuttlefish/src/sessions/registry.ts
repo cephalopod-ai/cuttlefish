@@ -125,6 +125,7 @@ export {
   enqueueQueueItem,
   getQueueItem,
   getQueueItems,
+  uncertainQueueCount,
   hasPendingQueueItemBefore,
   listAllPendingQueueItems,
   listPendingQueueItems,

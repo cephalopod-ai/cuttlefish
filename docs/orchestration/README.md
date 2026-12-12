@@ -504,6 +504,15 @@ Orchestration control events also append hash-chained `audit.jsonl` records for
 queue pause/resume, per-task pause/resume, holds, artifact records, dual-lane
 apply attempts, and recovery requeue imports.
 
+## Admission and recovery
+
+A task key with active work returns a conflict even for an identical request.
+Inspect the original work before retrying. Admission records the allocation
+and continuation together. A queue claim carries the current process generation
+and a promoted request links its earlier ledger entry to the new run. Stops
+and lease expiry interrupt the captured session. Missing, cancelled and
+preempted role results cannot establish successful completion.
+
 ## Worktrees
 
 Implementation workers with `workspacePolicy: isolated_worktree` run in a
@@ -516,10 +525,16 @@ For `single_worker_with_review`, the reviewer receives a generated diff-only
 bundle outside the repository/worktree after the implementer lease has been
 released. The bundle contains `patch.diff` plus `metadata.json`, so the patch
 remains inspectable without handing the reviewer the implementation tree as its
-session `cwd`. The implementation worktree is cleaned up at task end. If
-cleanup is missed, the runtime's existing boot/timer reaper removes managed
-worktrees whose task no longer has a running lease and removes review bundles
-older than 24 hours.
+session `cwd`. An isolated implementation exports a run-specific patch
+before cleanup. Its artifact records the base commit and SHA-256 digest.
+The diff captures committed and uncommitted changes plus non-ignored new
+files. Ignored files and the contents of submodules need separate inspection.
+If export fails, inspect the retained worktree and its sibling `.retain`
+marker before manual cleanup. The reaper skips marked worktrees.
+
+A shared workspace has weaker attribution. Dirty starting state or a known
+overlap can leave only a summary or an omitted diff with a reason. A clean
+baseline cannot rule out edits by unrelated processes.
 
 For `dual_lane`, OpenAI and Anthropic lanes always require managed git
 worktrees; non-git cwd downgrade is rejected instead of silently sharing a
@@ -528,6 +543,15 @@ pending or after a winner is selected. Explicit selection archives the loser
 lane's diff and metadata under `~/.cuttlefish/tmp/orchestration-dual-lane/<task>/`
 and removes the loser worktree. The selected winner worktree remains for manual
 inspection/integration.
+
+Selection checks patch digests against the comparison evidence. If a lane
+changed or an older manifest lacks evidence, inspect it and repeat comparison
+on a fresh run before integration. Direct apply also archives the other lane.
+If cleanup stopped with `cleanupPending`, select the recorded winner again
+to verify the archive and finish cleanup. Application requires a clean base
+at the recorded commit. A pending apply blocks another attempt. Compare its
+attempt ID, saved patch and digest with the base working tree and operation
+history before manual reconciliation. An applied attempt cannot be repeated.
 
 ## Provider Adapters
 

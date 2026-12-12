@@ -403,7 +403,7 @@ describe("GET /api/orchestration/*", () => {
     expect(cap.body).toMatchObject({ status: "stop_requested", released: false, sessionId: session.id });
     expect(kill).toHaveBeenCalledWith(session.id, "operator stop");
     expect(clearQueue).toHaveBeenCalledWith(session.sessionKey);
-    expect(getSession(session.id)).toMatchObject({ status: "interrupted", lastError: "operator stop" });
+    expect(getSession(session.id)).toMatchObject({ status: "interrupted", lastError: "operator stop", executionBoundary: { cancelled: true } });
     expect(runtime.listLeases()).toMatchObject([{ leaseId: lease.leaseId, state: "running" }]);
     runtime.releaseLease(lease.leaseId, lease.coordinatorId);
 
@@ -527,7 +527,7 @@ describe("GET /api/orchestration/*", () => {
 
     expect(kill).toHaveBeenCalledWith(session.id, "Interrupted: orchestration lease expired");
     expect(clearQueue).toHaveBeenCalledWith(session.sessionKey);
-    expect(getSession(session.id)).toMatchObject({ status: "interrupted", lastError: "Interrupted: orchestration lease expired" });
+    expect(getSession(session.id)).toMatchObject({ status: "interrupted", lastError: "Interrupted: orchestration lease expired", executionBoundary: { cancelled: true } });
     expect(status.body.expiredLeaseHandling).toEqual([{
       leaseId: lease.leaseId,
       sessionId: session.id,

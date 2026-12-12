@@ -88,6 +88,11 @@ describe("run bundle export", () => {
       sha256: "abc123",
     });
 
+    reg.patchSessionTransportMeta(session.id, { latestRunId: "actual-producer" });
+    const attemptSource = path.join(tmp, "actual.csv");
+    fs.writeFileSync(attemptSource, "col\n2\n");
+    reg.insertFile({ id: "attempt-output", filename: "actual.csv", size: 6, mimetype: "text/csv",
+      path: attemptSource, artifactKind: "generated", producingRunId: "actual-producer" });
     fs.mkdirSync(paths.LOGS_DIR, { recursive: true });
     fs.writeFileSync(
       path.join(paths.LOGS_DIR, "gateway.log"),
@@ -134,6 +139,7 @@ describe("run bundle export", () => {
         "summary.md",
         "errors.json",
         path.join("artifacts", "artifact-report-report.csv"),
+        path.join("artifacts", "attempt-output-actual.csv"),
         path.join("logs", "gateway.log"),
       ]),
     );

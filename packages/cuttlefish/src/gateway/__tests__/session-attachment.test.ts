@@ -50,6 +50,7 @@ function fakeContext(events: Array<{ event: string; payload: unknown }>) {
 describe("handleSessionAttachment (JSON path mode)", () => {
   it("stores a session-scoped file, inserts an assistant message with media, and emits session:attachment", async () => {
     // Create a source file the "agent" produced.
+    reg.patchSessionTransportMeta("sess-att", { activeRunId: "active-output", latestRunId: "previous-output" });
     const src = path.join(tmp, "chart.png");
     fs.writeFileSync(src, Buffer.from("PNGDATA"));
 
@@ -65,6 +66,7 @@ describe("handleSessionAttachment (JSON path mode)", () => {
     expect(out.status).toBe(201);
     const payload = JSON.parse(out.body!);
     expect(payload.media.type).toBe("image");
+    expect(payload.producingRunId).toBe("active-output");
     expect(payload.media.url).toMatch(/^\/api\/files\//);
 
     // message persisted with media

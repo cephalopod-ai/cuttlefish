@@ -42,7 +42,7 @@ export type ManagerDelegationSynthesisDecision =
   | { tracked: true; shouldDispatch: false; pendingChildSessionIds: string[]; reason: "waiting_for_children" | "already_dispatched" }
   | { tracked: true; shouldDispatch: true; pendingChildSessionIds: [] };
 
-const activeSynthesisClaims = new Set<string>();
+
 
 export interface ManagerDelegationTelemetry {
   event: "manager_delegation";
@@ -236,29 +236,6 @@ export function resolveManagerDelegationSynthesis(
     return { tracked: true, shouldDispatch: false, pendingChildSessionIds: pending, reason: "waiting_for_children" };
   }
   return { tracked: true, shouldDispatch: true, pendingChildSessionIds: [] };
-}
-
-/**
- * Claim a completed manager delegation before dispatch. The durable marker
- * remains the recovery record; this process-local guard closes the window where
- * callback requests overlap or stale metadata arrives after a prior claim.
- */
-export function claimManagerDelegationSynthesis(
-  sessionId: string,
-  transportMeta: Session["transportMeta"],
-  childSessions?: ReadonlyArray<Pick<Session, "id" | "status" | "transportMeta">>,
-  sourceChildSession?: Pick<Session, "id" | "lastActivity">,
-): ManagerDelegationSynthesisDecision {
-  const decision = resolveManagerDelegationSynthesis({ transportMeta }, childSessions, sourceChildSession);
-  if (!decision.tracked || !decision.shouldDispatch) return decision;
-  const enforcement = asRecord(asRecord(transportMeta)?.managerDelegationEnforcement) as ManagerDelegationEnforcementMeta | null;
-  const promptHash = typeof enforcement?.promptHash === "string" ? enforcement.promptHash : "current";
-  const claimKey = `${sessionId}:${promptHash}`;
-  if (activeSynthesisClaims.has(claimKey)) {
-    return { tracked: true, shouldDispatch: false, pendingChildSessionIds: [], reason: "already_dispatched" };
-  }
-  activeSynthesisClaims.add(claimKey);
-  return decision;
 }
 
 /** Record an enforced child callback before its notification wakes the parent. */

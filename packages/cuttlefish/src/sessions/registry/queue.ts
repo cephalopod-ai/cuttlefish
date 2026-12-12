@@ -115,6 +115,11 @@ export function cancelQueueItemForSession(itemId: string, sessionId: string, ses
   return result.changes > 0;
 }
 
+export function uncertainQueueCount(sessionId: string): number {
+  return (initDb().prepare("SELECT COUNT(*) AS count FROM queue_items WHERE session_id = ? AND status = 'uncertain'")
+    .get(sessionId) as { count: number }).count;
+}
+
 export function getQueueItems(sessionKey: string): QueueItem[] {
   const db = initDb();
   return db.prepare(

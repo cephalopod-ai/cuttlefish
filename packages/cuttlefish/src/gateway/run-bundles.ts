@@ -1,3 +1,4 @@
+import { currentRunIdOf, getRunLedger } from "../run-ledger/index.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -290,10 +291,12 @@ export function exportRunBundle(sessionId: string, context: ApiContext): Exporte
   const messages = getMessages(sessionId);
   const approvals = listApprovalRecords({ state: "all", sessionId });
   const attachments = enrichRunAttachmentsForSession(baseSession);
-  // NOTE: `producingRunId` here is the session id, not a run-ledger run_id —
-  // that is the established meaning of this filter field across the artifact
-  // registry (sessions/registry/files.ts), not a naming bug local to this file.
-  const producedArtifacts = listArtifacts({ producingRunId: sessionId, limit: 1000 });
+  // A bundle spans all runs, including session-keyed legacy attachments.
+  const legacy = baseSession.transportMeta?.employeeRunId;
+  const producer = currentRunIdOf(baseSession) ?? sessionId;
+  const producers = new Set([sessionId, producer, ...getRunLedger().listRunsForSession(sessionId).map(run => run.runId)]);
+  if (typeof legacy === "string") producers.add(legacy);
+  const producedArtifacts = listArtifacts({ producingRunIds: [...producers], limit: 1000 });
   const now = new Date().toISOString();
   const bundleId = `${safeSegment(sessionId)}-${Date.now().toString(36)}`;
   const bundlePath = path.join(RUN_BUNDLES_DIR, safeSegment(sessionId), bundleId);
@@ -303,9 +306,7 @@ export function exportRunBundle(sessionId: string, context: ApiContext): Exporte
     locator: bundlePath,
     sizeBytes: null,
     mimeType: null,
-    // Same as above: PolicyArtifactDescriptor#producingRunId (policy/types.ts)
-    // is populated with the session id here, not a run-ledger run_id.
-    producingRunId: sessionId,
+    producingRunId: producer,
   });
   if (!exportVerdict.allowed) {
     throw new Error(`run bundle export denied by policy: ${exportVerdict.reason}`);

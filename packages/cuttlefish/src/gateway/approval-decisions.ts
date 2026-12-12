@@ -24,7 +24,7 @@ export function approveOrdinaryApproval(approval: Approval, authority: ApprovalD
   if (approval.type !== "fallback") {
     if (approval.state !== "pending") throw new ApprovalOperationError(409, `approval already ${approval.state}`);
     const resolved = resolveApproval(approval.id, "approved", authority.actor, null, null, authority);
-    context.emit("approval:resolved", { approvalId: resolved.id, sessionId: resolved.sessionId, state: resolved.state });
+    context.emit("approval:resolved", { kind: approval.type, approvalId: resolved.id, sessionId: resolved.sessionId, state: resolved.state });
     return { approval: resolved };
   }
   const session = getSession(approval.sessionId);
@@ -68,7 +68,7 @@ export function approveOrdinaryApproval(approval: Approval, authority: ApprovalD
     insertMessage(rolled.id, "notification", `✅ Fallback approved → ${rolled.engine}/${rolled.model ?? "default"}. Continuation queued.`);
     return { approval: resolved, session: getSession(rolled.id)! };
   })();
-  context.emit("approval:resolved", { approvalId: approval.id, sessionId: session.id, state: "approved" });
+  context.emit("approval:resolved", { kind: approval.type, approvalId: approval.id, sessionId: session.id, state: "approved" });
   context.emit("session:updated", { sessionId: session.id });
   void dispatchWebSessionRun(outcome.session, prompt, engine, context.getConfig(), context, { queueItemId: operationId });
   return outcome;
@@ -85,7 +85,7 @@ export function rejectOrdinaryApproval(approval: Approval, authority: ApprovalDe
     insertMessage(session.id, "notification", "🚫 Model fallback rejected by operator. Session stopped — surfaced, not silently stalled.");
     context.emit("session:updated", { sessionId: session.id });
   }
-  context.emit("approval:resolved", { approvalId: resolved.id, sessionId: resolved.sessionId, state: resolved.state });
+  context.emit("approval:resolved", { kind: approval.type, approvalId: resolved.id, sessionId: resolved.sessionId, state: resolved.state });
   return { approval: resolved };
 }
 
@@ -99,7 +99,7 @@ export async function rejectOrgApproval(approval: Approval, authority: ApprovalD
   const resolved = approval.state === "rejected" ? approval : resolveApproval(approval.id, "rejected", authority.actor, null, null, authority);
   const updated = request.status === "rejected" ? request : updateChangeRequestStatus(id, "rejected");
   recordHrDecisionMessage(resolved.sessionId, request, { action: "rejected", actor: authority.actor }, context);
-  context.emit("approval:resolved", { approvalId: resolved.id, sessionId: resolved.sessionId, state: "rejected" });
+  context.emit("approval:resolved", { kind: approval.type, approvalId: resolved.id, sessionId: resolved.sessionId, state: "rejected" });
   context.emit("org-change:updated", { id, status: "rejected" });
   return { approval: resolved, changeRequest: updated, status: "ok" };
 }

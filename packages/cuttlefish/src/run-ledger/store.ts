@@ -271,7 +271,7 @@ function parseParentChildRow(row: Record<string, unknown>): ParentChildLinkRecor
   });
 }
 
-function currentRunIdOf(session: Pick<Session, "transportMeta">): string | null {
+export function currentRunIdOf(session: Pick<Session, "transportMeta">): string | null {
   const meta = session.transportMeta as Record<string, unknown> | null | undefined;
   const active = meta?.activeRunId;
   if (typeof active === "string" && active.trim()) return active;

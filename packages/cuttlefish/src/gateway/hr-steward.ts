@@ -18,6 +18,7 @@
  */
 import {
   scanOrg,
+  readEmployeeYamlText,
   validateOrgChange,
   validateEmployeeCreate,
   validateEmployeeUpdate,
@@ -402,6 +403,7 @@ export async function resolveOrgChangeApproval(
     return { status: "conflict", message: `approval already ${approval.state}` };
   }
 
+  if (targetChanged(request)) return { status: "conflict", message: "Employee changed since review. Submit a fresh change." };
   const resolved = approval.state === "approved" ? approval : resolvePending();
   assertApprovalDecisionAuthority(resolved, decision.kind === "human" ? decision.principal : undefined,
     decision.kind === "human" ? decision.reviewedRevision : undefined);
@@ -469,17 +471,13 @@ export function recordHrDecisionMessage(
   context?.emit?.("session:updated", { sessionId });
 }
 
-// CON-001: org-change apply has 4 independent entry points (approvals.ts's
-// org-change branch, org.ts's :id/approve and :id/apply routes, and
-// finishCritique's auto-apply branch above) that each do their own
-// get -> check-status -> apply sequence with no shared lock. Two
-// near-simultaneous calls for the same change request could both pass their
-// status check and both run the org-writer side effect. Since all four
-// funnel through this one function, keying a mutex on the change-request id
-// here — plus a fresh disk re-read of status taken *inside* the lock —
-// serializes them and makes the loser's re-read see "applied" and bail
-// cleanly, with no code changes needed at any of the four call sites.
+// Serialize all proposals for the same employee, including separate requests
+// created against the same original YAML.
 const orgChangeApplyLock = new KeyedMutex();
+
+function targetChanged(request: OrgChangeRequest): boolean {
+  return (request.beforeYaml ?? null) !== readEmployeeYamlText(request.employeeName);
+}
 
 /**
  * Apply an approved (or auto-appliable) change to the org. Re-checks the guards +
@@ -487,7 +485,7 @@ const orgChangeApplyLock = new KeyedMutex();
  * dispatches to the existing org writers, hot-reloads, and records `applied`.
  */
 export async function applyOrgChange(requestInput: OrgChangeRequest, context: ApiContext, authorize?: () => void): Promise<ApplyResult> {
-  return orgChangeApplyLock.withLock(requestInput.id, () => applyOrgChangeLocked(requestInput, context, authorize));
+  return orgChangeApplyLock.withLock(requestInput.employeeName, () => applyOrgChangeLocked(requestInput, context, authorize));
 }
 
 async function applyOrgChangeLocked(requestInput: OrgChangeRequest, context: ApiContext, authorize?: () => void): Promise<ApplyResult> {
@@ -534,6 +532,7 @@ async function applyOrgChangeLocked(requestInput: OrgChangeRequest, context: Api
     if (!approval || approval.state !== "approved") return { ok: false, error: "Org-change approval is unavailable or no longer approved" };
     assertApprovalDecisionAuthority(approval);
   }
+  if (targetChanged(request)) return { ok: false, error: "Employee changed since review. Submit a fresh change." };
   switch (request.changeType) {
     case "create_agent": {
       const created = validateEmployeeCreate(config, { name: request.employeeName, ...request.proposed }, registry.keys());

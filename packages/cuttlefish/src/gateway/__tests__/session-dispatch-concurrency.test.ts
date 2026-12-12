@@ -120,3 +120,33 @@ describe("dispatchWebSessionRun concurrency cap (Ledger-0007 Finding 2)", () => 
     await expect(dispatch.dispatchWebSessionRun(session, "go", {} as any, ctx.getConfig(), ctx)).resolves.toBeUndefined();
   });
 });
+
+it("holds the parent queue but gives a child the only global permit and isolates provisional delivery", async () => {
+  const { dispatch, reg, SessionQueue, Semaphore } = await setup();
+  const { runWebSession } = await import("../run-web-session.js");
+  const seen: string[] = [];
+  vi.mocked(runWebSession).mockImplementation(async (session, prompt, _engine, _config, ctx) => {
+    seen.push(prompt);
+    reg.updateSession(session.id, { status: "idle" });
+    ctx.emit("session:completed", { sessionId: session.id, result: prompt });
+  });
+  const queue = new SessionQueue();
+  const engine = {} as any;
+  const ctx = {
+    getConfig: () => ({ sessions: { maxConcurrentRuns: 1 } }), emit: vi.fn(), runSemaphore: new Semaphore(1),
+    sessionManager: { getEngine: () => engine, getQueue: () => queue },
+  } as any;
+  const parent = makeSession(reg, "web:parent");
+  const child = makeSession(reg, "web:child");
+  const hidden = vi.fn();
+  await dispatch.dispatchWebSessionRun(parent, "implementation", engine, ctx.getConfig(), ctx, {
+    turnContext: { ...ctx, emit: hidden },
+    afterTurn: async () => {
+      reg.enqueueQueueItem(parent.id, parent.sessionKey, "follower");
+      await dispatch.dispatchWebSessionRun(child, "review", engine, ctx.getConfig(), ctx);
+    },
+  });
+  await vi.waitFor(() => expect(seen).toEqual(["implementation", "review", "follower"]));
+  expect(hidden).toHaveBeenCalledTimes(1);
+  expect(ctx.emit).toHaveBeenCalledWith("session:completed", expect.objectContaining({ result: "follower" }));
+});

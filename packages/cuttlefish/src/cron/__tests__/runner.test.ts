@@ -14,6 +14,7 @@ vi.mock("../jobs.js", () => ({
 vi.mock("../../gateway/org.js", () => ({
   scanOrg: vi.fn(() => []),
   findEmployee: vi.fn(),
+  isActiveEmployee: vi.fn(() => false),
 }));
 
 // Stub logger
@@ -82,6 +83,15 @@ describe("runCronJob — latency alerting", () => {
     const result = await runCronJob(makeJob(), makeMockSessionManager(), makeConfig(), new Map());
     expect(result.status).toBe("error");
     expect(result.error).toContain(status === "error" ? "error" : status);
+  });
+
+  it.each([undefined, { name: "former", lifecycle: "retired" }])("rejects an unavailable scheduled identity %j", async employee => {
+    const { findEmployee } = await import("../../gateway/org.js");
+    vi.mocked(findEmployee).mockReturnValueOnce(employee as any);
+    const manager = makeMockSessionManager();
+    const result = await runCronJob(makeJob({ employee: "former" }), manager, makeConfig(), new Map());
+    expect(manager.route).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "error", error: expect.stringContaining("former") });
   });
 
   it("does not report a missing session as successful", async () => {

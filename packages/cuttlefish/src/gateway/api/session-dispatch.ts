@@ -5,7 +5,7 @@ import type { Lease } from "../../orchestration/types.js";
 import { notifyAttachedTalkSessions } from "../../sessions/callbacks.js";
 import {
   cancelQueueItem,
-  enqueueQueueItem,
+  cancelAllPendingQueueItems,
   deleteSession,
   getFilesByIds,
   getSession,
@@ -23,13 +23,14 @@ import { FILES_DIR } from "../../shared/paths.js";
 import { logger } from "../../shared/logger.js";
 import { isInterruptibleEngine, type ArchiveKind, type Employee, type Engine, type CuttlefishConfig, type Session } from "../../shared/types.js";
 import { maybeEmitTalkGraph } from "../../talk/graph.js";
-import { claimManagerDelegationSynthesis, markManagerDelegationSynthesisDispatched } from "../../sessions/manager-delegation.js";
+import { acknowledgeConsumedReports, queueParentReport } from "../../sessions/report-queue.js";
+import { markEmailMessageRunFailed } from "../../email/store.js";
 import { runWebSession } from "../run-web-session.js";
 import type { ApiContext } from "./context.js";
 import { expireOperatorDelegationForPrompt } from "../../sessions/operator-delegation.js";
 import { admitSessionDispatch } from "../session-dispatch-authorization.js";
 import { queuedSessionResourceOptions } from "../session-resources.js";
-import { queueDispatchAuthority } from "../../sessions/execution-boundary.js";
+import { cancelSessionExecutionBoundary, queueDispatchAuthority } from "../../sessions/execution-boundary.js";
 import type { QueueDispatchAuthority } from "@cuttlefish/contracts";
 
 export function killSessionEngines(context: ApiContext, session: Session, reason: string): { interruptible: number; killed: number } {
@@ -48,6 +49,21 @@ export function killSessionEngines(context: ApiContext, session: Session, reason
     killed++;
   }
   return { interruptible, killed };
+}
+
+export function interruptLeaseSession(context: ApiContext, session: Session, reason: string): boolean {
+  const stopped = killSessionEngines(context, session, reason);
+  if (!stopped.killed) return false;
+  const key = session.sessionKey || session.sourceRef || session.id;
+  updateSession(session.id, {
+    executionBoundary: cancelSessionExecutionBoundary(session),
+    status: "interrupted", lastActivity: new Date().toISOString(), lastError: reason,
+  });
+  context.sessionManager.getQueue().clearQueue(key);
+  cancelAllPendingQueueItems(key);
+  context.emit("session:interrupted", { sessionId: session.id, reason });
+  context.emit("session:updated", { sessionId: session.id });
+  return true;
 }
 
 export interface ExpiredLeaseSessionInterruptResult {
@@ -71,14 +87,9 @@ export function interruptExpiredOrchestrationLeaseSessions(
     if (session.status !== "running") {
       return { leaseId: lease.leaseId, sessionId: session.id, status: "not_running", interruptible: false };
     }
-    const stopped = killSessionEngines(context, session, reason);
-    if (stopped.interruptible === 0 || stopped.killed === 0) {
+    if (!interruptLeaseSession(context, session, reason)) {
       return { leaseId: lease.leaseId, sessionId: session.id, status: "not_interruptible", interruptible: false };
     }
-    context.sessionManager.getQueue().clearQueue(session.sessionKey || session.sourceRef || session.id);
-    updateSession(session.id, { status: "interrupted", lastActivity: new Date().toISOString(), lastError: reason });
-    context.emit("session:interrupted", { sessionId: session.id, reason });
-    context.emit("session:updated", { sessionId: session.id });
     return { leaseId: lease.leaseId, sessionId: session.id, status: "interrupted", interruptible: true };
   });
 }
@@ -109,7 +120,7 @@ async function resolveDispatchEmployeeForSession(
   session: Session,
   registry?: Map<string, Employee>,
 ): Promise<Employee | undefined> {
-  if (!session.employee || session.parentSessionId) return undefined;
+  if (!session.employee || (session.parentSessionId && !session.transportMeta?.crossRequest)) return undefined;
   const orgRegistry = registry ?? (await importScanOrg()).scanOrg();
   return orgRegistry.get(session.employee);
 }
@@ -120,6 +131,21 @@ function importScanOrg() {
 
 function importDispatchEmployeeSessionRun() {
   return import("../mid-pair-orchestrator.js");
+}
+
+function canReplay(session: Session, item: QueueItem): boolean {
+  const key = session.sessionKey || session.sourceRef || session.id;
+  return key === item.sessionKey && session.status !== "waiting"
+    && (session.source === "web" || !!item.dispatchAuthority?.sourceSessionId || !!item.dispatchAuthority?.decision
+      || !!item.dispatchAuthority?.mail || /^(callback|turn|checkpoint|fallback):/.test(item.id));
+}
+
+function resourceOptions(session: Session, item: QueueItem) {
+  const mail = item.dispatchAuthority?.mail;
+  if (!mail) return queuedSessionResourceOptions(session);
+  const attachments = resolveAttachmentPaths(mail.attachmentIds);
+  if (attachments.length !== mail.attachmentIds.length) throw new Error("Queued email attachment is unavailable");
+  return { attachments };
 }
 
 export async function resumePendingWebQueueItems(context: ApiContext): Promise<void> {
@@ -144,7 +170,7 @@ export async function resumePendingWebQueueItems(context: ApiContext): Promise<v
       continue;
     }
     let session = existingSession;
-    if (session.source !== "web" || session.status === "waiting") continue;
+    if (!canReplay(session, item)) continue;
     session = maybeRevertEngineOverride(session);
     if (context.sessionManager.getQueue().isPaused(item.sessionKey)) continue;
 
@@ -201,7 +227,7 @@ async function dispatchPendingQueueItem(context: ApiContext, item: QueueItem): P
     return false;
   }
   let session = existingSession;
-  if (session.source !== "web" || session.status === "waiting") return false;
+  if (!canReplay(session, item)) return false;
   session = maybeRevertEngineOverride(session);
 
   const config = context.getConfig();
@@ -273,9 +299,22 @@ export function dispatchWebSessionRun(
   engine: Engine,
   config: CuttlefishConfig,
   context: ApiContext,
-  opts?: { delayMs?: number; queueItemId?: string; attachments?: string[]; resourceContext?: string | null; dispatchAuthority?: QueueDispatchAuthority | null },
+  opts?: { delayMs?: number; queueItemId?: string; attachments?: string[]; resourceContext?: string | null; dispatchAuthority?: QueueDispatchAuthority | null;
+    turnContext?: ApiContext;
+    beforeTurn?: (current: Session) => Session | undefined;
+    afterTurn?: () => Promise<void>;
+    eligible?: () => boolean;
+  },
 ): Promise<void> {
-  const authority = opts?.dispatchAuthority ?? queueDispatchAuthority(session, prompt);
+  const item = opts?.queueItemId ? getQueueItem(opts.queueItemId) : undefined;
+  const authority = item?.dispatchAuthority ?? opts?.dispatchAuthority ?? queueDispatchAuthority(session, prompt);
+  let consumed = false;
+  const observer = item?.dispatchAuthority?.reports?.length && !opts?.turnContext
+    ? { ...context, emit(event: string, payload: unknown) {
+        const p = payload as { sessionId?: string; error?: string; preempted?: boolean };
+        if (event === "session:completed" && p?.sessionId === session.id && !p.error && !p.preempted) consumed = true;
+        context.emit(event, payload);
+      } } : opts?.turnContext ?? context;
   const run = async () => {
     const sessionKey = session.sessionKey || session.sourceRef;
     try {
@@ -289,12 +328,25 @@ export function dispatchWebSessionRun(
         try {
           const current = getSession(session.id);
           const currentEngine = current && (context.ptyViewEngines?.[current.engine] === engine ? engine : context.sessionManager.getEngine(current.engine));
-          if (current && currentEngine && !admitSessionDispatch(current, prompt, currentEngine, context, { queueItemId: opts?.queueItemId, authority })) return;
+          if (!current || opts?.eligible?.() === false) return;
+          if (currentEngine && !admitSessionDispatch(current, prompt, currentEngine, context, { queueItemId: opts?.queueItemId, authority })) return;
+          const turn = opts?.beforeTurn ? opts.beforeTurn(current) : session;
+          if (!turn) return;
           context.emit("session:started", { sessionId: session.id });
           if (opts?.queueItemId) context.emit("queue:updated", { sessionId: session.id, sessionKey });
-          await runWebSession(session, prompt, engine, config, context, opts?.attachments, opts?.resourceContext, { queueItemId: opts?.queueItemId, authority });
+          const mail = item?.dispatchAuthority?.mail;
+          const resources = mail && item ? resourceOptions(turn, item) : opts;
+          await runWebSession(turn, prompt, engine, config, observer, resources?.attachments, opts?.resourceContext, { queueItemId: opts?.queueItemId, authority });
         } finally {
           release?.();
+        }
+        // Retain queue ownership while child roles use the released global permit.
+        await opts?.afterTurn?.();
+        const live = getSession(session.id);
+        if (item && live && (consumed || (opts?.afterTurn && live.transportMeta?.executionPublishedRun
+          && live.transportMeta.executionPublishedRun === live.transportMeta.employeeRunId))) acknowledgeConsumedReports(item, live);
+        if (item?.dispatchAuthority?.mail && live?.status === "error") {
+          markEmailMessageRunFailed(item.dispatchAuthority.mail.id, live.lastError ?? "agent run failed");
         }
       }, opts?.queueItemId);
     } finally {
@@ -317,6 +369,9 @@ export function dispatchWebSessionRun(
     return run().catch((err) => {
       const errMsg = err instanceof Error ? err.message : String(err);
       logger.error(`Web session ${session.id} dispatch error: ${errMsg}`);
+      if (item?.dispatchAuthority?.mail) markEmailMessageRunFailed(item.dispatchAuthority.mail.id, errMsg);
+      const live = getSession(session.id);
+      if (!live || live.executionBoundary?.cancelled || live.status === "waiting" || opts?.eligible?.() === false) return;
       const erroredOnDispatch = updateSession(session.id, {
         status: "error",
         lastActivity: new Date().toISOString(),
@@ -348,32 +403,27 @@ export async function dispatchSessionNotification(
   opts?: { sourceChildSessionId?: string; sourceRunId?: string; bypassManagerDelegationBarrier?: boolean },
 ): Promise<void> {
   const existingSession = getSession(sessionId);
-  if (!existingSession || existingSession.executionBoundary?.cancelled) return;
+  if (!existingSession || existingSession.executionBoundary?.cancelled) {
+    if (opts?.bypassManagerDelegationBarrier) throw new Error("Reminder parent unavailable");
+    return;
+  }
   let session = maybeRevertEngineOverride(existingSession);
   const engine = context.sessionManager.getEngine(session.engine);
   if (!engine) throw new Error(`Engine "${session.engine}" not available`);
 
   const sourceChild = opts?.sourceChildSessionId ? getSession(opts.sourceChildSessionId) : undefined;
   if (opts?.sourceChildSessionId && (!sourceChild || sourceChild.parentSessionId !== session.id || sourceChild.executionBoundary?.cancelled
-    || (typeof sourceChild.transportMeta?.latestRunId === "string" && sourceChild.transportMeta.latestRunId !== opts.sourceRunId))) return;
-  const authority = queueDispatchAuthority(session, message, sourceChild);
+    || (typeof sourceChild.transportMeta?.latestRunId === "string" && sourceChild.transportMeta.latestRunId !== opts.sourceRunId))) {
+    if (opts?.bypassManagerDelegationBarrier) throw new Error("Reminder no longer matches child");
+    return;
+  }
+
   const banner = displayMessage && displayMessage.trim() ? displayMessage : message;
   insertMessage(session.id, "notification", banner);
   context.emit("session:notification", { sessionId: session.id, message: banner });
-  const synthesis = opts?.bypassManagerDelegationBarrier
-    ? { tracked: false as const, shouldDispatch: true as const, pendingChildSessionIds: [] as [] }
-    : claimManagerDelegationSynthesis(
-        session.id,
-        session.transportMeta,
-        listChildSessions(session.id),
-        sourceChild,
-      );
-  if (!synthesis.shouldDispatch) return;
-  if (synthesis.tracked) {
-    session = updateSession(session.id, {
-      transportMeta: markManagerDelegationSynthesisDispatched(session.transportMeta),
-    }) ?? session;
-  }
+  const report = queueParentReport(session, message, sourceChild, opts?.bypassManagerDelegationBarrier);
+  if (!report.id) return;
+  const queueItemId = report.id;
   context.sessionManager.getQueue().clearCancelled(session.sessionKey || session.sourceRef || session.id);
   const [employee, { dispatchEmployeeSessionRun }] = await Promise.all([
     resolveDispatchEmployeeForSession(session),
@@ -386,9 +436,9 @@ export async function dispatchSessionNotification(
   const queue = context.sessionManager.getQueue();
   const scheduled = typeof queue.hasScheduled === "function" ? queue.hasScheduled(sessionKey)
     : typeof queue.isRunning === "function" && queue.isRunning(sessionKey);
-  const queueItemId = enqueueQueueItem(session.id, sessionKey, message, authority);
-  if (session.status === "waiting" || scheduled) {
+  if (session.status === "waiting" || scheduled || listPendingQueueItems(sessionKey)[0]?.id !== queueItemId) {
     context.emit("queue:updated", { sessionId: session.id, sessionKey });
+    if (!scheduled && session.status !== "waiting") await dispatchPendingWebQueueHeadForSessionKey(context, sessionKey);
     return;
   }
   dispatchEmployeeSessionRun(session, message, engine, context.getConfig(), context, employee, { queueItemId });

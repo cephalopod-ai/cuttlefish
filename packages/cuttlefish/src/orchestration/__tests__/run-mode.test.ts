@@ -529,6 +529,9 @@ describe("runOrchestrationTask", () => {
     ]);
     expect(result.sessions[1].cwd).not.toBe(result.sessions[0].cwd);
     expect(result.sessions[1].reviewBundlePath).toBeDefined();
+    const [saved] = runtime.getStore().listArtifactRecords("task-review-worktree", "diff");
+    expect(fs.readFileSync(saved.path, "utf8")).toContain("diff --git");
+    expect(saved.note).toContain("sha256");
     expect(engine.reviewerSawPatchDiff).toBe(true);
     expect(engine.reviewerSawMetadata).toBe(true);
     expect(engine.reviewerSawImplementationFile).toBe(false);
@@ -589,9 +592,17 @@ describe("runOrchestrationTask", () => {
     // "dispatching" continuation — the guard against a crash losing it
     // silently — alongside task-2's "queued" one.
     expect(runtime.listLiveContinuations()).toMatchObject([
-      { taskId: "task-1", state: "dispatching" },
+      { taskId: "task-1", state: "dispatching", allocationId: expect.any(String), runId: expect.any(String) },
       { taskId: "task-2", state: "queued" },
     ]);
+    const owner = runtime.getLiveContinuation("task-1", "coord-1")!;
+    runtime.markLiveContinuationCompleted("task-1", "coord-1", "stale-allocation");
+    expect(runtime.getLiveContinuation("task-1", "coord-1")).toEqual(owner);
+    const queued = runtime.getLiveContinuation("task-2", "coord-2")!;
+    await expect(runOrchestrationTask({
+      context: ctx, task: { ...queued.task, mode: "single_worker", prompt: "different task" },
+    })).rejects.toThrow(/active/);
+    expect(runtime.getLiveContinuation("task-2", "coord-2")).toEqual(queued);
     engine.unblockNext();
     const completed = await firstRun;
     expect(completed.ok).toBe(true);
@@ -599,6 +610,8 @@ describe("runOrchestrationTask", () => {
     await waitFor(() => engine.run.mock.calls.length === 2);
     await waitFor(() => runtime.listLiveContinuations().find((entry) => entry.taskId === "task-2")?.state === "completed");
     expect(runtime.listLiveContinuations().find((entry) => entry.taskId === "task-1")?.state).toBe("completed");
+    const { getRunLedger } = await import("../../run-ledger/index.js");
+    expect(getRunLedger().getRun(queued.runId!)?.currentState).toBe("completed");
     expect(runtime.listQueue()).toEqual([]);
     expect(runtime.listLeases().every((lease) => lease.state === "released")).toBe(true);
     runtime.close();

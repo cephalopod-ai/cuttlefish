@@ -81,6 +81,10 @@ describe("dual-lane orchestration", () => {
     expect(runtime.reapWorktrees()).toEqual([]);
     expect(worktreePaths.every((worktreePath) => fs.existsSync(worktreePath))).toBe(true);
 
+    const winner = worktreePaths.find(p => p.includes("-openai"))!;
+    fs.writeFileSync(path.join(winner, "unreviewed.txt"), "late edit");
+    expect(applyDualLaneWinner({ taskId: "task-dual", coordinatorId: "coord-dual", winnerLane: "openai", store: runtime.getStore() })).toMatchObject({ ok: false, reason: "conflict" });
+    fs.unlinkSync(path.join(winner, "unreviewed.txt"));
     const selection = selectDualLaneWinner({ taskId: "task-dual", coordinatorId: "coord-dual", winnerLane: "openai" });
     expect(selection.ok).toBe(true);
     if (!selection.ok) return;
@@ -331,3 +335,25 @@ function initGitRepo(dir: string): void {
 function git(args: string[], cwd: string): string {
   return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] });
 }
+
+it("archives and removes the losing lane on direct apply and prevents repeated application", async () => {
+  const { OrchestrationRuntime, runOrchestrationTask, applyDualLaneWinner, readDualLaneManifest } = await loadModules();
+  const repo = path.join(tmpHome, "direct");
+  initGitRepo(repo);
+  const runtime = new OrchestrationRuntime({ config: dualLaneConfig(), dbPath: ":memory:", startReaper: false,
+    worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 4 });
+  const task = { taskId: "direct", coordinatorId: "owner", mode: "dual_lane" as const, cwd: repo, prompt: "implement" };
+  const run = await runOrchestrationTask({ context: makeContext(runtime, new LaneWritingEngine()), mode: "dual_lane", task });
+  expect(run.state).toBe("selection_required");
+  const apply = () => applyDualLaneWinner({ ...task, winnerLane: "openai", store: runtime.getStore() });
+  const first = apply();
+  expect(first.ok).toBe(true);
+  const manifest = readDualLaneManifest(task.taskId, task.coordinatorId)!;
+  const loser = manifest.lanes.find(l => l.id === "anthropic")!;
+  expect(manifest).toMatchObject({ state: "selected", cleanupPending: false, pendingApply: null,
+    appliedAttemptId: expect.any(String), archivedLane: "anthropic" });
+  expect(fs.existsSync(loser.worktree.path)).toBe(false);
+  expect(fs.readFileSync(loser.archive!.diffPath, "utf8")).toContain("anthropic.txt");
+  expect(apply()).toMatchObject({ ok: false, reason: "invalid_state" });
+  runtime.close();
+});

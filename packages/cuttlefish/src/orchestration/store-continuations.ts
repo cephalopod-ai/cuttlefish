@@ -135,10 +135,12 @@ export function upsertLiveContinuationInDb(
   );
 }
 
-export function stampContinuationRunIdInDb(db: Database.Database, taskId: string, coordinatorId: string, runId: string): void {
-  db.prepare(`
+export function stampContinuationRunIdInDb(db: Database.Database, taskId: string, coordinatorId: string, runId: string, allocationId?: string): void {
+  const result = db.prepare(`
     UPDATE live_run_continuations SET run_id = ? WHERE task_id = ? AND coordinator_id = ?
-  `).run(runId, taskId, coordinatorId);
+      AND (? IS NULL OR (state = 'dispatching' AND allocation_id = ?))
+  `).run(runId, taskId, coordinatorId, allocationId ?? null, allocationId ?? null);
+  if (allocationId && !result.changes) throw new Error("Orchestration allocation no longer owns this continuation");
 }
 
 export function deleteLiveContinuationFromDb(db: Database.Database, taskId: string, coordinatorId: string): void {
@@ -152,7 +154,7 @@ export function claimQueuedLiveContinuationInDb(
   db: Database.Database,
   taskId: string,
   coordinatorId: string,
-  opts: { updatedAt?: string; allocationId?: string; maxRetryCount?: number } = {},
+  opts: { updatedAt?: string; allocationId?: string; maxRetryCount?: number; generation?: number } = {},
 ): LiveRunContinuationRecord | undefined {
   const updatedAt = opts.updatedAt ?? new Date().toISOString();
   const maxRetryCount = opts.maxRetryCount ?? DEFAULT_MAX_LIVE_CONTINUATION_RETRIES;
@@ -179,7 +181,7 @@ export function claimQueuedLiveContinuationInDb(
     }
     db.prepare(`
       UPDATE live_run_continuations
-      SET state = ?, updated_at = ?, retry_count = ?, last_dispatched_at = ?, allocation_id = ?, last_error = NULL
+      SET state = ?, updated_at = ?, retry_count = ?, last_dispatched_at = ?, allocation_id = ?, last_error = NULL, boot_generation = COALESCE(?, boot_generation)
       WHERE task_id = ? AND coordinator_id = ? AND state = ?
     `).run(
       "dispatching",
@@ -187,6 +189,7 @@ export function claimQueuedLiveContinuationInDb(
       current.retry_count + 1,
       updatedAt,
       opts.allocationId ?? null,
+      opts.generation ?? null,
       taskId,
       coordinatorId,
       "queued",
@@ -218,6 +221,7 @@ export function markLiveContinuationStateInDb(
      *  already gated by an explicit state check upstream). Returns undefined
      *  when the precondition doesn't hold, same as a not-found row. */
     expectedCurrentState?: LiveRunContinuationState;
+    expectedAllocationId?: string | null;
   } = {},
 ): LiveRunContinuationRecord | undefined {
   const updatedAt = opts.updatedAt ?? new Date().toISOString();
@@ -231,11 +235,13 @@ export function markLiveContinuationStateInDb(
       coordinatorId,
     ];
     if (opts.expectedCurrentState !== undefined) bindings.push(opts.expectedCurrentState);
+    if (opts.expectedAllocationId !== undefined) bindings.push(opts.expectedAllocationId);
     const result = db.prepare(`
       UPDATE live_run_continuations
       SET state = ?, updated_at = ?, allocation_id = ?, last_error = ?
       WHERE task_id = ? AND coordinator_id = ?
       ${opts.expectedCurrentState !== undefined ? "AND state = ?" : ""}
+      ${opts.expectedAllocationId !== undefined ? "AND allocation_id IS ?" : ""}
     `).run(...bindings);
     if (opts.expectedCurrentState !== undefined && result.changes === 0) return undefined;
     const row = db.prepare(`

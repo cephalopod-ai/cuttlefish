@@ -403,3 +403,16 @@ provides:
     });
   });
 });
+
+it("requires fresh output and accounts for failed delegated work", async () => {
+  const root = registry.createSession({ engine: "codex", source: "a2a", sourceRef: "a2a:stale-output", prompt: "test" });
+  const previous = registry.insertMessage(root.id, "assistant", "previous response");
+  registry.patchSessionTransportMeta(root.id, { a2a: { previousResponseId: previous } });
+  const task = { id: "fresh", contextId: "fresh", artifacts: [{ name: "stale output" }], history: [], metadata: {} } as unknown as Task;
+  const project = () => mapper.createA2ATaskProjector(apiContext() as never)(taskRecord(task, root.id));
+  expect(await project()).toMatchObject({ status: { state: TaskState.TASK_STATE_SUBMITTED }, artifacts: [] });
+  registry.insertMessage(root.id, "assistant", "fresh response");
+  const child = registry.createSession({ engine: "codex", source: "a2a", sourceRef: "a2a:failed", parentSessionId: root.id, prompt: "test" });
+  registry.updateSession(child.id, { status: "error" });
+  expect(await project()).toMatchObject({ status: { state: TaskState.TASK_STATE_FAILED }, artifacts: [] });
+});

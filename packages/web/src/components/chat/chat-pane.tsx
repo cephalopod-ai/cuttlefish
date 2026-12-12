@@ -562,6 +562,7 @@ export function ChatPane({
       {/* Queue panel — hidden in the live xterm view (noise on top of the PTY). */}
       {!(viewMode === 'cli' && sessionId) && (
         <QueuePanel
+          key={sessionId}
           sessionId={sessionId}
           events={events}
           paused={currentSession?.paused as boolean ?? false}

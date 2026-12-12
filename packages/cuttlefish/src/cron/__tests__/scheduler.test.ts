@@ -92,6 +92,22 @@ describe("startCronJobRun", () => {
     if (!overlapping.started) expect(overlapping.run.status).toBe("skipped_overlap");
   });
 
+  it("disarms the watchdog before slow alerts but holds overlap until settlement", async () => {
+    vi.useFakeTimers();
+    const { startCronJobRun, isCronJobRunning } = await import("../scheduler.js");
+    let release!: (entry: CronRunEntry) => void;
+    runCronJob.mockReturnValueOnce(new Promise<CronRunEntry>(resolve => { release = resolve; }));
+    const result = startCronJobRun(makeJob(), {} as any, { cron: { maxRunMs: 1000 } } as any, new Map(), "scheduled");
+    const options = runCronJob.mock.calls[0][4];
+    options.onTerminalRecorded?.();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(appendRunLog).not.toHaveBeenCalled();
+    expect(isCronJobRunning("job-1")).toBe(true);
+    release(makeRun("success"));
+    if (result.started) await result.promise;
+    expect(isCronJobRunning("job-1")).toBe(false);
+  });
+
   it("suppresses a late terminal write and releases overlap only after settlement", async () => {
     vi.useFakeTimers();
     const { startCronJobRun, isCronJobRunning } = await import("../scheduler.js");

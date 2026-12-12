@@ -19,7 +19,7 @@ import { getSession, getSessionBySessionKey, listChildSessions, patchSessionTran
 import { listAdvertisedA2AServices, type AdvertisedA2AService } from "./card.js";
 import { getA2AMaxArtifactBytes, getA2AMaxInputBytes, getA2APollIntervalMs, getConfiguredA2AClient, normalizeServiceName } from "./config.js";
 import { parseA2AInput, resolveA2AService } from "./content.js";
-import { canceledA2ATask, interruptedDispatchA2ATask } from "./task-mapper.js";
+import { latestAssistantMessage, canceledA2ATask, interruptedDispatchA2ATask } from "./task-mapper.js";
 import type { SqliteA2ATaskStore } from "./store.js";
 
 const TERMINAL_STATES = new Set([
@@ -144,13 +144,16 @@ export class CuttlefishA2AExecutor implements AgentExecutor {
       if (!record) throw new TaskNotFoundError(`Task not found: ${initial.id}`);
 
       const pendingApproval = record.sessionId
-        ? sessionTree(record.sessionId).some((session) => listApprovals({ state: "pending", sessionId: session.id }).length > 0)
+        ? sessionTree(record.sessionId).some((session) => session.status === "waiting" || listApprovals({ state: "pending", sessionId: session.id }).length > 0)
         : false;
       if (pendingApproval) {
-        eventBus.publish(AgentEvent.task(initial));
-        await this.publishProjection(initial.id, requestContext.context, eventBus);
-        this.store.markMessageDispatched(requestContext.userMessage.messageId, requestContext.context);
-        return;
+        if (record.initialMessageId === requestContext.userMessage.messageId) {
+          eventBus.publish(AgentEvent.task(initial));
+          await this.publishProjection(initial.id, requestContext.context, eventBus);
+          return;
+        }
+        this.store.refuseUndispatched(initial.id, requestContext.userMessage.messageId, requestContext.context);
+        throw new RequestMalformedError("Operator input required. Follow-up declined. Retry the same message after resolution.");
       }
 
       const parsedInput = parseA2AInput(
@@ -163,6 +166,7 @@ export class CuttlefishA2AExecutor implements AgentExecutor {
       const provider = findServiceProvider(scanOrg(), service.name);
       if (!provider) throw new Error(`The allowlisted service "${service.name}" no longer has an active provider`);
 
+      initial.artifacts = [];
       initial.metadata = { ...(initial.metadata ?? {}), "cuttlefish.service": service.name, "cuttlefish.skillId": service.skillId };
       await this.store.save(initial, requestContext.context);
       eventBus.publish(AgentEvent.task(initial));
@@ -208,6 +212,7 @@ export class CuttlefishA2AExecutor implements AgentExecutor {
               ? { managementProjectRootSessionId: canonicalContextRoot }
               : {}),
             a2a: {
+              previousResponseId: latestAssistantMessage(session.id)?.id ?? null,
               taskId: initial.id,
               contextId: initial.contextId,
               clientId: owner(requestContext.context),

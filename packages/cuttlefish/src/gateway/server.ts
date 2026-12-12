@@ -34,7 +34,7 @@ import { AiderInteractiveEngine } from "../engines/aider-interactive.js";
 import { buildEmailIngestPrompt, annotateEmailSession } from "../email/ingest.js";
 import { ImapEmailMailboxClient } from "../email/client.js";
 import { EmailService } from "../email/service.js";
-import { markEmailMessageRunFailed } from "../email/store.js";
+import { acceptScreenedEmail } from "../email/queue.js";
 import type { OrchestrationRuntime } from "../orchestration/runtime.js";
 import { initDb, clearAllPartialMessages, createSession, getInterruptedSessions, getSession, getSessionBySessionKey, listSessions, patchSessionTransportMeta, recoverStaleQueueItems, recoverStaleSessions, updateSession } from "../sessions/registry.js";
 import { SessionManager } from "../sessions/manager.js";
@@ -76,7 +76,7 @@ import { stopPolicyWatcher } from "../policy/loader.js";
 import { cleanupOldUploads, ensureFilesDir } from "./files.js";
 import { sweepStaleMcpConfigFiles } from "../mcp/resolver.js";
 import { handleApiRequest, resumePendingWebQueueItems, type ApiContext } from "./api.js";
-import { dispatchSessionNotification, dispatchWebSessionRun } from "./api/session-dispatch.js";
+import { dispatchSessionNotification, dispatchPendingWebQueueHeadForSessionKey } from "./api/session-dispatch.js";
 import { startConfiguredConnectors } from "./server/connectors.js";
 import { createGatewayCleanup, type GatewayCleanup } from "./server/cleanup.js";
 import { createSleepGuard } from "./sleep-guard.js";
@@ -173,7 +173,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
   }
   const recoveredQueue = recoverStaleQueueItems();
   if (recoveredQueue > 0) {
-    logger.info(`Recovered ${recoveredQueue} in-flight queue item(s) from previous run — reset to pending`);
+    logger.info(`Recovered ${recoveredQueue} in-flight queue item(s) from previous run — quarantined as uncertain pending operator reconciliation`);
   }
   const sweptPartials = clearAllPartialMessages();
 
@@ -379,7 +379,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
     }
     if (
       event === "session:started" || event === "session:completed" ||
-      event === "session:fallback-required" || event === "approval:resolved"
+      event === "session:fallback-required" || event === "approval:resolved" || event === "checkpoint:created" || event === "session:interrupted"
     ) {
       try {
         syncBoardForEvent(event, payload, {
@@ -396,7 +396,10 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
     // autonomous authorization mode — see gateway/autonomous-mode.ts's module
     // docblock. No-ops instantly unless the one autonomous project has
     // continuousDispatch on, so this is safe to leave unconditional here.
-    if (event === "session:completed") {
+    const completion = payload as { sessionId?: string; error?: unknown; preempted?: boolean } | null;
+    const finished = event === "session:completed" && completion?.sessionId ? getSession(completion.sessionId) : undefined;
+    if (finished?.status === "idle" && !completion?.error && !completion?.preempted && !finished.executionBoundary?.cancelled
+      && !finished.transportMeta?.executionDepth && finished.transportMeta?.executionPhase !== "delegating") {
       void maybeAutoDispatchNext(payload as { sessionId?: string }, { context: apiContext, orgDir: ORG_DIR }).catch((err) => {
         logger.warn(`[autonomous][continuous] re-dispatch failed: ${err instanceof Error ? err.message : String(err)}`);
       });
@@ -480,6 +483,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
     browserBootstrap,
     runSemaphore,
   };
+  sessionManager.setConnectorDrain(key => dispatchPendingWebQueueHeadForSessionKey(apiContext, key));
   apiContext.a2aOutbound = new OutboundA2AService(() => currentConfig);
   const emailService = new EmailService(currentConfig.email, {
     client: new ImapEmailMailboxClient(),
@@ -496,6 +500,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
         prompt: buildEmailIngestPrompt(message),
         promptExcerpt: message.subject ?? message.fromAddress ?? `Email ${message.inboxId}`,
       });
+      if (session.status === "waiting") throw new Error("Email thread paused. Message retained unread for retry.");
       annotateEmailSession(session.id, message);
 
       // CF2-205: email auto-ingest previously dispatched straight to the
@@ -542,35 +547,17 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
         return session.id;
       }
 
-      const runningSession = updateSession(session.id, {
-        status: "running",
-        lastActivity: new Date().toISOString(),
-        lastError: null,
-      }) ?? session;
-      const engine = apiContext.sessionManager.getEngine(runningSession.engine);
-      if (!engine) throw new Error(`Engine "${runningSession.engine}" not available`);
-      void dispatchWebSessionRun(
-        runningSession,
-        // Audit G-04: dispatch the content-screened worker text, not the raw body,
-        // so span-sanitization is applied on the email path too.
-        buildEmailIngestPrompt(message, screened.workerText),
-        engine,
-        currentConfig,
-        apiContext,
-        {
-          attachments: attachmentDispatch.engineAttachments.length > 0 ? attachmentDispatch.engineAttachments : undefined,
-          resourceContext: attachmentDispatch.promptBlock,
-        },
-      ).then(() => {
-        // Reflect a failed agent run back onto the email record so `ingested` is not a
-        // silent false-success: the run is dispatched fire-and-forget and records its
-        // outcome on the session, so mirror a session error onto the email message.
-        const finished = getSession(runningSession.id);
-        if (finished?.status === "error") {
-          markEmailMessageRunFailed(message.id, finished.lastError ?? "agent run failed");
-        }
-      }).catch(() => { /* dispatch already records failures on the session */ });
-      return runningSession.id;
+      const target = getSession(session.id);
+      if (!target || target.executionBoundary?.cancelled || target.status === "waiting") {
+        throw new Error("Email thread unavailable or paused. Message retained unread for retry.");
+      }
+      if (!apiContext.sessionManager.getEngine(target.engine)) throw new Error(`Engine "${target.engine}" not available`);
+      const prompt = [buildEmailIngestPrompt(message, screened.workerText), attachmentDispatch.promptBlock].filter(Boolean).join("\n\n");
+      acceptScreenedEmail(message, target.id, prompt, attachmentIds);
+      emit("queue:updated", { sessionId: target.id, sessionKey });
+      void dispatchPendingWebQueueHeadForSessionKey(apiContext, sessionKey).catch(err =>
+        logger.warn(`Email queue wake failed for ${message.id}: ${String(err)}`));
+      return target.id;
     },
   });
   apiContext.emailService = emailService;
@@ -796,9 +783,11 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
   stopLeaderAckReconciler = startLeaderAckReconciler({
     emit,
     getConfig: () => currentConfig,
-    dispatchParentReminder: (parentSessionId, message, displayMessage) =>
+    dispatchParentReminder: (parentSessionId, message, displayMessage, child) =>
       dispatchSessionNotification(parentSessionId, message, displayMessage, apiContext, {
         bypassManagerDelegationBarrier: true,
+        sourceChildSessionId: child.id,
+        sourceRunId: typeof child.transportMeta?.latestRunId === "string" ? child.transportMeta.latestRunId : undefined,
       }),
     dispatchEscalation: async ({ childSession, recipient, ackLeaderName, timeoutMs }: LeaderAckEscalationDispatch) => {
       const gateway = readGatewayInfo(GATEWAY_INFO_FILE);

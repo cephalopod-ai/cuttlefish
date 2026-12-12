@@ -3,6 +3,7 @@ import {
   getInterruptedSessions,
   getMessages,
   getQueueItems,
+  uncertainQueueCount,
   getSession,
   getSessionGroupCounts,
   listChildSessions,
@@ -172,7 +173,15 @@ export async function handleSessionQueryRoutes(
       notFound(res);
       return true;
     }
-    json(res, getQueueItems(session.sessionKey || session.sourceRef || session.id));
+    const key = session.sessionKey || session.sourceRef || session.id;
+    const items = getQueueItems(key);
+    const recovery = session.transportMeta?.dispatchRecovery;
+    if (url.searchParams.get("state") === "1") json(res, {
+      items, sessionId: session.id, sessionKey: key, paused: context.sessionManager.getQueue().isPaused(key),
+      uncertain: recovery && typeof recovery === "object" && !Array.isArray(recovery) && recovery.state === "uncertain"
+        ? uncertainQueueCount(session.id) : 0,
+    });
+    else json(res, items);
     return true;
   }
 

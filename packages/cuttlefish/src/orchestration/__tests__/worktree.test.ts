@@ -52,6 +52,11 @@ describe("orchestration worktrees", () => {
     fs.writeFileSync(path.join(prepared.cwd, "feature.txt"), "hello\n");
 
     expect(diffWorktree(prepared.handle)).toContain("feature.txt");
+    expect(diffWorktree(prepared.handle)).toContain("+hello");
+    expect(git(["status", "--porcelain"], prepared.cwd)).toContain("?? feature.txt");
+    git(["add", "feature.txt"], prepared.cwd);
+    git(["commit", "-m", "implementation"], prepared.cwd);
+    expect(diffWorktree(prepared.handle)).toContain("+hello");
     expect(listManagedWorktrees(worktreeRoot).map((item) => item.taskId)).toEqual(["task-one"]);
     expect(cleanupWorktree(prepared.handle)).toMatchObject({ removed: true });
     expect(fs.existsSync(prepared.cwd)).toBe(false);

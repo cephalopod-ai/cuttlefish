@@ -7,6 +7,7 @@ import type { EmailService } from "../../email/service.js";
 import type { Semaphore } from "../../shared/async-lock.js";
 
 export interface ApiContext {
+  provisionalEmployeeSessionId?: string;
   config: CuttlefishConfig;
   sessionManager: SessionManager;
   startTime: number;

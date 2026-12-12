@@ -50,7 +50,10 @@ import {
   type ResolvedRoleTarget,
   type ReviewerLossOutcome,
 } from "./employee-execution.js";
-import { buildReviewContext } from "./review-context.js";
+import { cancelSessionExecutionBoundary } from "../sessions/execution-boundary.js";
+import { isInterruptibleEngine } from "../shared/types.js";
+import { ownsReview, publishReview, type ImplementationReceipt } from "./review-delivery.js";
+import { beginWorkspaceReview, buildReviewContext, type ReviewBase } from "./review-context.js";
 import { scanOrg } from "./org.js";
 import { createSession, getMessages, getSession, insertMessage, patchSessionTransportMeta, updateSession } from "../sessions/registry.js";
 import { notifyAttachedTalkSessions } from "../sessions/callbacks.js";
@@ -144,50 +147,78 @@ async function dispatchEmployeeSessionRunInner(
 
   const exec = resolveEffectiveExecution(employee!);
   const employeeRunId = generateEmployeeRunId();
-  const tagged = patchSessionTransportMeta(session.id, {
-    employeeRunId,
-    executionTier: "mid_pair",
-    executionPhase: "implementing" satisfies ExecutionPhase,
-    executionDepth: 0,
-    executionPass: 1,
-    executionMaxPasses: exec.maxInternalPasses,
-    executionChildCount: 0,
-    // A session can be redispatched onto (board-ticket recovery/retry) — reset
-    // every observability field a prior run may have left behind so a clean
-    // new run can't inherit a stale degraded/fallback/review-context report.
-    executionDegraded: false,
-    executionDegradedReason: null,
-    executionFallbackActive: false,
-    executionReviewContext: null,
-    executionReviewContextReason: null,
-  } as JsonObject) ?? session;
-
-  const dispatchWebSessionRun = await getDispatchWebSessionRun();
-  const delegationBefore = managerDelegationMarker(tagged);
-  await dispatchWebSessionRun(tagged, prompt, engine, config, context, opts);
-
-  const settled = getSession(tagged.id);
-  if (!settled) return; // session deleted mid-flight
-
-  if (settled.status === "error" || settled.status === "interrupted") {
-    // Nothing to review — the implementer turn itself didn't produce a result.
-    finalizeExecutionState(settled.id, context, { executionPhase: "failed" });
-    return;
+  const dispatch = await getDispatchWebSessionRun();
+  let receipt: ImplementationReceipt | undefined;
+  let delegationBefore: string | undefined;
+  let base: ReviewBase | undefined;
+  let deadline = 0;
+  const provisional: ApiContext = {
+    ...context,
+    provisionalEmployeeSessionId: session.id,
+    emit(event, payload) {
+      if (event === "session:completed" && (payload as { sessionId?: string })?.sessionId === session.id) {
+        receipt = { ...payload as ImplementationReceipt };
+        return;
+      }
+      context.emit(event, payload);
+    },
+  };
+  try {
+    await dispatch(session, prompt, engine, config, context, {
+      ...opts,
+      turnContext: provisional,
+      beforeTurn(current) {
+        delegationBefore = managerDelegationMarker(current);
+        base = beginWorkspaceReview(current.cwd, config);
+        deadline = Date.now() + Math.max(1, exec.maxWallClockMs ?? 300_000);
+        return patchSessionTransportMeta(session.id, {
+          employeeRunId,
+          executionTier: "mid_pair",
+          executionPhase: "implementing" satisfies ExecutionPhase,
+          executionDepth: 0,
+          executionPass: 1,
+          executionMaxPasses: exec.maxInternalPasses,
+          executionChildCount: 0,
+          // A session can be redispatched onto (board-ticket recovery/retry) — reset
+          // every observability field a prior run may have left behind so a clean
+          // new run can't inherit a stale degraded/fallback/review-context report.
+          executionDegraded: false,
+          executionDegradedReason: null,
+          executionFallbackActive: false,
+          executionReviewContext: null,
+          executionReviewContextReason: null,
+          executionReviewIndependence: null,
+          executionReviewerEngine: null,
+          executionReviewerModel: null,
+          executionRequiredChanges: [],
+        } as JsonObject) ?? undefined;
+      },
+      async afterTurn() {
+        const settled = getSession(session.id);
+        if (!settled || !receipt || receipt.preempted || settled.executionBoundary?.cancelled
+          || settled.transportMeta?.employeeRunId !== employeeRunId) return;
+        if (settled.status === "error" || receipt.error) {
+          finalizeExecutionState(session.id, context, { executionPhase: "failed", lastError: settled.lastError ?? receipt.error ?? "Implementation failed" });
+        } else if (settled.status !== "idle") return;
+        else if (managerDelegationMarker(settled) && managerDelegationMarker(settled) !== delegationBefore) {
+          updateExecutionState(session.id, context, { executionPhase: "delegating", status: "idle" });
+          return;
+        } else {
+          try {
+            const implementation = receipt;
+            await withReviewParentHeartbeat(settled, employeeRunId, () =>
+              runReviewLoop({ topSession: settled, implementation, employee: employee!, exec, task: prompt, employeeRunId, config, context, deadline, base }));
+          } catch (err) {
+            if (!ownsReview(settled, employeeRunId)) return;
+            finalizeExecutionState(session.id, context, { executionPhase: "failed", lastError: String(err) });
+          }
+        }
+        await publishReview(session.id, employeeRunId, employee!, receipt, context);
+      },
+    });
+  } finally {
+    base?.release();
   }
-
-  // Enforced manager fan-out parks behind an expected-child barrier. Its
-  // immediate "delegated to ..." announcement is not implementation output;
-  // reviewing it races the real children and produces meaningless feedback.
-  // The eventual callback dispatches a separate synthesis turn, which may then
-  // enter mid_pair normally after all reports have arrived.
-  const delegationAfter = managerDelegationMarker(settled);
-  if (delegationAfter && delegationAfter !== delegationBefore) {
-    updateExecutionState(settled.id, context, { executionPhase: "delegating", status: "idle" });
-    return;
-  }
-
-  await withReviewParentHeartbeat(settled.id, () =>
-    runReviewLoop({ topSession: settled, employee: employee!, exec, task: prompt, employeeRunId, config, context }));
 }
 
 function managerDelegationMarker(session: Session): string | undefined {
@@ -201,8 +232,10 @@ function managerDelegationMarker(session: Session): string | undefined {
   return children.length > 0 ? `${promptHash}:${occurredAt}:${children.join(",")}` : undefined;
 }
 
-async function withReviewParentHeartbeat<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+async function withReviewParentHeartbeat<T>(parent: Session, attempt: string, run: () => Promise<T>): Promise<T> {
+  const sessionId = parent.id;
   const heartbeat = () => {
+    if (!ownsReview(parent, attempt)) return;
     const session = getSession(sessionId);
     if (session?.status === "running") updateSession(sessionId, { lastActivity: new Date().toISOString() });
   };
@@ -220,6 +253,9 @@ async function withReviewParentHeartbeat<T>(sessionId: string, run: () => Promis
 // ---------------------------------------------------------------------------
 
 interface ReviewLoopParams {
+  implementation: ImplementationReceipt;
+  deadline: number;
+  base?: ReviewBase;
   topSession: Session;
   employee: Employee;
   exec: EmployeeExecutionConfig;
@@ -233,7 +269,7 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
   const { topSession, employee, exec, task, employeeRunId, config, context } = params;
   const maxPasses = Math.max(1, exec.maxInternalPasses ?? 1);
   const maxChildren = Math.max(1, exec.maxChildSessions ?? 3);
-  const deadline = Date.now() + Math.max(1000, exec.maxWallClockMs ?? 300_000);
+  const { deadline, base } = params;
 
   let implementerSessionId = topSession.id;
   let childCount = 0;
@@ -242,7 +278,7 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
   for (let pass = 1; pass <= maxPasses; pass++) {
     if (childCount >= maxChildren || Date.now() >= deadline) {
       finalizeExecutionState(topSession.id, context, {
-        executionPhase: "degraded",
+        executionPhase: priorVerdict === "changes_requested" || exec.reviewerLossPolicy?.endsWith("block") ? "failed" : "degraded",
         executionDegraded: true,
         executionDegradedReason: childCount >= maxChildren
           ? `mid_pair child-session budget (${maxChildren}) exhausted`
@@ -253,8 +289,11 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
       return;
     }
 
-    const implementerSummary = readLastAssistantMessage(implementerSessionId) ?? "";
-    const reviewContext = buildReviewContext({ cwd: topSession.cwd, config });
+    // A reused parent may contain an earlier answer even when this turn was silent.
+    const implementerSummary = implementerSessionId === topSession.id
+      ? params.implementation.result ?? ""
+      : readLastAssistantMessage(implementerSessionId) ?? "";
+    const reviewContext = buildReviewContext({ cwd: topSession.cwd, config, base });
     updateExecutionState(topSession.id, context, {
       executionPhase: "reviewing",
       executionPass: pass,
@@ -268,6 +307,7 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
       parentSession: topSession, config, context, priorVerdict,
       remainingChildBudget: maxChildren - childCount, deadline,
     });
+    if (!ownsReview(topSession, employeeRunId)) return;
     childCount += outcome.childSessionsSpawned;
 
     if (outcome.kind === "unavailable") {
@@ -276,13 +316,13 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
     }
 
     const verdict = outcome.verdict;
-    priorVerdict = verdict.verdict;
+    const implementer = getSession(implementerSessionId);
     // Audit A-F7: record how independent this review actually was before the
     // gate reads the verdict, so an "approved" from the implementer's own model
     // is never mistaken for a second opinion. Recorded on every pass — a
     // fallback rung can change the answer mid-run.
     const independence = classifyReviewIndependence(
-      { engine: employee.engine, model: employee.model },
+      { engine: implementer?.engine ?? "", model: implementer?.model },
       outcome.reviewerTarget,
     );
     updateExecutionState(topSession.id, context, {
@@ -311,6 +351,8 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
       verdict.verdict === "approved" && (verdict.requiredChanges?.length ?? 0) > 0
         ? "changes_requested"
         : verdict.verdict;
+    priorVerdict = effectiveVerdict;
+    patchSessionTransportMeta(topSession.id, { executionRequiredChanges: verdict.requiredChanges ?? [] });
     if (effectiveVerdict !== verdict.verdict) {
       logger.info(
         `[mid_pair] reviewer returned "approved" with ${verdict.requiredChanges!.length} required change(s); ` +
@@ -319,6 +361,10 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
     }
 
     if (effectiveVerdict === "approved") {
+      if (implementerSessionId !== topSession.id) {
+        insertMessage(topSession.id, "assistant", implementerSummary);
+        params.implementation.result = implementerSummary;
+      }
       finalizeExecutionState(topSession.id, context, { executionPhase: "done", executionPass: pass, executionChildCount: childCount });
       return;
     }
@@ -345,7 +391,7 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
     // effectiveVerdict === "changes_requested" (incl. an "approved" verdict that still had requiredChanges)
     if (pass >= maxPasses) {
       finalizeExecutionState(topSession.id, context, {
-        executionPhase: "degraded",
+        executionPhase: "failed",
         executionDegraded: true,
         executionDegradedReason: `reviewer requested changes after ${pass} pass(es); max internal passes exhausted`,
         executionPass: pass,
@@ -355,7 +401,7 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
     }
     if (childCount >= maxChildren) {
       finalizeExecutionState(topSession.id, context, {
-        executionPhase: "degraded",
+        executionPhase: "failed",
         executionDegraded: true,
         executionDegradedReason: `mid_pair child-session budget (${maxChildren}) exhausted before revision`,
         executionPass: pass,
@@ -370,15 +416,16 @@ async function runReviewLoop(params: ReviewLoopParams): Promise<void> {
       employeeRunId, pass, parentSession: topSession, config, context,
       remainingChildBudget: maxChildren - childCount, deadline,
     });
+    if (!ownsReview(topSession, employeeRunId)) return;
     childCount += revision.childSessionsSpawned;
     if (!revision.sessionId) {
       // Every implementer target failed (or budget/deadline ran out mid-walk).
       // Re-reviewing the identical unrevised output would only burn budget on a
       // repeat rejection — stop here and surface the degraded state instead.
       finalizeExecutionState(topSession.id, context, {
-        executionPhase: "degraded",
+        executionPhase: "failed",
         executionDegraded: true,
-        executionDegradedReason: `revision pass ${pass} failed on all available implementer targets`,
+        executionDegradedReason: Date.now() >= deadline ? "mid_pair wall-clock budget exceeded" : `revision pass ${pass} failed on all available implementer targets`,
         executionPass: pass,
         executionChildCount: childCount,
       });
@@ -433,12 +480,13 @@ type ReviewerPassOutcome =
  * makes the distinction visible so an "approved" verdict can be weighed
  * correctly.
  */
-export type ReviewIndependence = "independent" | "same_engine" | "same_model";
+export type ReviewIndependence = "unknown" | "independent" | "same_engine" | "same_model";
 
 export function classifyReviewIndependence(
   implementer: { engine: string; model?: string | null },
   reviewer: { engine: string; model?: string | null },
 ): ReviewIndependence {
+  if (!implementer.engine || !reviewer.engine) return "unknown";
   const sameEngine = implementer.engine.trim().toLowerCase() === reviewer.engine.trim().toLowerCase();
   if (!sameEngine) return "independent";
   const implModel = (implementer.model ?? "").trim().toLowerCase();
@@ -506,6 +554,32 @@ function resolveFailoverTargets(
   });
 }
 
+async function dispatchRole(params: ReviewerPassParams | RevisionPassParams, child: Session, prompt: string, engine: Engine): Promise<boolean> {
+  const { parentSession, employeeRunId, deadline, config, context } = params;
+  const dispatch = await getDispatchWebSessionRun();
+  const eligible = () => ownsReview(parentSession, employeeRunId) && Date.now() < deadline;
+  if (!eligible()) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cutoff = new Promise<false>(resolve => {
+    timer = setTimeout(() => {
+      const live = getSession(child.id);
+      if (live?.transportMeta?.employeeRunId === employeeRunId) {
+        const reason = "mid_pair wall-clock budget exceeded";
+        updateSession(child.id, { executionBoundary: cancelSessionExecutionBoundary(live), status: "interrupted", lastError: reason });
+        try { if (isInterruptibleEngine(engine)) engine.kill(child.id, reason); }
+        catch (err) { logger.warn(`[mid_pair] interruption failed: ${String(err)}`); }
+      }
+      resolve(false);
+    }, Math.max(0, deadline - Date.now()));
+    timer.unref?.();
+  });
+  try {
+    const ran = await Promise.race([dispatch(child, prompt, engine, config, context, { eligible }).then(() => true), cutoff]);
+    const live = getSession(child.id);
+    return ran && eligible() && live?.status === "idle" && !live.executionBoundary?.cancelled;
+  } finally { clearTimeout(timer); }
+}
+
 async function runReviewerPass(params: ReviewerPassParams): Promise<ReviewerPassOutcome> {
   const { employee, exec, task, implementerSummary, implementerSessionId, diffContext, employeeRunId, pass, parentSession, config, context, priorVerdict, remainingChildBudget, deadline } = params;
   const reviewerRole = exec.roles?.reviewer;
@@ -515,7 +589,9 @@ async function runReviewerPass(params: ReviewerPassParams): Promise<ReviewerPass
   // engine / errored session) from unparseable-but-alive output, and gives the
   // latter exactly one in-place JSON repair retry on the SAME session (no new
   // child spawn) before giving up.
+  let actualReviewer: { engine: string; model: string } | undefined;
   const attemptReview = async (engineName: string, model: string, effortLevel: string | undefined): Promise<ReviewAttempt> => {
+    if (!ownsReview(parentSession, employeeRunId) || Date.now() >= deadline) return { kind: "engine_lost" };
     const reviewerEngine = context.sessionManager.getEngine(engineName);
     if (!reviewerEngine) {
       logger.warn(`[mid_pair] reviewer engine "${engineName}" not available for ${employee.name}`);
@@ -529,11 +605,13 @@ async function runReviewerPass(params: ReviewerPassParams): Promise<ReviewerPass
     spawned += 1;
     const reviewerPrompt = `${buildReviewerSystemPrompt(exec.reviewerToolProfile ?? "read_only")}\n\n${buildReviewPacketPrompt(task, implementerSummary, diffContext, implementerSessionId)}`;
     insertMessage(reviewerSession.id, "user", reviewerPrompt);
-    const dispatchWebSessionRun = await getDispatchWebSessionRun();
-    await dispatchWebSessionRun(reviewerSession, reviewerPrompt, reviewerEngine, config, context);
-    let settled = getSession(reviewerSession.id);
-    if (!settled || settled.status === "error" || settled.status === "interrupted") return { kind: "engine_lost" };
+    if (!await dispatchRole(params, reviewerSession, reviewerPrompt, reviewerEngine)) return { kind: "engine_lost" };
 
+    const effective = () => {
+      const live = getSession(reviewerSession.id);
+      return { engine: live?.engine ?? "", model: live?.model ?? "" };
+    };
+    actualReviewer = effective();
     const first = validateReviewResult(readLastAssistantMessage(reviewerSession.id) ?? "");
     if (first.ok) return { kind: "verdict", verdict: first.value };
 
@@ -543,11 +621,10 @@ async function runReviewerPass(params: ReviewerPassParams): Promise<ReviewerPass
     logExecutionDegraded(parentSession.id, `reviewer verdict unparseable (${first.error}); requesting one JSON repair`, employeeRunId);
     const repairPrompt = buildReviewRepairPrompt(first.error);
     insertMessage(reviewerSession.id, "user", repairPrompt);
-    await dispatchWebSessionRun(reviewerSession, repairPrompt, reviewerEngine, config, context);
-    settled = getSession(reviewerSession.id);
-    if (!settled || settled.status === "error" || settled.status === "interrupted") {
+    if (!await dispatchRole(params, reviewerSession, repairPrompt, reviewerEngine)) {
       return { kind: "unparseable", detail: `reviewer session failed during repair retry (${first.error})` };
     }
+    actualReviewer = effective();
     const repaired = validateReviewResult(readLastAssistantMessage(reviewerSession.id) ?? "");
     if (repaired.ok) return { kind: "verdict", verdict: repaired.value };
     return { kind: "unparseable", detail: repaired.error };
@@ -558,7 +635,7 @@ async function runReviewerPass(params: ReviewerPassParams): Promise<ReviewerPass
   const primaryEffort = reviewerRole?.override?.effortLevel ?? employee.effortLevel;
 
   const primary = await attemptReview(primaryEngine, primaryModel, primaryEffort);
-  if (primary.kind === "verdict") return { kind: "verdict", verdict: primary.verdict, childSessionsSpawned: spawned, fallbackUsed: false, reviewerTarget: { engine: primaryEngine, model: primaryModel } };
+  if (primary.kind === "verdict") return { kind: "verdict", verdict: primary.verdict, childSessionsSpawned: spawned, fallbackUsed: false, reviewerTarget: actualReviewer! };
   // Tracks the cause of the MOST RECENT attempt (primary or the last fallback
   // tried), not just the primary's — a fallback rung can fail for a different
   // reason than the primary did, and the final reason should reflect whichever
@@ -587,7 +664,7 @@ async function runReviewerPass(params: ReviewerPassParams): Promise<ReviewerPass
       const fallbackAttempt = await attemptReview(target.engine, target.model, target.effortLevel);
       if (fallbackAttempt.kind === "verdict") {
         logExecutionDegraded(parentSession.id, `reviewer replaced with fallback ${label}`, employeeRunId);
-        return { kind: "verdict", verdict: fallbackAttempt.verdict, childSessionsSpawned: spawned, fallbackUsed: true, reviewerTarget: { engine: target.engine, model: target.model } };
+        return { kind: "verdict", verdict: fallbackAttempt.verdict, childSessionsSpawned: spawned, fallbackUsed: true, reviewerTarget: actualReviewer! };
       }
       lastCause = fallbackAttempt.kind === "unparseable" ? "unparseable" : "unavailable";
       const detailSuffix = fallbackAttempt.kind === "unparseable" ? `: ${fallbackAttempt.detail}` : "";
@@ -666,7 +743,7 @@ async function runRevisionPass(params: RevisionPassParams): Promise<RevisionPass
 
   let spawned = 0;
   for (const target of targets) {
-    if (spawned >= remainingChildBudget || Date.now() >= deadline) break;
+    if (!ownsReview(parentSession, employeeRunId) || spawned >= remainingChildBudget || Date.now() >= deadline) break;
     const revisionEngine = context.sessionManager.getEngine(target.engine);
     if (!revisionEngine) {
       logger.warn(`[mid_pair] revision engine "${target.engine}" not available for ${employee.name}`);
@@ -680,10 +757,7 @@ async function runRevisionPass(params: RevisionPassParams): Promise<RevisionPass
     spawned += 1;
     const revisionPrompt = buildRevisionPrompt(task, priorSummary, review, priorSessionId);
     insertMessage(revisionSession.id, "user", revisionPrompt);
-    const dispatchWebSessionRun = await getDispatchWebSessionRun();
-    await dispatchWebSessionRun(revisionSession, revisionPrompt, revisionEngine, config, context);
-    const settled = getSession(revisionSession.id);
-    if (settled && settled.status !== "error" && settled.status !== "interrupted") {
+    if (await dispatchRole(params, revisionSession, revisionPrompt, revisionEngine)) {
       if (target !== primary) {
         const label = target.viaEmployee
           ? `external agent "${target.viaEmployee}" (${target.engine}/${target.model})`
@@ -811,22 +885,7 @@ function updateExecutionState(
   context.emit("session:updated", { sessionId });
 }
 
-/**
- * Terminal state update (done / failed / degraded). In addition to the plain
- * transportMeta patch + "session:updated", this ALSO re-emits "session:completed"
- * for the top-level session.
- *
- * Why: the implementer's own turn already fired "session:completed" the moment
- * it finished (inside the awaited dispatchWebSessionRun call, before the review
- * loop even started) — board-sync.ts already wrote the kanban card as "done" off
- * that first event. If the review then blocks the work, the board would keep
- * lying "done" forever unless something re-syncs it. Re-emitting
- * "session:completed" with `error` set only for executionPhase:"failed" reuses
- * board-sync's existing (untouched) status logic to correct the card — same
- * "re-announce completion as new information arrives" pattern already used by
- * the late-recovery path (run-web-session.ts) and the stall reconciler
- * (status-reconciler.ts) for the same session id.
- */
+/** Settle locally before publishReview claims the one outward completion. */
 function finalizeExecutionState(
   sessionId: string,
   context: ApiContext,
@@ -843,13 +902,6 @@ function finalizeExecutionState(
   updateExecutionState(sessionId, context, {
     ...patch,
     status: failed ? "error" : "idle",
-  });
-  const session = getSession(sessionId);
-  context.emit("session:completed", {
-    sessionId,
-    employee: session?.employee ?? undefined,
-    title: session?.title ?? undefined,
-    result: failed ? null : "mid_pair execution finished",
-    error: failed ? (patch.lastError ?? patch.executionDegradedReason ?? "blocked by reviewer") : null,
+    lastError: failed ? patch.lastError ?? patch.executionDegradedReason ?? "blocked by reviewer" : undefined,
   });
 }

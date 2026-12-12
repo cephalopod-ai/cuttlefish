@@ -20,6 +20,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  for (const session of reg.listSessions()) reg.deleteSession(session.id);
   const orgDir = path.join(tmp, "org", "general");
   fs.mkdirSync(orgDir, { recursive: true });
   fs.writeFileSync(path.join(orgDir, "hr-manager.yaml"), "name: hr-manager\ndisplayName: HR Manager\ndepartment: general\nrank: manager\nengine: claude\nmodel: opus\npersona: Handle escalations.\n");
@@ -133,6 +134,7 @@ describe("leader acknowledgement reconciler", () => {
       parent.id,
       expect.stringContaining(`/api/sessions/${child.id}?last=20`),
       expect.stringContaining("Second notice"),
+      expect.objectContaining({ id: child.id }),
     );
     expect(dispatchEscalation).not.toHaveBeenCalled();
 
@@ -142,14 +144,14 @@ describe("leader acknowledgement reconciler", () => {
     expect(fixed).toBe(1);
     const updated = reg.getSession(child.id);
     expect(ack.readLeaderAckMeta(updated)).toMatchObject({
-      state: "escalated",
+      state: "needs_attention", escalation: "unknown",
       escalatedTo: "manual-review",
     });
     expect(dispatchEscalation).not.toHaveBeenCalled();
-    expect(reg.getMessages(child.id).some((message) => message.content.includes("Escalated to manual human review"))).toBe(true);
+    expect(reg.getMessages(child.id).some((message) => message.content.includes("Escalation requested for manual human review"))).toBe(true);
   });
 
-  it("does not escalate when the supervisor replies after the second contact", () => {
+  it("does not escalate after the exact queued report is consumed", async () => {
     const parent = reg.createSession({
       engine: "claude",
       source: "web",
@@ -185,7 +187,10 @@ describe("leader acknowledgement reconciler", () => {
       now: () => 120_000,
       dispatchParentReminder,
     })).toBe(0);
+    const { queueParentReport, acknowledgeConsumedReports } = await import("../../sessions/report-queue.js");
+    const item = reg.getQueueItem(queueParentReport(parent, "report", reg.getSession(child.id)).id!)!;
     reg.insertMessage(parent.id, "assistant", "I reviewed the report and am handling the follow-up now.");
+    acknowledgeConsumedReports(item, reg.getSession(parent.id)!);
 
     expect(rec.sweepLeaderAcknowledgements({
       emit: vi.fn(),
@@ -200,7 +205,7 @@ describe("leader acknowledgement reconciler", () => {
     });
   });
 
-  it("acknowledges instead of escalating when the parent already marked the child report no-op", async () => {
+  it("keeps the report pending after an unrelated no-op", async () => {
     const parent = reg.createSession({
       engine: "claude",
       source: "web",
@@ -239,14 +244,14 @@ describe("leader acknowledgement reconciler", () => {
 
     expect(fixed).toBe(0);
     expect(ack.readLeaderAckMeta(reg.getSession(child.id))).toMatchObject({
-      state: "acknowledged",
-      acknowledgedBy: "software-delivery-lead",
+      state: "pending",
+      contactAttemptCount: 2,
     });
     expect(dispatchEscalation).not.toHaveBeenCalled();
     expect(reg.getMessages(child.id).some((message) => message.content.includes("Leader acknowledgement timeout"))).toBe(false);
   });
 
-  it("acknowledges when the leader simply relays the report in a normal assistant reply (no explicit ack call)", async () => {
+  it("keeps an undelivered report pending despite a later assistant reply", async () => {
     const parent = reg.createSession({
       engine: "claude",
       source: "web",
@@ -287,8 +292,8 @@ describe("leader acknowledgement reconciler", () => {
 
     expect(fixed).toBe(0);
     expect(ack.readLeaderAckMeta(reg.getSession(child.id))).toMatchObject({
-      state: "acknowledged",
-      acknowledgedBy: "research-lead",
+      state: "pending",
+      contactAttemptCount: 2,
     });
     expect(dispatchEscalation).not.toHaveBeenCalled();
   });
@@ -366,7 +371,7 @@ describe("leader acknowledgement reconciler", () => {
     escalated = rec.sweepLeaderAcknowledgements(reminderDeps);
     expect(escalated).toBe(1);
     expect(ack.readLeaderAckMeta(reg.getSession(child.id))).toMatchObject({
-      state: "escalated",
+      state: "needs_attention", escalation: "unknown",
       escalationCount: 1,
     });
 
@@ -409,7 +414,8 @@ describe("leader acknowledgement reconciler", () => {
     expect(escalated).toBe(0);
     expect(dispatchEscalation).not.toHaveBeenCalled();
     expect(ack.readLeaderAckMeta(reg.getSession(child.id))).toMatchObject({
-      state: "acknowledged",
+      state: "suppressed",
+      escalation: "suppressed",
     });
   });
 });
@@ -572,7 +578,7 @@ describe("deferred callback interaction", () => {
     // This session must be untouched. (The sweep's return count covers every
     // session in the shared test DB, so assert on THIS child's state and on the
     // reminders actually sent for it rather than on the aggregate.)
-    expect(dispatchParentReminder).not.toHaveBeenCalledWith(parent.id, expect.anything(), expect.anything());
+    expect(dispatchParentReminder).not.toHaveBeenCalledWith(parent.id, expect.anything(), expect.anything(), expect.anything());
     expect(ack.readLeaderAckMeta(reg.getSession(child.id))).toMatchObject({ state: "pending", contactAttemptCount: 1 });
 
     // Background work drains (or the gateway restarted, which empties the
@@ -584,6 +590,20 @@ describe("deferred callback interaction", () => {
       now: () => 700_000,
       dispatchParentReminder,
     });
-    expect(dispatchParentReminder).toHaveBeenCalledWith(parent.id, expect.anything(), expect.anything());
+    expect(dispatchParentReminder).toHaveBeenCalledWith(parent.id, expect.anything(), expect.anything(), expect.anything());
   });
+});
+
+it("surfaces an interrupted escalation without sending it twice", () => {
+  const parent = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:leader" });
+  const child = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:worker", parentSessionId: parent.id });
+  const start = new Date(0).toISOString();
+  ack.markLeaderAckPending(child, { leaderSessionId: parent.id, leaderName: "coo", reportKind: "result", now: start });
+  ack.beginLeaderEscalation(child.id, reg.getSession(child.id), { escalatedTo: "hr-manager", now: start });
+  const deps = { emit: vi.fn(), getConfig: () => ({ gateway: { leaderAckTimeoutMs: 60_000 } } as any),
+    dispatchEscalation: vi.fn(), now: () => 120_000 };
+  rec.sweepLeaderAcknowledgements(deps);
+  rec.sweepLeaderAcknowledgements(deps);
+  expect(ack.readLeaderAckMeta(reg.getSession(child.id))).toMatchObject({ state: "needs_attention", escalation: "unknown" });
+  expect(deps.dispatchEscalation).not.toHaveBeenCalled();
 });

@@ -29,7 +29,7 @@ import {
   type ReviewPolicySummary,
 } from "./types.js";
 import { DEFAULT_MAX_WORKTREES, reapExpiredReviewBundles, reapOrphanedWorktrees, type WorktreeHandle, type WorktreeOptions } from "./worktree.js";
-import { interruptOrchestrationRun, recoverOrchestrationRun, sweepOrphanedOrchestrationRuns } from "./run-ledger-integration.js";
+import { createBlockedOrchestrationRun, interruptOrchestrationRun, recoverOrchestrationRun, sweepOrphanedOrchestrationRuns } from "./run-ledger-integration.js";
 
 // Reaper ticks are a backstop: lease expiry is also forced on demand at
 // schedule time, and worktree/telemetry pruning only has to catch strays.
@@ -107,6 +107,8 @@ export interface HoldCreateInput {
 
 type ResumeQueuedRunHandler = (run: ResumeQueuedRun) => Promise<void>;
 
+export class ActiveTaskError extends Error {}
+
 export class OrchestrationRuntime {
   readonly config: OrchestrationConfig;
   readonly dbPath: string;
@@ -157,6 +159,22 @@ export class OrchestrationRuntime {
   }
 
   setResumeQueuedRunHandler(handler: ResumeQueuedRunHandler | undefined): void {
+    // Repair pre-transaction versions' interrupted retries. Only queued
+    // rows lacking both a scheduler request and an active lease are unstarted.
+    if (handler && !this.closing) this.store.transactionImmediate(() => {
+      const occupied = new Set([...this.scheduler.listQueue(), ...this.scheduler.listLeases().filter(l => l.state === "running")]
+        .map(row => queueTaskKey(row.taskId, row.coordinatorId)));
+      for (const row of this.store.listLiveContinuations(["queued"])) {
+        if (occupied.has(queueTaskKey(row.taskId, row.coordinatorId))) continue;
+        try {
+          this.scheduler.requestAllocation(buildContinuationRequest(row, this.config), { allowedWorkerIds: new Set() });
+        } catch (error) {
+          this.store.markLiveContinuationState(row.taskId, row.coordinatorId, "failed", {
+            expectedCurrentState: "queued", lastError: `Cannot restore queued request: ${String(error)}`,
+          });
+        }
+      }
+    });
     this.resumeQueuedRunHandler = handler;
     if (handler && !this.closing && !this.getControlState().queuePaused) void this.retryQueuedWithLiveHeadroom();
   }
@@ -165,7 +183,7 @@ export class OrchestrationRuntime {
     return this.scheduler.requestAllocation(request);
   }
 
-  async requestAllocationWithLiveHeadroom(request: AllocationRequest): Promise<AllocationResult> {
+  async requestAllocationWithLiveHeadroom(request: AllocationRequest, live?: { task: LiveRunTaskPayload; mode: LiveRunMode }): Promise<AllocationResult> {
     if (this.closing) throw new Error("orchestration runtime is closing");
     // No durable lease exists yet; keep refresh from closing this store while
     // the provider headroom check yields to another request or config reload.
@@ -173,7 +191,31 @@ export class OrchestrationRuntime {
     try {
       const allowedWorkerIds = await this.resolveLiveHeadroomWorkerIds();
       if (this.closing) throw new Error("orchestration runtime is closing");
-      return this.scheduler.requestAllocation(request, { allowedWorkerIds });
+      return this.store.transactionImmediate(() => {
+        const current = this.getLiveContinuation(request.taskId, request.coordinatorId);
+        if (current?.state === "queued" || current?.state === "dispatching") {
+          throw new ActiveTaskError(`Task ${request.taskId}/${request.coordinatorId} is already active (${current.state})`);
+        }
+        const result = this.scheduler.requestAllocation(request, { allowedWorkerIds });
+        if (live) {
+          const { task, mode } = live;
+          const now = new Date().toISOString();
+          const record: LiveRunContinuationRecord = {
+            taskId: task.taskId, coordinatorId: task.coordinatorId, mode, task,
+            enqueuedAt: now, updatedAt: now, retryCount: 0,
+            state: result.ok ? "dispatching" : "queued",
+          };
+          if (result.ok) {
+            record.allocationId = result.allocation.allocationId;
+            record.lastDispatchedAt = now;
+            this.store.upsertLiveContinuation(record);
+          } else {
+            record.runId = createBlockedOrchestrationRun(task.taskId, task.coordinatorId, mode, task.title);
+            this.queueLiveContinuation(record);
+          }
+        }
+        return result;
+      });
     } finally {
       this.pendingAllocations--;
     }
@@ -198,7 +240,18 @@ export class OrchestrationRuntime {
   }
 
   heartbeatLease(leaseId: string, coordinatorId?: string): Lease {
-    return this.scheduler.heartbeatLease(leaseId, coordinatorId);
+    return this.store.transactionImmediate(() => {
+      const active = this.scheduler.heartbeatLease(leaseId, coordinatorId);
+      // Serial roles reserve together. Renew waiting reservations only from
+      // a valid turn in the same allocation, never from a detached timer.
+      const group = this.scheduler.listAllocations().find(a => a.leases.some(l => l.leaseId === leaseId));
+      for (const peer of group?.leases ?? []) {
+        if (peer.leaseId !== leaseId && peer.state === "running") {
+          this.scheduler.heartbeatLease(peer.leaseId, peer.coordinatorId);
+        }
+      }
+      return active;
+    });
   }
 
   releaseLease(leaseId: string, coordinatorId?: string): Lease {
@@ -223,23 +276,30 @@ export class OrchestrationRuntime {
   }
 
   retryQueued(): AllocationResult[] {
-    if (this.getControlState().queuePaused) return [];
-    const results = this.scheduler.retryQueued({
-      skipQueuedTaskKeys: this.pausedTaskKeys(),
-    });
-    this.dispatchRetryResults(results);
-    return results;
+    return this.promoteQueued();
   }
 
   async retryQueuedWithLiveHeadroom(): Promise<AllocationResult[]> {
-    if (this.closing) return [];
-    if (this.getControlState().queuePaused) return [];
-    const allowedWorkerIds = await this.resolveLiveHeadroomWorkerIds();
-    if (this.closing) return [];
-    if (this.getControlState().queuePaused) return [];
-    const results = this.scheduler.retryQueued({
-      allowedWorkerIds,
-      skipQueuedTaskKeys: this.pausedTaskKeys(),
+    if (this.closing || this.getControlState().queuePaused) return [];
+    return this.promoteQueued(await this.resolveLiveHeadroomWorkerIds());
+  }
+
+  // The scheduler queue and continuation live in the same SQLite store. Commit
+  // dequeue + claim together and start handlers only after the commit succeeds.
+  private promoteQueued(allowedWorkerIds?: Set<string>, onlyQueuedTaskKeys?: string[]): AllocationResult[] {
+    if (this.closing || this.getControlState().queuePaused) return [];
+    const results = this.store.transactionImmediate(() => {
+      const skip = this.pausedTaskKeys();
+      if (!this.resumeQueuedRunHandler) {
+        for (const row of this.store.listLiveContinuations(["queued"])) skip.add(queueTaskKey(row.taskId, row.coordinatorId));
+      }
+      const promoted = this.scheduler.retryQueued({ allowedWorkerIds, skipQueuedTaskKeys: skip, onlyQueuedTaskKeys });
+      for (const result of promoted) {
+        if (!result.ok) continue;
+        const { taskId, coordinatorId, allocationId } = result.allocation;
+        this.store.claimQueuedLiveContinuation(taskId, coordinatorId, { allocationId });
+      }
+      return promoted;
     });
     this.dispatchRetryResults(results);
     return results;
@@ -267,35 +327,6 @@ export class OrchestrationRuntime {
     this.store.upsertLiveContinuation(record);
   }
 
-  /**
-   * CONC-001: a task that gets an allocation immediately (no blocked/queued
-   * detour) previously ran with no durable continuation record at all —
-   * only tasks that first went through queueLiveContinuation got
-   * "dispatching"-state tracking via resumeQueuedAllocation below. A crash
-   * between allocation and completion was silently unrecoverable: nothing
-   * for recoverStaleDispatchingContinuations() to find at the next boot, and
-   * nothing to retry. Seed the same "dispatching" row immediately-allocated
-   * tasks now get too, so callers (run-mode.ts, dual-lane.ts) can mark it
-   * completed/failed once the run resolves, and a crash mid-run leaves a
-   * "dispatching" row that boot-time recovery flips to "failed" —
-   * discoverable and retryable via retryFailedLiveContinuation, the same
-   * guarantee queued/resumed tasks already have.
-   */
-  beginDispatchingLiveContinuation(mode: LiveRunMode, task: LiveRunTaskPayload): void {
-    const now = new Date().toISOString();
-    this.store.upsertLiveContinuation({
-      taskId: task.taskId,
-      coordinatorId: task.coordinatorId,
-      mode,
-      state: "dispatching",
-      task,
-      enqueuedAt: now,
-      updatedAt: now,
-      retryCount: 0,
-      lastDispatchedAt: now,
-    });
-  }
-
   getLiveContinuation(taskId: string, coordinatorId: string): LiveRunContinuationRecord | undefined {
     return this.store.getLiveContinuation(taskId, coordinatorId);
   }
@@ -312,6 +343,7 @@ export class OrchestrationRuntime {
     this.store.markLiveContinuationState(taskId, coordinatorId, "completed", {
       allocationId: allocationId ?? null,
       expectedCurrentState: "dispatching",
+      expectedAllocationId: allocationId ?? null,
     });
   }
 
@@ -320,6 +352,7 @@ export class OrchestrationRuntime {
       allocationId: allocationId ?? null,
       lastError: error,
       expectedCurrentState: "dispatching",
+      expectedAllocationId: allocationId ?? null,
     });
   }
 
@@ -390,13 +423,7 @@ export class OrchestrationRuntime {
     const allowedWorkerIds = await this.resolveLiveHeadroomWorkerIds();
     if (this.closing) throw new Error("orchestration runtime is closing");
     if (this.getControlState().queuePaused) return { paused, retryResults: [] };
-    const results = this.scheduler.retryQueued({
-      allowedWorkerIds,
-      skipQueuedTaskKeys: this.pausedTaskKeys(),
-      onlyQueuedTaskKeys: [queueTaskKey(taskId, coordinatorId)],
-    });
-    this.dispatchRetryResults(results);
-    return { paused, retryResults: results };
+    return { paused, retryResults: this.promoteQueued(allowedWorkerIds, [queueTaskKey(taskId, coordinatorId)]) };
   }
 
   listHolds(opts: { includeInactive?: boolean } = {}): HoldRecord[] {
@@ -477,42 +504,29 @@ export class OrchestrationRuntime {
       };
     }
 
-    const queued = this.store.markLiveContinuationState(taskId, coordinatorId, "queued", {
-      allocationId: null,
-      lastError: null,
-    });
-    if (!queued) {
-      return {
-        ok: false,
-        reason: "not_found",
-        message: `live continuation ${taskId}/${coordinatorId} disappeared before retry`,
-      };
-    }
-    if (this.getControlState().queuePaused || this.pausedTaskKeys().has(queueTaskKey(taskId, coordinatorId))) {
-      // No worker is eligible while the operator holds the queue. Persist the
-      // request too, so a later explicit resume can actually discover it.
-      this.scheduler.requestAllocation(buildContinuationRequest(queued, this.config), { allowedWorkerIds: new Set() });
-      return { ok: true, state: "paused", continuation: queued, controlState: this.getControlState() };
-    }
-
-    const allowedWorkerIds = await this.resolveLiveHeadroomWorkerIds();
+    // Keep the failure retryable while the headroom provider is pending.
+    const key = queueTaskKey(taskId, coordinatorId);
+    const allowed = await this.resolveLiveHeadroomWorkerIds();
     if (this.closing) throw new Error("orchestration runtime is closing");
-    if (this.getControlState().queuePaused || this.pausedTaskKeys().has(queueTaskKey(taskId, coordinatorId))) {
-      this.scheduler.requestAllocation(buildContinuationRequest(queued, this.config), { allowedWorkerIds: new Set() });
-      return { ok: true, state: "paused", continuation: queued, controlState: this.getControlState() };
-    }
-    const result = this.scheduler.requestAllocation(buildContinuationRequest(queued, this.config), { allowedWorkerIds });
-    if (!result.ok) {
-      const blocked = this.store.getLiveContinuation(taskId, coordinatorId) ?? queued;
-      return {
-        ok: true,
-        state: "blocked_resource",
-        continuation: blocked,
-        queueItem: result.queueItem,
-        reviewPolicy: result.reviewPolicy,
-      };
-    }
-
+    const paused = this.getControlState().queuePaused || this.pausedTaskKeys().has(key);
+    let queued: LiveRunContinuationRecord | undefined;
+    const result = this.store.transactionImmediate(() => {
+      const latest = this.getLiveContinuation(taskId, coordinatorId);
+      if (latest?.updatedAt !== current.updatedAt || latest.retryCount !== current.retryCount) return;
+      queued = this.store.markLiveContinuationState(taskId, coordinatorId, "queued", {
+        allocationId: null, lastError: null, expectedCurrentState: "failed",
+        expectedAllocationId: current.allocationId ?? null,
+      });
+      if (!queued) return;
+      const admission = this.scheduler.requestAllocation(buildContinuationRequest(queued, this.config), {
+        allowedWorkerIds: paused || !this.resumeQueuedRunHandler ? new Set() : allowed,
+      });
+      if (admission.ok) this.store.claimQueuedLiveContinuation(taskId, coordinatorId, { allocationId: admission.allocation.allocationId });
+      return admission;
+    });
+    if (!queued || !result) return { ok: false, reason: "invalid_state", message: "Continuation changed during retry" };
+    if (paused) return { ok: true, state: "paused", continuation: queued, controlState: this.getControlState() };
+    if (!result.ok) return { ok: true, state: "blocked_resource", continuation: queued, queueItem: result.queueItem, reviewPolicy: result.reviewPolicy };
     this.dispatchRetryResults([result]);
     return {
       ok: true,
@@ -624,10 +638,8 @@ export class OrchestrationRuntime {
       this.releaseAllocationLeases(allocation, { retryQueued: false });
       return;
     }
-    const claimed = this.store.claimQueuedLiveContinuation(allocation.taskId, allocation.coordinatorId, {
-      allocationId: allocation.allocationId,
-    });
-    if (!claimed) {
+    const claimed = this.store.getLiveContinuation(allocation.taskId, allocation.coordinatorId);
+    if (claimed?.state !== "dispatching" || claimed.allocationId !== allocation.allocationId) {
       logger.warn(
         `Orchestration invariant violated: resumed allocation ${allocation.allocationId} for ${allocation.taskId}/${allocation.coordinatorId} had no queued continuation; releasing leases.`,
       );
