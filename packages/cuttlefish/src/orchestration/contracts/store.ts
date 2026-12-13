@@ -103,20 +103,30 @@ export class ContractStore {
 
   private readHandoff(sessionId: string) {
     const row = this.db.prepare(`SELECT l.task_json,l.mode FROM live_run_continuations l JOIN live_contract_bindings b
-      USING(task_id,coordinator_id) JOIN run_evidence e USING(contract_id) JOIN run_attempts a USING(attempt_id)
-      WHERE a.session_id=? AND e.superseded_at IS NULL AND (e.retention_expires_at IS NULL OR e.retention_expires_at>?)
+      USING(task_id,coordinator_id) JOIN run_stages s USING(contract_id) JOIN run_attempts a USING(stage_id)
+      JOIN run_evidence e USING(contract_id,stage_id,attempt_id)
+      WHERE s.kind='implement' AND a.session_id=? AND json_extract(e.metadata_json,'$.session')=a.session_id
+      AND (l.mode!='dual_lane' OR EXISTS (
+        SELECT 1 FROM run_gate_decisions d WHERE d.contract_id=b.contract_id AND d.gate_type='selection'
+          AND d.state='resolved' AND d.decision=json_extract(e.metadata_json,'$.lane')))
+      AND e.superseded_at IS NULL AND (e.retention_expires_at IS NULL OR e.retention_expires_at>?)
       ORDER BY e.created_at DESC LIMIT 1`).get(sessionId, new Date().toISOString()) as { task_json: string; mode: LiveRunMode } | undefined;
     if (!row) return;
     const bound = this.load(JSON.parse(row.task_json), row.mode);
     if (!bound) return;
     const view = readVerification(this.db, bound);
-    if (!view.patch || view.status === "stale") return;
+    if (!view.patch || (view.status !== "passed" && view.status !== "failed")) return;
     return { source: bound.digest, patch: view.patch, expires: Date.now() + 60_000,
       checks: (view.checks ?? []).map(c => ({ operation: c.id, args: [c.spec], workspace: bound.digest,
         patch: view.patch!, signature: c.signature, diagnostic: c.diagnostic, at: c.startedAt, status: c.status })) };
   }
 
   outcomes() { return patchOutcomes(this.db); }
+
+  hasActiveLaneValidation() {
+    return !!this.db.prepare("SELECT 1 FROM run_contracts WHERE mode='dual_lane' AND phase='validating' AND boot_generation=?")
+      .get(this.boot);
+  }
 
   recoverAppliedChecks() {
     this.db.transaction(() => {

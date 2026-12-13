@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CUTTLEFISH_HOME } from "../shared/paths.js";
 import { safeWriteFile } from "../shared/safe-write.js";
-import type { EngineFailureReason, Session } from "../shared/types.js";
+import type { EngineFailureReason, EngineHistoryMessage, Session } from "../shared/types.js";
 import type { ModelFallbackCandidate } from "../shared/model-fallback.js";
 
 function safe(s: string): string {
@@ -24,7 +24,7 @@ export function createModelFallbackHandoff(opts: {
   target: ModelFallbackCandidate;
   failureReason: EngineFailureReason;
   prompt: string;
-  recentMessages: Array<{ role: string; content: string; timestamp?: number }>;
+  recentMessages: EngineHistoryMessage[];
   detail?: string;
   evidence?: HandoffEvidence;
 }): { path: string; relativePath: string; markdown: string } {

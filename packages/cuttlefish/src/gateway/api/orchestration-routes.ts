@@ -415,7 +415,8 @@ export async function handleOrchestrationRoutes(
       json(res, {
         maxBytes: DASHBOARD_TELEMETRY_MAX_BYTES,
         maxRecords: DASHBOARD_TELEMETRY_MAX_RECORDS,
-        summary: summarizeOrchestrationTelemetry(read, runtime?.getStore?.().contracts?.outcomes()),
+        summary: summarizeOrchestrationTelemetry(read,
+          context.orchestration?.telemetryLogPath ? undefined : runtime?.getStore?.().contracts?.outcomes()),
       });
       return true;
     }

@@ -366,6 +366,11 @@ export function selectDualLaneWinner(opts: {
 
   if (resumingCleanup && loser.archive) {
     try {
+      const bound = laneBinding(manifest, opts.store);
+      if (bound) {
+        verifiedPatch(winner);
+        opts.store!.contracts.lanes(bound).ensureSelection(manifest);
+      }
       finishArchivedCleanup(manifest, loser, loser.archive);
       return { ok: true, state: "selected", taskId: manifest.taskId, selectedLane: winner.id, archivedLane: loser.id,
         winnerWorktreePath: winner.worktree.path, archive: loser.archive };
@@ -384,8 +389,9 @@ export function selectDualLaneWinner(opts: {
   } catch (error) {
     return { ok: false, reason: "invalid_state", message: String(error) };
   }
-  const updated = commitSelection(manifest, winner, loser, archive);
-  if (updated.contractId) opts.store!.contracts.lanes(laneBinding(updated, opts.store)!).record(updated, "selection");
+  const updated = commitSelection(manifest, winner, loser, archive, selected => {
+    if (selected.contractId) opts.store!.contracts.lanes(laneBinding(selected, opts.store)!).record(selected, "selection");
+  });
   appendDualLaneSelectionTelemetrySafely(updated, winner, loser, winnerCounts, loserCounts);
 
   return {

@@ -123,17 +123,22 @@ export class ContractAttempt {
         this.heartbeat();
         decision = gateStatus(this.db, id);
       } while (decision?.state === "pending" && Date.now() - Date.parse(decision.createdAt) < gateLifetime);
-      const choice = decision?.decision ?? "expired";
+      const choice = decision?.state === "resolved" ? decision.decision ?? "expired" : "expired";
       authorize(contract);
-      const approved = choice === "approve" && decision?.evidence === canonicalSha256(receipt)
+      const matches = choice === "approve" && decision?.evidence === canonicalSha256(receipt) && decision.patch === receipt.patch
         && fs.readFileSync(file).equals(patch) && patchWorktree(handle).equals(patch)
         && captureSource(contract, config).digest === digest && !this.drift;
       const humanOnly = contract.completionPolicy === "human_acceptance";
-      this.db.transaction(() => {
+      const approved = this.db.transaction(() => {
         if (choice === "expired") this.db.prepare("UPDATE run_gate_decisions SET state='expired' WHERE contract_id=? AND state='pending'").run(id);
-        this.finish({ ...receipt, stage: this.stage, attempt: this.attempt, human: choice }, approved);
-        if (!approved) this.transition("awaiting_human", "failed", "incomplete");
+        this.finish({ ...receipt, stage: this.stage, attempt: this.attempt, human: choice }, matches);
+        // An approval can outlive its evidence while the worker is polling.
+        // Rebuild the chain under the same lock as the terminal transition.
+        const view = matches ? readVerification(this.db, this.bound) : undefined;
+        const accepted = view?.human === "approve" && view.status === (humanOnly ? "unverified" : "incomplete");
+        if (!accepted) this.transition("awaiting_human", "failed", "incomplete");
         else if (humanOnly) this.transition("awaiting_human", "accepted_by_human", "unverified");
+        return accepted;
       }).immediate();
       if (!approved || humanOnly) return { status: approved ? "unverified" : "incomplete", human: choice,
         patch: receipt.patch, reason: approved ? "Human accepted · Tests unknown" : "Gate blocked or stale" };

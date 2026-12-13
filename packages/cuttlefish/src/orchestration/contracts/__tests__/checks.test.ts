@@ -16,6 +16,22 @@ it("refuses interpreter, path escape, inherited environment and alternate exit c
   }
 });
 
+it("rejects a floating-point export returning the expected integer value", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cf-signature-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd });
+  try {
+    git("init", "-q");
+    const bytes = Buffer.from("0061736d010000000105016000017d03020100070a0106616e7377657200000a0901070043000028420b", "hex");
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+    expect((instance.exports.answer as () => number)()).toBe(42);
+    fs.writeFileSync(path.join(cwd, "answer.wasm"), bytes);
+    git("add", "answer.wasm");
+    const tree = git("write-tree").toString().trim();
+    expect(await checkPatch(cwd, tree, Buffer.alloc(0), [check], new AbortController().signal))
+      .toMatchObject([{ status: "failed", diagnostic: "invalid or unsupported module/export" }]);
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+});
+
 it.each(["Timeout", "Cancelled"])("terminates a looping module on %s and never credits a pass", async why => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "cf-cancel-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd });

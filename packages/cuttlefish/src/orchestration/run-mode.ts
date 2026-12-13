@@ -477,6 +477,9 @@ export async function runOrchestrationLeaseTurn(opts: {
     if (!settled || settled.executionBoundary?.cancelled || settled.status !== "idle"
       || !receipt || receipt.error || !runtime.validateLeaseForWorker(opts.worker.id, opts.lease.leaseId, opts.lease.taskId, opts.lease.coordinatorId).ok) {
       outcomeError = settled?.lastError || String(receipt?.error || "Role did not complete with an active lease");
+    } else if (opts.contract && settled.engine !== opts.worker.provider) {
+      // The allocation's family and routing guarantees only cover its provider.
+      outcomeError = "Verified role completed on a different provider";
     }
   } catch (err) {
     dispatchError = err;

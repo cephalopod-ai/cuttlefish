@@ -40,8 +40,19 @@ export class LaneDecisions {
 
   verify(manifest: DualLaneManifest, stage: "selection" | "apply") {
     this.guard(stage, "awaiting_human");
-    const rows = this.db.prepare("SELECT metadata_json,content_sha256 FROM run_evidence WHERE contract_id=? AND superseded_at IS NULL")
-      .all(this.bound.id) as Array<{ metadata_json: string; content_sha256: string }>;
+    // The manifest alone cannot authorize a checkout mutation. Recheck the
+    // same receipt chain and operator decision that the dashboard displays.
+    const view = readVerification(this.db, this.bound);
+    if (view.status === "stale" || (stage === "apply" && view.human !== manifest.selectedLane)) {
+      throw Error("Missing or stale lane evidence");
+    }
+    const rows = this.db.prepare(`SELECT e.metadata_json,e.content_sha256 FROM run_evidence e
+      JOIN run_stages s ON s.stage_id=e.stage_id AND s.contract_id=e.contract_id
+      JOIN run_attempts a ON a.stage_id=s.stage_id AND a.attempt_id=e.attempt_id AND a.attempt_number=s.attempt_count
+      WHERE e.contract_id=? AND e.superseded_at IS NULL AND e.origin='host'
+        AND s.state='succeeded' AND a.state='succeeded'
+        AND (e.retention_expires_at IS NULL OR e.retention_expires_at>?)`)
+      .all(this.bound.id, new Date().toISOString()) as Array<{ metadata_json: string; content_sha256: string }>;
     const receipts = rows.map(row => {
       const receipt: Receipt = JSON.parse(row.metadata_json);
       if (canonicalSha256(receipt) !== row.content_sha256 || receipt.runId !== this.bound.runId
@@ -55,6 +66,15 @@ export class LaneDecisions {
         && r.session === l.session.sessionId))) throw Error("Stale comparison");
     if (stage === "apply" && (!manifest.selectedLane || !receipts.some(r => r.stage === "selection"
       && r.lane === manifest.selectedLane && r.patch === manifest.lanes.find(l => l.id === r.lane)?.patchDigest))) throw Error("Select the winner first");
+  }
+
+  // The manifest is durable before cleanup. A retry may find either
+  // side of the SQLite commit, but must never mint a second decision.
+  ensureSelection(manifest: DualLaneManifest) {
+    const pending = this.db.prepare("SELECT 1 FROM run_stages WHERE contract_id=? AND stage_key='selection' AND state='pending'")
+      .get(this.bound.id);
+    if (pending) this.record(manifest, "selection");
+    else this.verify(manifest, "apply");
   }
 
   heartbeat() {

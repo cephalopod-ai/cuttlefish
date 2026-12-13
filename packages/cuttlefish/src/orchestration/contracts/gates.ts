@@ -54,7 +54,18 @@ export function decideGate(db: Database.Database, input: unknown, boot: number) 
   const { contractId, evidence, decision: choice } = parsed.data;
   return db.transaction(() => {
     const gate = gateStatus(db, contractId);
-    if (!gate || gate.state !== "pending" || gate.evidence !== evidence || Date.now() - Date.parse(gate.createdAt) >= gateLifetime) return false;
+    if (!gate || gate.state !== "pending" || gate.evidence !== evidence) return false;
+    const age = Date.now() - Date.parse(gate.createdAt);
+    if (!Number.isFinite(age) || age < 0 || age >= gateLifetime) return false;
+    const receipt = db.prepare(`SELECT metadata_json FROM run_evidence
+      WHERE contract_id=? AND stage_id=? AND content_sha256=? AND origin='host'
+        AND superseded_at IS NULL AND (retention_expires_at IS NULL OR retention_expires_at>?)`)
+      .pluck().get(contractId, contractId + "/implement", evidence, new Date().toISOString());
+    if (typeof receipt !== "string") return false;
+    try {
+      const implementation: Receipt = JSON.parse(receipt);
+      if (canonicalSha256(implementation) !== evidence || implementation.patch !== gate.patch) return false;
+    } catch { return false; }
     return !!db.prepare(`UPDATE run_gate_decisions SET decision=?,state='resolved',actor_kind='operator',resolved_at=?
       WHERE contract_id=? AND state='pending' AND evidence_manifest_sha256=? AND EXISTS (
         SELECT 1 FROM run_contracts c JOIN live_contract_bindings b USING(contract_id)

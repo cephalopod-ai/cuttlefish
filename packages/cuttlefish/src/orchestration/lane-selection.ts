@@ -45,11 +45,13 @@ export function archiveLosingLane(manifest: DualLaneManifest, loser: DualLaneMan
  * cleanup leaves a selected manifest with `cleanupPending` set.
  */
 export function commitSelection(manifest: DualLaneManifest, winner: DualLaneManifestLane,
-  loser: DualLaneManifestLane, archive: NonNullable<DualLaneManifestLane["archive"]>) {
+  loser: DualLaneManifestLane, archive: NonNullable<DualLaneManifestLane["archive"]>,
+  beforeCleanup?: (selected: DualLaneManifest) => void) {
   const updated = updateDualLaneManifest({
     ...manifest, state: "selected", cleanupPending: true, selectedLane: winner.id, archivedLane: loser.id,
     lanes: manifest.lanes.map(lane => lane.id === loser.id ? { ...lane, archive } : lane),
   });
+  beforeCleanup?.(updated);
   return finishArchivedCleanup(updated, loser, archive);
 }
 
