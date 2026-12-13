@@ -17,6 +17,8 @@
 
 ## TODO Records
 
+- `docs/TODO_LEDGER.md` is the only active queue. Do not start a second one in a
+  polish, audit or feature document. Describe the limit there and link the item ID.
 - Do not preserve inherited upstream-era TODO ledgers as active Cuttlefish records.
 - Track new Cuttlefish TODOs only when they have current ownership, evidence, and
   exit criteria. Keep the active table open-only; move verified closures to

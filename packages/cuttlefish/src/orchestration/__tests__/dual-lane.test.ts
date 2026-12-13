@@ -256,13 +256,13 @@ class LaneWritingEngine implements Engine {
   name = "mock";
   prompts: string[] = [];
 
-  constructor(private readonly opts: { failLane?: "openai" | "anthropic" } = {}) {}
+  constructor(private readonly opts: { failLane?: "openai" | "anthropic"; content?: Buffer } = {}) {}
 
   run = vi.fn(async (opts: EngineRunOpts): Promise<EngineResult> => {
     this.prompts.push(opts.prompt);
     const lane = opts.cwd.includes("-openai") ? "openai" : "anthropic";
     if (this.opts.failLane === lane) throw new Error(`${lane} forced failure`);
-    fs.writeFileSync(path.join(opts.cwd, `${lane}.txt`), `${opts.prompt}\n`);
+    fs.writeFileSync(path.join(opts.cwd, `${lane}.txt`), this.opts.content ?? `${opts.prompt}\n`);
     opts.onStream?.({ type: "text", content: `${lane} complete` });
     return { sessionId: opts.sessionId ?? `${lane}-session`, result: `${lane} complete` };
   });
@@ -364,5 +364,27 @@ it("archives and removes the losing lane on direct apply and prevents repeated a
   expect(fs.existsSync(loser.worktree.path)).toBe(false);
   expect(fs.readFileSync(loser.archive!.diffPath, "utf8")).toContain("anthropic.txt");
   expect(apply()).toMatchObject({ ok: false, reason: "invalid_state" });
+  runtime.close();
+});
+
+it("applies and archives non-UTF-8 lane work without changing its bytes", async () => {
+  const { OrchestrationRuntime, runOrchestrationTask, applyDualLaneWinner, readDualLaneManifest } = await loadModules();
+  const repo = path.join(tmpHome, "legacy");
+  initGitRepo(repo);
+  const content = Buffer.from("caf\xe9\n", "latin1");
+  const runtime = new OrchestrationRuntime({ config: dualLaneConfig(), dbPath: ":memory:", startReaper: false,
+    worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 4 });
+  const task = { taskId: "legacy", coordinatorId: "owner", mode: "dual_lane" as const, cwd: repo, prompt: "implement" };
+  const run = await runOrchestrationTask({ context: makeContext(runtime, new LaneWritingEngine({ content })), mode: "dual_lane", task });
+  expect(run.state).toBe("selection_required");
+
+  expect(applyDualLaneWinner({ ...task, winnerLane: "openai", store: runtime.getStore() }).ok).toBe(true);
+  expect(fs.readFileSync(path.join(repo, "openai.txt"))).toEqual(content);
+
+  // The archive is the only remaining copy of the losing lane.
+  const loser = readDualLaneManifest(task.taskId, task.coordinatorId)!.lanes.find(l => l.id === "anthropic")!;
+  expect(fs.existsSync(loser.worktree.path)).toBe(false);
+  execFileSync("git", ["apply", loser.archive!.diffPath], { cwd: repo });
+  expect(fs.readFileSync(path.join(repo, "anthropic.txt"))).toEqual(content);
   runtime.close();
 });

@@ -10,7 +10,7 @@ import { simulateScenario } from "../orchestration/simulation.js";
 import {
   cleanupWorktreeByTaskLane,
   createImplementationWorktree,
-  diffWorktreeByTaskLane,
+  patchWorktreeByTaskLane,
   resolveTaskBaseCwd,
   resolveWorktreeOptions,
 } from "../orchestration/worktree.js";
@@ -636,8 +636,12 @@ export async function runWorktreeCreate(taskFile: string, opts: WorktreeCliOptio
 export async function runWorktreeDiff(taskFile: string, opts: WorktreeCliOptions): Promise<void> {
   const task = readTaskIdentity(taskFile);
   const config = loadConfig();
-  const diff = diffWorktreeByTaskLane(resolveWorktreeOptions(config).root, task.taskId, opts.lane ?? "implementation");
-  print(opts.json ? { taskId: task.taskId, lane: opts.lane ?? "implementation", diff } : (diff || "No worktree diff."), opts.json);
+  const lane = opts.lane ?? "implementation";
+  const patch = patchWorktreeByTaskLane(resolveWorktreeOptions(config).root, task.taskId, lane);
+  if (opts.json) print({ taskId: task.taskId, lane, diff: patch.toString("utf8") }, true);
+  else if (patch.length === 0) print("No worktree diff.");
+  // Exact bytes, so that redirecting to a file produces a patch that applies.
+  else process.stdout.write(patch);
 }
 
 export async function runWorktreeCleanup(taskFile: string, opts: WorktreeCliOptions): Promise<void> {

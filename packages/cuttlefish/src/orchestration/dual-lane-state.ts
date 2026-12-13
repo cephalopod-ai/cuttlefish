@@ -31,7 +31,9 @@ export interface DualLaneManifest {
    * process died, even though the git tree may already have been mutated.
    */
   appliedAttemptId?: string;
+  /** The winner is recorded, but the losing worktree may still exist. Repeat the same selection to finish. */
   cleanupPending?: boolean;
+  /** Details of the in-flight apply. Present after a crash means the base tree needs inspection. */
   pendingApply?: DualLaneApplyAttemptMarker | null;
 }
 
@@ -78,6 +80,7 @@ export interface DualLaneComparisonReport {
   majorDifferences: string[];
 }
 
+/** Replace the manifest for a task and coordinator. */
 export function writeDualLaneManifest(manifest: DualLaneManifest): void {
   const file = dualLaneManifestPath(manifest.taskId, manifest.coordinatorId);
   // Atomic tmp+fsync+rename: this manifest's `state` gates whether a lane's patch
@@ -86,16 +89,22 @@ export function writeDualLaneManifest(manifest: DualLaneManifest): void {
   safeWriteFile(file, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
+/**
+ * Read a manifest, or undefined if there is none. A corrupt file is moved aside
+ * and also reads as undefined. Throws if the content names a different run.
+ */
 export function readDualLaneManifest(taskId: string, coordinatorId: string): DualLaneManifest | undefined {
   return readManifestFile(dualLaneManifestPath(taskId, coordinatorId), taskId, coordinatorId);
 }
 
+/** Write a manifest with a fresh `updatedAt` and return what was written. */
 export function updateDualLaneManifest(manifest: DualLaneManifest): DualLaneManifest {
   const updated = { ...manifest, updatedAt: new Date().toISOString() };
   writeDualLaneManifest(updated);
   return updated;
 }
 
+/** Tasks whose worktrees the reaper must keep: selection is pending or a winner is recorded. */
 export function listProtectedDualLaneTaskIds(root = DUAL_LANE_STATE_DIR): Set<string> {
   const protectedIds = new Set<string>();
   for (const manifest of listDualLaneManifests(root)) {
@@ -106,6 +115,7 @@ export function listProtectedDualLaneTaskIds(root = DUAL_LANE_STATE_DIR): Set<st
   return protectedIds;
 }
 
+/** All readable manifests, most recently updated first. Malformed files are skipped. */
 export function listDualLaneManifests(root = DUAL_LANE_STATE_DIR): DualLaneManifest[] {
   if (!fs.existsSync(root)) return [];
   const manifests: DualLaneManifest[] = [];
@@ -128,11 +138,16 @@ export function listDualLaneManifests(root = DUAL_LANE_STATE_DIR): DualLaneManif
   return manifests.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.taskId.localeCompare(b.taskId) || a.coordinatorId.localeCompare(b.coordinatorId));
 }
 
+/**
+ * Directory for one run. IDs are sanitized and shortened, so two IDs can share a
+ * directory; {@link readDualLaneManifest} checks the stored IDs to catch that.
+ */
 export function dualLaneTaskDir(taskId: string, coordinatorId: string): string {
   const taskDir = path.join(DUAL_LANE_STATE_DIR, safePathSegment(taskId, "dual-lane task path segment"));
   return path.join(taskDir, safePathSegment(coordinatorId, "dual-lane coordinator path segment"));
 }
 
+/** Directory for the losing lane's archive. */
 export function dualLaneArchiveDir(taskId: string, coordinatorId: string): string {
   return path.join(dualLaneTaskDir(taskId, coordinatorId), "archive");
 }

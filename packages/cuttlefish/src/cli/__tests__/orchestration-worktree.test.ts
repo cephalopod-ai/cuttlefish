@@ -39,6 +39,23 @@ describe("cuttlefish worktree CLI helpers", () => {
     const diff = JSON.parse(String(logSpy.mock.calls[1][0]));
     expect(diff.diff).toContain("cli.txt");
 
+    // Plain output is redirected to patch files, so it must be the exact bytes.
+    const legacy = Buffer.from("caf\xe9\n", "latin1");
+    fs.writeFileSync(path.join(created.cwd, "cli.txt"), legacy);
+    const written: Buffer[] = [];
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      written.push(Buffer.from(chunk as Uint8Array));
+      return true;
+    });
+    try {
+      await runWorktreeDiff(taskFile, { lane: "implementation" });
+    } finally {
+      stdout.mockRestore();
+    }
+    execFileSync("git", ["apply", "-"], { cwd: repoDir, input: Buffer.concat(written) });
+    expect(fs.readFileSync(path.join(repoDir, "cli.txt"))).toEqual(legacy);
+
+
     await runWorktreeCleanup(taskFile, { lane: "implementation", json: true });
     const cleanup = JSON.parse(String(logSpy.mock.calls[2][0]));
     expect(cleanup).toMatchObject({ removed: true, taskId: "cli-worktree-task", lane: "implementation" });

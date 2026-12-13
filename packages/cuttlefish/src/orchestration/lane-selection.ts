@@ -5,11 +5,16 @@ import { safeWriteFile } from "../shared/safe-write.js";
 import { dualLaneArchiveDir, updateDualLaneManifest, type DualLaneManifest, type DualLaneManifestLane } from "./dual-lane-state.js";
 import { cleanupWorktree, patchWorktree, releaseWorktreeOutput } from "./worktree.js";
 
-export function patchDigest(patch: string): string {
+/** SHA-256 of a patch as hex. Identifies the exact content a reviewer compared. */
+export function patchDigest(patch: Buffer): string {
   return createHash("sha256").update(patch).digest("hex");
 }
 
-export function verifiedPatch(lane: DualLaneManifestLane): string {
+/**
+ * Export the lane again and require it to match the digest from the comparison.
+ * Throws if the worktree changed since, or if the manifest predates digests.
+ */
+export function verifiedPatch(lane: DualLaneManifestLane): Buffer {
   const patch = patchWorktree(lane.worktree);
   if (!lane.patchDigest || patchDigest(patch) !== lane.patchDigest) {
     throw new Error("Lane has changed or lacks a comparison digest. Review the worktree again before integration.");
@@ -17,6 +22,7 @@ export function verifiedPatch(lane: DualLaneManifestLane): string {
   return patch;
 }
 
+/** Save the losing lane's verified patch and metadata. Does not remove its worktree. */
 export function archiveLosingLane(manifest: DualLaneManifest, loser: DualLaneManifestLane) {
   const dir = dualLaneArchiveDir(manifest.taskId, manifest.coordinatorId);
   const diffPath = path.join(dir, `${loser.id}.patch.diff`);
@@ -33,8 +39,11 @@ export function archiveLosingLane(manifest: DualLaneManifest, loser: DualLaneMan
   return { diffPath, metadataPath, archivedAt };
 }
 
-// Both explicit selection and direct apply commit the archive receipt before
-// removing anything. A failed cleanup leaves a selected, retryable manifest.
+/**
+ * Record the winner, then clean up the other lane. Explicit selection and direct
+ * apply both commit the archive receipt before removing anything, so a failed
+ * cleanup leaves a selected manifest with `cleanupPending` set.
+ */
 export function commitSelection(manifest: DualLaneManifest, winner: DualLaneManifestLane,
   loser: DualLaneManifestLane, archive: NonNullable<DualLaneManifestLane["archive"]>) {
   const updated = updateDualLaneManifest({
@@ -44,15 +53,21 @@ export function commitSelection(manifest: DualLaneManifest, winner: DualLaneMani
   return finishArchivedCleanup(updated, loser, archive);
 }
 
+/** Throw unless the archive on disk belongs to this lane and matches its digest. */
 export function verifyLaneArchive(loser: DualLaneManifestLane, archive: NonNullable<DualLaneManifestLane["archive"]>) {
   const metadata = JSON.parse(fs.readFileSync(archive.metadataPath, "utf8"));
   if (metadata.lane !== loser.id || metadata.sessionId !== loser.session.sessionId
     || metadata.baseRevision !== loser.worktree.baseRevision || metadata.patchDigest !== loser.patchDigest
-    || patchDigest(fs.readFileSync(archive.diffPath, "utf8")) !== loser.patchDigest) {
+    || patchDigest(fs.readFileSync(archive.diffPath)) !== loser.patchDigest) {
     throw new Error("Archived work does not match the selected lane receipt");
   }
 }
 
+/**
+ * Remove the losing worktree once its archive verifies, then clear `cleanupPending`.
+ * A crash part-way can leave a changed digest that blocks the retry. See
+ * LANE-RETRY-001 in docs/TODO_LEDGER.md.
+ */
 export function finishArchivedCleanup(manifest: DualLaneManifest, loser: DualLaneManifestLane,
   archive: NonNullable<DualLaneManifestLane["archive"]>) {
   verifyLaneArchive(loser, archive);

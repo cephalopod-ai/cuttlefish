@@ -546,6 +546,28 @@ describe("runOrchestrationTask", () => {
     runtime.close();
   });
 
+  it("exports non-UTF-8 work intact before removing the only worktree that holds it", async () => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const implementation = Buffer.from("caf\xe9\n", "latin1");
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+
+    const result = await runOrchestrationTask({
+      context: makeContext(runtime, new RecordingEngine({ implementation })),
+      task: { taskId: "task-legacy-text", coordinatorId: "coord-legacy-text", coordinatorTemplate: "withReview",
+        mode: "single_worker_with_review", cwd: repo, prompt: "Implement in an isolated worktree" },
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(fs.existsSync(result.sessions[0].cwd)).toBe(false);
+    execFileSync("git", ["apply", result.sessions[0].patchPath!], { cwd: repo });
+    expect(fs.readFileSync(path.join(repo, "implemented.txt"))).toEqual(implementation);
+    runtime.close();
+  });
+
   it("persists blocked continuations and auto-resumes them on lease release", async () => {
     const { runOrchestrationTask, runAllocatedOrchestrationTask, OrchestrationRuntime } = await loadModules();
     const engine = new RecordingEngine({ blockRuns: 1 });
@@ -647,12 +669,14 @@ class RecordingEngine implements Engine {
   private readonly releaseWaiters: Array<() => void> = [];
   private remainingBlocks: number;
   private readonly throwOnPromptSubstring?: string;
+  private readonly implementation: string | Buffer;
 
-  constructor(opts: { blockRuns?: number; throwOnPromptSubstring?: string; readOnly?: boolean } = {}) {
+  constructor(opts: { blockRuns?: number; throwOnPromptSubstring?: string; readOnly?: boolean; implementation?: Buffer } = {}) {
     // This inert adapter consumes the restriction; it is not native sandbox evidence.
     this.executionCapabilities = { readOnly: opts.readOnly ?? true };
     this.remainingBlocks = opts.blockRuns ?? 0;
     this.throwOnPromptSubstring = opts.throwOnPromptSubstring;
+    this.implementation = opts.implementation ?? "implemented\n";
   }
 
   blockedWaiterCount(): number {
@@ -679,7 +703,7 @@ class RecordingEngine implements Engine {
       this.reviewerSawMetadata = fs.existsSync(path.join(opts.cwd, "metadata.json"));
       this.reviewerSawImplementationFile = fs.existsSync(path.join(opts.cwd, "implemented.txt"));
     } else {
-      fs.writeFileSync(path.join(opts.cwd, "implemented.txt"), "implemented\n");
+      fs.writeFileSync(path.join(opts.cwd, "implemented.txt"), this.implementation);
     }
     opts.onStream?.({ type: "text", content: "mock complete" });
     return { sessionId: opts.sessionId ?? "mock-session", result: "mock complete", cost: 0.001, durationMs: 123, contextTokens: 456 };

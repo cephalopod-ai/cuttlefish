@@ -40,46 +40,33 @@ export interface LiveRunContinuationRecordWithGeneration extends LiveRunContinua
   bootGeneration: number | null;
 }
 
+/** Rows in update order. An omitted or empty `states` list means every state. */
+function selectContinuationRows(db: Database.Database, states: LiveRunContinuationState[] = []): LiveRunContinuationRow[] {
+  const filter = states.length > 0 ? `WHERE state IN (${states.map(() => "?").join(", ")})` : "";
+  return db.prepare(`
+    SELECT * FROM live_run_continuations
+    ${filter}
+    ORDER BY updated_at, task_id, coordinator_id
+  `).all(...states) as LiveRunContinuationRow[];
+}
+
+/** List continuations, least recently updated first. */
 export function listLiveContinuationsFromDb(
   db: Database.Database,
   states?: LiveRunContinuationState[],
 ): LiveRunContinuationRecord[] {
-  if (!states || states.length === 0) {
-    const rows = db.prepare(`
-      SELECT * FROM live_run_continuations
-      ORDER BY updated_at, task_id, coordinator_id
-    `).all() as LiveRunContinuationRow[];
-    return rows.map(rowToLiveRunContinuation);
-  }
-  const placeholders = states.map(() => "?").join(", ");
-  const rows = db.prepare(`
-    SELECT * FROM live_run_continuations
-    WHERE state IN (${placeholders})
-    ORDER BY updated_at, task_id, coordinator_id
-  `).all(...states) as LiveRunContinuationRow[];
-  return rows.map(rowToLiveRunContinuation);
+  return selectContinuationRows(db, states).map(rowToLiveRunContinuation);
 }
 
+/** Same as {@link listLiveContinuationsFromDb}, with the boot generation for stale-run recovery. */
 export function listLiveContinuationsWithGenerationFromDb(
   db: Database.Database,
   states?: LiveRunContinuationState[],
 ): LiveRunContinuationRecordWithGeneration[] {
-  if (!states || states.length === 0) {
-    const rows = db.prepare(`
-      SELECT * FROM live_run_continuations
-      ORDER BY updated_at, task_id, coordinator_id
-    `).all() as LiveRunContinuationRow[];
-    return rows.map(rowToLiveRunContinuationWithGeneration);
-  }
-  const placeholders = states.map(() => "?").join(", ");
-  const rows = db.prepare(`
-    SELECT * FROM live_run_continuations
-    WHERE state IN (${placeholders})
-    ORDER BY updated_at, task_id, coordinator_id
-  `).all(...states) as LiveRunContinuationRow[];
-  return rows.map(rowToLiveRunContinuationWithGeneration);
+  return selectContinuationRows(db, states).map(rowToLiveRunContinuationWithGeneration);
 }
 
+/** Read the continuation for a task and coordinator, if one exists. */
 export function getLiveContinuationFromDb(
   db: Database.Database,
   taskId: string,
@@ -92,6 +79,10 @@ export function getLiveContinuationFromDb(
   return row ? rowToLiveRunContinuation(row) : undefined;
 }
 
+/**
+ * Create a continuation or replace a settled one. Throws while the existing one
+ * is queued or dispatching, so a repeated task key cannot replace live work.
+ */
 export function upsertLiveContinuationInDb(
   db: Database.Database,
   record: LiveRunContinuationRecord,
@@ -135,6 +126,10 @@ export function upsertLiveContinuationInDb(
   );
 }
 
+/**
+ * Link a continuation to its run-ledger entry. With `allocationId`, throws unless
+ * that allocation still owns the dispatch.
+ */
 export function stampContinuationRunIdInDb(db: Database.Database, taskId: string, coordinatorId: string, runId: string, allocationId?: string): void {
   const result = db.prepare(`
     UPDATE live_run_continuations SET run_id = ? WHERE task_id = ? AND coordinator_id = ?
@@ -143,6 +138,7 @@ export function stampContinuationRunIdInDb(db: Database.Database, taskId: string
   if (allocationId && !result.changes) throw new Error("Orchestration allocation no longer owns this continuation");
 }
 
+/** Delete a continuation in any state. */
 export function deleteLiveContinuationFromDb(db: Database.Database, taskId: string, coordinatorId: string): void {
   db.prepare(`
     DELETE FROM live_run_continuations
@@ -150,6 +146,11 @@ export function deleteLiveContinuationFromDb(db: Database.Database, taskId: stri
   `).run(taskId, coordinatorId);
 }
 
+/**
+ * Atomically move a queued continuation to `dispatching` and count the attempt.
+ * Returns undefined if it is not queued. At the retry limit it is marked `failed`
+ * instead, and the call also returns undefined.
+ */
 export function claimQueuedLiveContinuationInDb(
   db: Database.Database,
   taskId: string,
@@ -202,6 +203,11 @@ export function claimQueuedLiveContinuationInDb(
   });
 }
 
+/**
+ * Write a new state, guarded by the expectations in `opts`. Pass
+ * `expectedCurrentState` with any other guard: without it, a write that matched no
+ * row still returns the stored record.
+ */
 export function markLiveContinuationStateInDb(
   db: Database.Database,
   taskId: string,
@@ -216,11 +222,12 @@ export function markLiveContinuationStateInDb(
      *  uses for queued->dispatching. Without it, a normal-completion writer and
      *  a forced-shutdown-failure writer racing to resolve the same dispatching
      *  continuation can have whichever runs second silently overwrite the
-     *  other's outcome (REL-004). Omit to keep the prior unconditional
-     *  overwrite (used by the manual-retry failed->queued transition, which is
-     *  already gated by an explicit state check upstream). Returns undefined
-     *  when the precondition doesn't hold, same as a not-found row. */
+     *  other's outcome (REL-004). Every runtime caller sets
+     *  it, including the manual failed->queued retry. Omitting it overwrites
+     *  the row whatever its state. Returns undefined when the precondition
+     *  doesn't hold, same as a not-found row. */
     expectedCurrentState?: LiveRunContinuationState;
+    /** Also require this allocation to own the row. `null` matches a row with no allocation. */
     expectedAllocationId?: string | null;
   } = {},
 ): LiveRunContinuationRecord | undefined {
@@ -252,6 +259,7 @@ export function markLiveContinuationStateInDb(
   });
 }
 
+/** Read the global queue pause. Corrupt metadata reads as paused. */
 export function getQueuePauseStateFromDb(db: Database.Database): QueuePauseState {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(QUEUE_PAUSE_META_KEY) as { value: string } | undefined;
   if (!row) return { queuePaused: false, pausedAt: null, pauseReason: null };
@@ -268,6 +276,7 @@ export function getQueuePauseStateFromDb(db: Database.Database): QueuePauseState
   }
 }
 
+/** Persist the global queue pause, or remove it when resuming. */
 export function setQueuePauseStateInDb(db: Database.Database, state: QueuePauseState): void {
   if (!state.queuePaused) {
     db.prepare("DELETE FROM meta WHERE key = ?").run(QUEUE_PAUSE_META_KEY);

@@ -48,11 +48,13 @@ function buildParentReminderMessage(child: Session): { message: string; displayM
   };
 }
 
+/** Time allowed between supervisor contacts. Invalid settings use the default. */
 export function resolveLeaderAckTimeoutMs(config: CuttlefishConfig): number {
   const raw = config.gateway?.leaderAckTimeoutMs;
   return typeof raw === "number" && raw > 0 ? raw : DEFAULT_TIMEOUT_MS;
 }
 
+/** Automatic escalations allowed per session lineage. Zero disables escalation. */
 export function resolveLeaderAckMaxEscalations(config: CuttlefishConfig): number {
   const raw = config.gateway?.leaderAckMaxEscalations;
   return typeof raw === "number" && raw >= 0 ? raw : DEFAULT_MAX_ESCALATIONS;
@@ -106,23 +108,13 @@ function buildChildEscalationMessage(child: Session, timeoutMs: number, recipien
 }
 
 /**
- * Whether the leader has already dealt with this report without hitting the
- * explicit ack API. Two ways that happens in practice:
- *  - The leader posts ANY assistant reply after the report landed. The report
- *    is delivered by waking the leader's own turn, so a subsequent assistant
- *    message means the leader was active and responded to that wake — this is
- *    the common "relayed the result in free text" case, not just a no-op.
- *  - A human/HR closes it out with a boilerplate no-op user message (e.g.
- *    "acknowledged", "task remains done").
- */
-/**
  * Whether this report is one member of an enforced manager fan-out whose batch
  * has not finished yet.
  *
  * The delegation barrier deliberately withholds every child callback from the
  * manager until the whole batch settles — only a `notification` row is written,
- * never an assistant turn. `hasParentNoOpAcknowledgement` counts assistant/user
- * messages, so while the barrier holds, the leader is *structurally unable* to
+ * never an assistant turn. A report is acknowledged when the turn that delivered
+ * it completes, so while the barrier holds, the leader is *structurally unable* to
  * acknowledge: the timeout would fire on every early-finishing sibling, and the
  * reminder is dispatched with `bypassManagerDelegationBarrier`, running a full
  * manager turn on partial results and defeating the one-synthesis guarantee.
@@ -142,6 +134,7 @@ function isHeldByManagerDelegationBarrier(ack: LeaderAckMeta, childSessionId: st
   return decision.tracked && !decision.shouldDispatch && decision.reason === "waiting_for_children";
 }
 
+/** Store a delivery outcome, unless a newer report has replaced this one. */
 function recordContact(childId: string, ack: LeaderAckMeta, channel: "reminder" | "escalation",
   outcome: "accepted" | "failed" | "unknown" | "suppressed") {
   const live = readLeaderAckMeta(getSession(childId));
@@ -155,6 +148,7 @@ function recordContact(childId: string, ack: LeaderAckMeta, channel: "reminder" 
   }
 }
 
+/** Prompt that asks the escalation recipient to triage a stalled handoff. */
 export function buildLeaderAckEscalationPrompt(input: LeaderAckEscalationDispatch): string {
   const minutes = formatDurationMinutes(input.timeoutMs);
   const ackLeader = input.ackLeaderName || "the assigned leader";
@@ -174,6 +168,10 @@ export function buildLeaderAckEscalationPrompt(input: LeaderAckEscalationDispatc
   ].join("\n");
 }
 
+/**
+ * Advance every overdue report one step: remind once, then escalate, then suppress
+ * at the cap. Returns the number of escalations started in this pass.
+ */
 export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): number {
   const now = deps.now?.() ?? Date.now();
   const timeoutMs = resolveLeaderAckTimeoutMs(deps.getConfig());
@@ -313,6 +311,10 @@ export function sweepLeaderAcknowledgements(deps: LeaderAckReconcilerDeps): numb
   return escalated;
 }
 
+/**
+ * Run the sweep on an interval and return a function that stops it. The timer does
+ * not keep the process alive.
+ */
 export function startLeaderAckReconciler(deps: LeaderAckReconcilerDeps): () => void {
   const timer = setInterval(() => {
     try {

@@ -30,6 +30,7 @@ import {
   releaseWorktreeOutput,
   createImplementationWorktree,
   diffWorktree,
+  patchWorktree,
   resolveTaskBaseCwd,
   type WorktreeHandle,
 } from "./worktree.js";
@@ -104,6 +105,10 @@ export type DualLaneSelectionResult =
     archive: DualLaneArchiveRecord;
   };
 
+/**
+ * Request both leases and run the two lanes, or return the queued request when
+ * capacity is unavailable.
+ */
 export async function runDualLaneTask(opts: {
   context: ApiContext;
   task: LiveRunTaskPayload;
@@ -147,6 +152,13 @@ export async function runDualLaneTask(opts: {
   }
 }
 
+/**
+ * Run both lanes one after the other on an existing allocation.
+ *
+ * Both lanes always get a turn. If either fails, both patches are exported before
+ * cleanup and no winner can be selected. If a worker or export throws, started
+ * worktrees are kept for inspection.
+ */
 export async function runAllocatedDualLaneTask(opts: {
   context: ApiContext;
   task: LiveRunTaskPayload;
@@ -234,7 +246,7 @@ export async function runAllocatedDualLaneTask(opts: {
       for (const lane of lanes) {
         const handle = requireLaneWorktree(lane);
         if (lane.session) lane.session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
-          runId, lane.role, handle.baseRevision, diffWorktree(handle), runtime.getStore()).path;
+          runId, lane.role, handle.baseRevision, patchWorktree(handle), runtime.getStore()).path;
       }
       finalizeOrchestrationRunFailed(runId, firstFailure.errorSummary);
       const failed: DualLaneRunResult = {
@@ -251,7 +263,7 @@ export async function runAllocatedDualLaneTask(opts: {
       return failed;
     }
 
-    const patches = new Map(lanes.map(lane => [lane.id, diffWorktree(requireLaneWorktree(lane))]));
+    const patches = new Map(lanes.map(lane => [lane.id, patchWorktree(requireLaneWorktree(lane))]));
     const report = buildComparisonReport(opts.task.taskId, lanes, patches);
     const manifestLanes = lanes.map(lane => ({ ...toManifestLane(lane), patchDigest: patchDigest(patches.get(lane.id)!) }));
     writeDualLaneManifest({
@@ -297,6 +309,10 @@ export async function runAllocatedDualLaneTask(opts: {
   }
 }
 
+/**
+ * Record a winner, archive the other lane and remove its worktree. This does not
+ * apply the patch. Repeating the same selection finishes an interrupted cleanup.
+ */
 export function selectDualLaneWinner(opts: {
   taskId: string;
   coordinatorId: string;
@@ -419,10 +435,10 @@ function selectionTelemetryRecord(
   };
 }
 
-function buildComparisonReport(taskId: string, lanes: DualLaneRunLane[], patches: ReadonlyMap<string, string>): DualLaneComparisonReport {
+function buildComparisonReport(taskId: string, lanes: DualLaneRunLane[], patches: ReadonlyMap<string, Buffer>): DualLaneComparisonReport {
   const generatedAt = new Date().toISOString();
   const summaries = lanes.map((lane) => {
-    const diff = patches.get(lane.id)!;
+    const diff = patches.get(lane.id)!.toString("utf8");
     const changedFiles = changedFilesFromDiff(diff);
     return {
       laneId: lane.id,

@@ -19,7 +19,8 @@
   checkpoint that owns the wait can release it. A queued child report is
   acknowledged against its delivery record. This withdraws a pending reminder
   for that exact report. Informational approvals and rejections default to
-  recording the decision. A competing model fallback must wait for the
+  recording the decision. Deferring an informational checkpoint currently fails
+  (`CHK-DEFER-001` in the [TODO ledger](TODO_LEDGER.md)). A competing model fallback must wait for the
   active human checkpoint to be resolved.
 - Management conversations have separate global and project histories.
   Refresh preserves loaded page boundaries. When a newer page has no overlap
@@ -409,9 +410,9 @@ operational readiness for every standing scenario.
 - A mid-pair reviewer receives a bounded diff against the clean starting commit, or summary-only context with a reason if attribution is uncertain. Dirty starts and detected overlapping paired runs suppress the diff. Unrelated writers in a shared directory can still affect the result.
 - Degraded/fallback/review-context state is surfaced on the API `executionRunState` (from parent-session `transportMeta`): `degraded`/`degradedReason`, the now-populated `fallbackActive`, and `reviewContext` (`diff` | `summary_only`) + `reviewContextReason`. A parent remains `running` and heartbeats while its internal reviewer or revision worker is live, then resolves to the appropriate terminal session state when the execution loop settles. If a manager implementer turn finishes with delegated children still outstanding, the parent instead reports phase `delegating`; the fan-out announcement is not reviewed, and the later all-child synthesis turn enters review normally.
 - Fidelity gaps:
-  - Mid-pair review flow is wired at the session-write and org-execution layers, and degraded/fallback/review-context state is now surfaced on `executionRunState`; the web UI to display review status is still deferred.
+  - Mid-pair review flow is wired at the session-write and org-execution layers, and degraded/fallback/review-context state is now surfaced on `executionRunState`.
   - The mid-pair path passes an inline bounded diff rather than the orchestration path's full disk-backed review bundle (`patch.diff` + `metadata.json` via `createReviewBundle`); reviewer allocation still uses the configured `reviewerToolProfile`.
-  - The web UI to display live review progress is still deferred; API consumers can use the parent session status together with `executionRunState`.
+  - The dashboard does not yet show review progress or status (`UI-REVIEW-001` in the [TODO ledger](TODO_LEDGER.md)). API consumers can use the parent session status together with `executionRunState`.
 
 ### Kanban ticket resource context and manual-only dispatch
 - `packages/web/src/routes/kanban/page.tsx`

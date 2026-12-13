@@ -1,5 +1,39 @@
 # Code Polish Report
 
+## 2026-12-13 pass: comments and syntax in recovery modules
+
+**Scope.** Thirteen backend modules covering worktrees, dual-lane runs, artifacts,
+the session queue, checkpoints, leader acknowledgement and session dispatch. They
+were chosen because recent repairs changed them and most exports had no doc
+comment. Other modules were not reviewed in this pass.
+
+**Comments.** Exported functions in these modules now state what they return, when
+they throw and what they leave behind. Three stale comments were corrected: a
+doc block for a function that no longer exists, a reference to a missing
+`hasEscalationsRemaining`, and a claim that manual retry skips the state guard.
+
+**Syntax, with no intended behavior change:**
+
+| Module | Change |
+|---|---|
+| `orchestration/store-continuations.ts` | Two copies of the same query became `selectContinuationRows` |
+| `orchestration/worktree.ts` | Six `.retain` literals became `retainMarkerPath` |
+| `orchestration/artifacts.ts` | A one-element array and filter became `?.` and `??` |
+| `gateway/checkpoints.ts` | Payload fields are parsed once and spread when present |
+| `sessions/registry/queue.ts` | `hasPendingQueueItemBefore` is a single expression |
+
+**Defects found.** Recorded in [TODO_LEDGER.md](../TODO_LEDGER.md#confirmed-code-defects)
+and not repaired in this pass, which excluded behavior changes.
+`WT-ENC-001` was repaired separately the same day.
+
+**Still open.** Exports without doc comments remain elsewhere, mainly in
+`sessions/registry/sessions.ts` and `gateway/board-service.ts`. Unused-code detection
+is tracked as `LINT-UNUSED-001`. Validation is in [TEST_LEDGER.md](../TEST_LEDGER.md).
+
+The rest of this file is the August 17 report, kept as written.
+
+# 2026-08-17 report
+
 ## Summary
 
 A code-polish pass (`governance-code-polish`) was run against the cuttlefish

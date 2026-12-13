@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyPatchToGitWorkspace,
+  beginWorkspaceReview,
   cleanupReviewBundle,
   cleanupWorktree,
   cleanupWorktreeByTaskLane,
@@ -13,12 +14,16 @@ import {
   createImplementationWorktree,
   diffGitWorkspace,
   diffWorktree,
+  isGitWorkspaceDirty,
   listManagedWorktrees,
+  patchGitWorkspace,
+  patchWorktree,
   PENDING_WORKTREE_MARKER_SUFFIX,
   reapExpiredReviewBundles,
   reapOrphanedWorktrees,
 } from "../worktree.js";
 import { OrchestrationRuntime } from "../runtime.js";
+import type { CuttlefishConfig } from "../../shared/types.js";
 import type { OrchestrationConfig } from "../types.js";
 import { withTempCuttlefishHome } from "../../test-utils/cuttlefish-home.js";
 
@@ -76,13 +81,105 @@ describe("orchestration worktrees", () => {
     fs.mkdirSync(nested);
     fs.writeFileSync(path.join(nested, "inside.txt"), "inside");
     fs.writeFileSync(path.join(repoDir, "outside.txt"), "outside");
-    const patch = diffGitWorkspace(repoDir);
+    const patch = patchGitWorkspace(repoDir);
     fs.unlinkSync(path.join(nested, "inside.txt"));
     fs.unlinkSync(path.join(repoDir, "outside.txt"));
     expect(() => applyPatchToGitWorkspace(nested, patch)).toThrow(/outside/);
     expect(fs.existsSync(path.join(nested, "inside.txt"))).toBe(false);
     applyPatchToGitWorkspace(repoDir, patch);
     expect(fs.readFileSync(path.join(repoDir, "outside.txt"), "utf8")).toBe("outside");
+  });
+
+  it.each(["new", "edited"])("keeps %s non-UTF-8 text byte for byte through export, review bundle and apply", (kind) => {
+    // "café" and "naïve" in ISO-8859-1. Git treats this as text, not binary.
+    const before = Buffer.from("caf\xe9\n", "latin1");
+    const after = Buffer.from("caf\xe9\nna\xefve\n", "latin1");
+    if (kind === "edited") {
+      fs.writeFileSync(path.join(repoDir, "legacy.txt"), before);
+      git(["add", "legacy.txt"], repoDir);
+      git(["commit", "-m", "legacy"], repoDir);
+    }
+    const prepared = createImplementationWorktree({ taskId: "legacy", lane: "one", baseCwd: repoDir,
+      worktrees: { root: worktreeRoot, maxWorktrees: 4 } });
+    if (prepared.mode !== "implementation_worktree") throw new Error("Expected isolated worktree");
+    fs.writeFileSync(path.join(prepared.cwd, "legacy.txt"), after);
+
+    const patch = patchWorktree(prepared.handle);
+    const bundle = createReviewBundle({ taskId: "legacy", role: "reviewer", workerId: "w",
+      sourceCwd: prepared.cwd, sourceWorktree: prepared.handle });
+    expect(fs.readFileSync(bundle.patchPath).equals(patch)).toBe(true);
+    cleanupReviewBundle(bundle);
+
+    applyPatchToGitWorkspace(repoDir, patch);
+    expect(fs.readFileSync(path.join(repoDir, "legacy.txt"))).toEqual(after);
+  });
+
+  it.each([
+    "diff.noprefix=true",
+    "diff.mnemonicPrefix=true",
+    "diff.srcPrefix=old/",
+    "diff.dstPrefix=new/",
+    "diff.context=0",
+    "diff.interHunkContext=5",
+    "diff.relative=true",
+    "diff.renames=copies",
+    "diff.suppressBlankEmpty=true",
+    "diff.submodule=log",
+    "diff.wsErrorHighlight=all",
+    "diff.external=false",
+    "color.ui=always",
+    "color.diff=always",
+    "core.quotePath=false",
+    "apply.whitespace=fix",
+    "apply.whitespace=error-all",
+    "apply.ignoreWhitespace=change",
+  ])("exports and applies the same files when Git is configured with %s", (setting) => {
+    const read = (dir: string) => ["src/long.txt", "src/café.txt", "moved.txt"].map(file => fs.readFileSync(path.join(dir, file), "utf8"));
+    const lines = Array.from({ length: 12 }, (_, i) => `line ${i}`);
+    fs.mkdirSync(path.join(repoDir, "src"));
+    fs.writeFileSync(path.join(repoDir, "src", "long.txt"), lines.join("\n") + "\n");
+    fs.writeFileSync(path.join(repoDir, "original.txt"), lines.join("\n") + "\n");
+    git(["add", "."], repoDir);
+    git(["commit", "-m", "base"], repoDir);
+    const [key, value] = setting.split("=");
+    git(["config", key, value], repoDir);
+    const prepared = createImplementationWorktree({ taskId: "configured", lane: "one", baseCwd: repoDir,
+      worktrees: { root: worktreeRoot, maxWorktrees: 4 } });
+    if (prepared.mode !== "implementation_worktree") throw new Error("Expected isolated worktree");
+    // Trailing spaces and a blank line are content. They must survive whitespace settings.
+    lines.splice(5, 1, "changed   ", "", "\tindented \t");
+    fs.writeFileSync(path.join(prepared.cwd, "src", "long.txt"), lines.join("\n") + "\n");
+    fs.writeFileSync(path.join(prepared.cwd, "src", "café.txt"), "new  \n\n\n");
+    fs.renameSync(path.join(prepared.cwd, "original.txt"), path.join(prepared.cwd, "moved.txt"));
+
+    // Reports and telemetry parse this header, so the prefixes matter beyond apply.
+    expect(diffWorktree(prepared.handle)).toContain("diff --git a/src/long.txt b/src/long.txt\n");
+    applyPatchToGitWorkspace(repoDir, patchWorktree(prepared.handle));
+
+    expect(read(repoDir)).toEqual(read(prepared.cwd));
+    expect(fs.existsSync(path.join(repoDir, "original.txt"))).toBe(false);
+  });
+
+  it("ignores GIT_DIFF_OPTS, which Git applies after command-line options", () => {
+    fs.writeFileSync(path.join(repoDir, "README.md"), "base\nkeep 1\nkeep 2\nkeep 3\n");
+    git(["commit", "-am", "context"], repoDir);
+    fs.writeFileSync(path.join(repoDir, "README.md"), "base\nkeep 1\nchanged\nkeep 3\n");
+    vi.stubEnv("GIT_DIFF_OPTS", "--unified=0");
+    try {
+      expect(diffGitWorkspace(repoDir)).toContain(" keep 1\n-keep 2\n+changed\n keep 3\n");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sees untracked files when Git is configured to hide them", () => {
+    git(["config", "status.showUntrackedFiles", "no"], repoDir);
+    fs.writeFileSync(path.join(repoDir, "operator-notes.txt"), "not the worker's change\n");
+    expect(isGitWorkspaceDirty(repoDir)).toBe(true);
+    const base = beginWorkspaceReview(repoDir, {} as CuttlefishConfig);
+    expect(base).toMatchObject({ reason: "pre-existing workspace changes" });
+    expect(base.revision).toBeUndefined();
+    base.release();
   });
 
   it("creates, diffs, and cleans up a managed implementation worktree", () => {
