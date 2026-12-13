@@ -1,294 +1,244 @@
 # Control-Plane Remediation Runbook
 
-This runbook records the exact, copy-pasteable commands to close the remaining
-control-plane items in [TODO_LEDGER.md](TODO_LEDGER.md). It was produced on
-2026-08-16 after a fresh readback of the GitHub/npm control plane.
+This runbook has the commands for the GitHub and npm items in
+[TODO_LEDGER.md](TODO_LEDGER.md#release-and-repository-controls). Every command
+under a "Fix" heading changes live settings. Run them as a repository admin.
 
-## Why a runbook, not direct fixes
+Last reviewed 2026-12-13. The payloads were checked against GitHub's published
+fields and parsed as JSON. None of them has been sent.
 
-Every remaining item requires a **mutating GitHub API call**, an **npm account
-action**, or a **platform settings toggle**. The sandbox that produced this
-document blocks all mutating GitHub API calls (`Error: Mutating GitHub API
-calls are not allowed`), and the `gh` token lacks the `admin:repo_hook` /
-branch-protection scopes needed for the most privileged endpoints. The source
-fixes each item depends on are already committed on `main` and pushed (HEAD is
-`0` ahead / `0` behind `origin/main` as of 2026-08-16). What remains is purely
-control-plane.
+Suggested order: restore npm authority, protect the publishing environment,
+publish `v0.23.9`, then protect `main`. Protecting `main` first would block the
+Homebrew workflow, as described under RSP-CUT-001.
 
-Run the commands below as a repo **admin** (`e3742526` is admin) from a shell
-where `gh auth status` shows the repo, or in the GitHub web UI where linked.
+## State readback (2026-12-13)
 
-## State readback (2026-08-16)
-
-| Signal | Value | Source |
+| Signal | Value | Read with |
 |---|---|---|
-| `origin/main` HEAD | `80157f6` (PR #78) | `git log` |
-| Local vs remote | `0` ahead / `0` behind | `git rev-list --left-right --count` |
-| Branch protection on `main` | none (`404`/not configured) | `gh api .../branches/main/protection` |
-| Repository rulesets | `[]` (empty) | `gh api .../rulesets` |
-| `security_and_analysis` | `null` (secret scanning + push protection off) | `gh api .../repos/...` |
-| `npm-production` environment | `protection_rules=[]`, `deployment_branch_policy=null`, `can_admins_bypass=true` | `gh api .../environments/npm-production` |
-| CLI package version | `0.23.7` | `packages/cuttlefish/package.json` |
-| npm latest `cuttlefish-cli` | `0.23.6` | `npm view cuttlefish-cli version` |
-| Homebrew formula version | `0.23.6` | `Formula/cuttlefish-cli.rb` |
-| v0.23.7 publish run `31612431897` | `failure` — `E404 ... you do not have permission` after "npm tokens that bypass 2FA are being restricted" | `gh run view 31612431897 --log-failed` |
-| Secret-scan latest run `31923221858` | `success` (Gitleaks CLI v8.30.1, 2026-08-16) | `gh run list --workflow=secret-scan.yml` |
-| CI latest run on `main` (`31923221899`) | `success` — `build`, `typecheck`, `unit-tests`, `windows`, `e2e`, `Run Gitleaks Scan`, `giles` all green | `gh api .../commits/main/check-runs` |
+| Branch protection on `main` | none (`404`) | `gh api repos/cephalopod-ai/cuttlefish/branches/main/protection` |
+| Repository rulesets | `[]` | `gh api repos/cephalopod-ai/cuttlefish/rulesets` |
+| Secret scanning, push protection | `disabled` | `gh api repos/cephalopod-ai/cuttlefish --jq .security_and_analysis` |
+| `npm-production` environment | no protection rules, no branch or tag policy, admins can bypass | `gh api repos/cephalopod-ai/cuttlefish/environments/npm-production` |
+| CLI manifest | `0.23.9`, not tagged | `packages/cuttlefish/package.json`, `git tag` |
+| npm `latest` | `0.23.6` | `npm view cuttlefish-cli version` |
+| Homebrew formula | `0.23.6` | `Formula/cuttlefish.rb` |
+| GitHub releases | `v0.23.7` is latest with no assets, plus a duplicate draft | `gh release list` |
+| CI on `main` at `18c8c91` | all checks green | `gh api repos/cephalopod-ai/cuttlefish/commits/main/check-runs` |
 
 ---
 
-## RSP-CUT-001 — Protect `main` (P1)
+## REL-CUT-001: publish v0.23.9 (P1)
 
-**Status:** open. Requires a GitHub admin settings mutation.
+The `v0.23.7` publish failed on npm authority. The log reported that tokens
+bypassing 2FA are being restricted, followed by `E404`. The package itself
+exists. `v0.23.9` supersedes `v0.23.7` and the unpublished `v0.23.8`, so do not
+rerun the old workflow. See [RELEASING.md](RELEASING.md).
 
-**Fix — repository ruleset (preferred over legacy branch-protection):**
+**Fix: move to trusted publishing.** npm's
+[token documentation](https://docs.npmjs.com/about-access-tokens) says legacy
+automation tokens have been removed, and direct publishing with granular tokens
+that bypass 2FA will be removed in January 2027.
+[Trusted publishing](https://docs.npmjs.com/trusted-publishers) uses the
+workflow's identity and needs no stored npm token.
 
-```bash
-gh api -X POST repos/cephalopod-ai/cuttlefish/rulesets -F name="main-protection" \
-  -F target="branch" \
-  -F source="main" \
-  -F enforcement="active" \
-  -F conditions[ref_name][include][]="refs/heads/main" \
-  -F bypass Actors[]='[]' \
-  -F required_status_checks[strict]=true \
-  -F required_status_checks[contexts][]="build" \
-  -F required_status_checks[contexts][]="typecheck" \
-  -F required_status_checks[contexts][]="unit-tests" \
-  -F required_status_checks[contexts][]="windows" \
-  -F required_status_checks[contexts][]="e2e" \
-  -F required_status_checks[contexts][]="Run Gitleaks Scan" \
-  -F required_status_checks[contexts][]="giles" \
-  -F required_pull_request_reviews[required_approving_review_count]=1 \
-  -F required_pull_request_reviews[dismiss_stale_reviews]=true \
-  -F required_linear_history=true \
-  -F delete_branch_on_merge=false \
-  -F required_signatures=false
-```
+1. In the `cuttlefish-cli` package settings on npmjs.com, add a GitHub Actions
+   trusted publisher: organization `cephalopod-ai`, repository `cuttlefish`,
+   workflow `release-npm.yml`, environment `npm-production`. npm expires a new
+   configuration that has not published within two days, so do this when the
+   release is ready.
+2. `release-npm.yml` already grants `id-token: write`. Confirm that the job has
+   npm 11.5.1 or later, then remove `NODE_AUTH_TOKEN` from the publish step in a
+   reviewed change.
+3. Follow [RELEASING.md](RELEASING.md) to validate, tag and publish `v0.23.9`.
+4. After that publish succeeds, disallow token publishing for the package and
+   delete the `NPM_TOKEN` secret.
+5. Find the duplicate `v0.23.7` draft and confirm that it is the draft before
+   deleting it. Deletion cannot be undone.
 
-The seven `contexts` values are the exact check-run names that are green on
-`80157f6` (see readback above). `strict=true` requires branches to be up to
-date with `main` before merge.
+   ```bash
+   gh api repos/cephalopod-ai/cuttlefish/releases --jq '.[] | select(.tag_name=="v0.23.7") | {id, draft, published_at}'
+   ```
 
-**Emergency path (must be documented explicitly):** set
-`enforcement="evaluate"` (audit mode) instead of `"active"` if a documented
-break-glass path is required, or grant a specific bypass actor (service
-account or team) via the `bypass_actors` field. Do **not** leave enforcement
-in evaluate mode as the steady state.
+   ```bash
+   gh api -X DELETE repos/cephalopod-ai/cuttlefish/releases/<DRAFT_ID>
+   ```
 
 **Verify:**
 
 ```bash
-gh api repos/cephalopod-ai/cuttlefish/rulesets --jq '.[] | {id,name,enforcement,conditions}'
-gh api "repos/cephalopod-ai/cuttlefish/rulesets/<ID>" --jq '.required_status_checks, .required_pull_request_reviews'
+npm view cuttlefish-cli version
 ```
 
-**Exit criteria:** readback proves `main` requires the seven CI checks, ≥1
-review, restricts direct pushes, and an explicit (documented) emergency path
-exists or bypass posture is recorded as deliberate.
+```bash
+gh release view v0.23.9 --json tagName,isDraft,assets
+```
+
+```bash
+grep cuttlefish-cli- Formula/cuttlefish.rb
+```
+
+**Done when** npm, the tag, the manifest, the release assets, the formula and
+the docs agree on one version, and the draft's disposition is recorded.
 
 ---
 
-## SEC-CUT-016 — Push protection (P2)
+## RSP-CUT-002: protect the npm-production environment (P2)
 
-**Status:** mostly resolved. The license-free Gitleaks gate **is landed and
-green on GitHub-hosted CI** (run `31923221858`, 2026-08-16, success). The
-`secret-scan.yml` workflow installs pinned Gitleaks CLI `v8.30.1` from source
-(no `GITLEAKS_LICENSE` required) and runs `gitleaks git --redact --verbose .`
-with `fetch-depth: 0` (full history). The earlier failure (`31611836884`) was
-the deprecated `gitleaks-action` marketplace action, which requires a paid
-license for org repos — it has been replaced.
-
-**Remaining:** enable GitHub-native secret scanning + push protection (the
-`security_and_analysis` payload is currently `null`).
-
-**Fix — enable platform secret scanning and push protection:**
-
-```bash
-gh api -X PATCH repos/cephalopod-ai/cuttlefish \
-  -f security_and_analysis[secret_scanning][status]=enabled \
-  -f security_and_analysis[secret_scanning_push_protection][status]=enabled \
-  -f security_and_analysis[secret_scanning_non_provider_patterns][status]=enabled
-```
-
-> Note: GitHub may require the repo to have Advanced Security (GHAS) for some
-> patterns on private repos; this repo is **public**, so secret scanning and
-> push protection are available without GHAS.
-
-**Verify:**
-
-```bash
-gh api repos/cephalopod-ai/cuttlefish --jq '.security_and_analysis'
-# Expect: secret_scanning.enabled == true, secret_scanning_push_protection.enabled == true
-```
-
-**Exit criteria:** at least one maintained scanner runs on push/PR/history
-(Gitleaks — done, green), the latest hosted scan is green (done,
-`31923221858`), and push protection is enabled or its absence is explicitly
-accepted. If push protection is intentionally not enabled, record the
-acceptance here and close the item.
-
----
-
-## RSP-CUT-002 — npm-production environment protection (P2)
-
-**Status:** open. The `npm-production` environment exists but has
-`protection_rules=[]`, `deployment_branch_policy=null`,
-`can_admins_bypass=true`.
-
-**Fix — add required reviewer + restrict to tagged releases:**
-
-```bash
-# Required reviewers (use the npm-release bot or a release team):
-gh api -X PUT repos/cephalopod-ai/cuttlefish/environments/npm-production \
-  -F wait_timer=0 \
-  -F reviewers[][type]=User -F reviewers[][id]=209696398 \
-  -F deployment_branch_policy[protected_branches]=false \
-  -F deployment_branch_policy[custom_branch_policies]=true
-
-# Then restrict the custom branch policy to the tag-bearing release flow:
-gh api -X POST repos/cephalopod-ai/cuttlefish/environments/npm-production/deployment-branch-policies \
-  -F name="main"
-```
-
-`release-npm.yml` triggers on `release: [published]` and verifies
-`v${VERSION} == ${GITHUB_REF_NAME}`, so the effective gate is a published
-release tag. Restricting the environment to `main` plus the tag-check step is
-sufficient; do **not** allow arbitrary branches.
-
-**Decide deliberately on `can_admins_bypass`:** if it stays `true`, document
-that an admin can bypass the reviewer gate as the emergency path. If it must
-be `false`, set it when creating the protection rule (the field is set on the
-environment's protection rule creation).
-
-**Verify:**
-
-```bash
-gh api repos/cephalopod-ai/cuttlefish/environments/npm-production \
-  --jq '{protection_rules, deployment_branch_policy, can_admins_bypass}'
-```
-
-**Exit criteria:** readback shows reviewer/wait safeguards, branch/tag policy
-restricts to `main`, bypass posture is deliberate and documented, and a
-release rehearsal (see REL-CUT-001) exercises them.
-
----
-
-## REL-CUT-001 — Complete v0.23.7 npm publication (P2)
-
-**Status:** open. Root cause now confirmed by run logs.
-
-**Root cause (from failed run `31612431897`):**
-
-```
-npm notice npm tokens that bypass 2FA are being restricted for account changes
-          and direct publishing.
-...
-npm error 404 Not Found - PUT https://registry.npmjs.org/cuttlefish-cli - Not found
-npm error 404  The requested resource 'cuttlefish-cli@0.23.7' could not be found
-          or you do not have permission to access it.
-```
-
-This is **not** a missing package (the package exists — `npm view cuttlefish-cli version` returns `0.23.6`). It is an **npm auth/2FA authority failure**: the
-`NPM_TOKEN` secret is either (a) a read-only/granular token without `publish`
-scope for `cuttlefish-cli`, or (b) an automation token whose 2FA posture is
-being restricted by npm's 2FA-bypass-token deprecation. The publish step ran
-with `--provenance`, which requires the token to support provenance attestation.
+`release-npm.yml` runs on a published release, so its ref is a tag. The
+environment policy must allow `v*` tags. A policy that allows only `main`
+rejects every release.
 
 **Fix:**
 
-1. **Regenerate `NPM_TOKEN`** as an npm **automation** token (or a granular
-   access token) with:
-   - `publish` permission on the `cuttlefish-cli` package (and `cuttlefish` if
-     that scope is also published), and
-   - 2FA set to `auth-and-writes` (NOT a token that bypasses 2FA).
-   - Provenance requires the token to allow provenance; automation tokens do.
-2. Update the GitHub Actions secret that `release-npm.yml` reads (`NPM_TOKEN`):
-   in **Settings → Secrets and variables → Actions**, edit the `NPM_TOKEN`
-   secret with the new automation token value.
-3. **Re-trigger the publish.** The release is already published (tag `v0.23.7`
-   exists, release is not a draft), so the `release: [published]` trigger has
-   already fired. Re-run the failed workflow directly:
-
-   ```bash
-   gh run rerun 31612431897 --repo cephalopod-ai/cuttlefish
-   ```
-
-   If rerun is unavailable (workflow changed since), trigger via
-   `workflow_dispatch` after adding that trigger, or delete and republish the
-   tag/release after fixing the token.
-4. **Remove the stale duplicate draft.** There are two `v0.23.7` releases:
-   one published (Latest) and one Draft. Delete the draft:
-
-   ```bash
-   # Find the draft release id:
-   gh api repos/cephalopod-ai/cuttlefish/releases \
-     --jq '.[] | select(.tag_name=="v0.23.7" and .draft==true) | .id'
-   # Delete it:
-   gh api -X DELETE repos/cephalopod-ai/cuttlefish/releases/<DRAFT_ID>
-   ```
-5. **Verify convergence:**
-
-   ```bash
-   npm view cuttlefish-cli version          # expect 0.23.7
-   node -p "require('./packages/cuttlefish/package.json').version"  # 0.23.7
-   git tag --list 'v0.23.7'                 # present
-   # Homebrew formula: bump-formula.yml runs on release and should auto-bump.
-   # Verify after publish:
-   grep 'cuttlefish-cli-' Formula/cuttlefish-cli.rb | head -1
-   ```
-
-**Exit criteria:** npm, tag, package manifest, release assets, Homebrew
-formula, and release docs agree on `0.23.7`; duplicate draft disposition is
-recorded; downstream workflows (release-artifacts, bump-formula) are green.
-
----
-
-## DEP-CUT-002 — Dependabot alert convergence (P2)
-
-**Status:** source-side resolved. The `brace-expansion` overrides are on
-`main` and pushed:
-
+```bash
+gh api -X PUT repos/cephalopod-ai/cuttlefish/environments/npm-production --input - <<'JSON'
+{
+  "wait_timer": 0,
+  "prevent_self_review": false,
+  "reviewers": [{ "type": "User", "id": 209696398 }],
+  "deployment_branch_policy": {
+    "protected_branches": false,
+    "custom_branch_policies": true
+  }
+}
+JSON
 ```
-package.json:
-  "brace-expansion@<2.0.0": "1.1.18"
-  "brace-expansion@>=5.0.0 <5.0.9": "5.0.9"
-```
-
-**Remaining:** confirm Dependabot alert 15 is closed. The Dependabot alerts
-API returns `403` for the current token (missing `security_events` scope), so
-this must be verified in the UI or with a token that has that scope.
-
-**Fix / verify:**
 
 ```bash
-# Requires a token with the `security_events` scope:
-gh api repos/cephalopod-ai/cuttlefish/dependabot/alerts?state=open \
-  --jq '.[] | {number, package:.security_vulnerability.package.name, severity:.security_advisory.severity}'
+gh api -X POST repos/cephalopod-ai/cuttlefish/environments/npm-production/deployment-branch-policies -f name='v*' -f type=tag
 ```
 
-If alert 15 is still open against `brace-expansion` despite the override
-resolving it at install time, Dependabot may be alerting on a path the pnpm
-override doesn't cover (e.g., a dev-only transitive path or a different
-manifest). Either:
+Confirm that the reviewer ID belongs to the intended person with
+`gh api user/209696398 --jq .login`. With one maintainer, preventing
+self-review would leave no one able to approve a release. Decide whether admins
+may bypass the rule and record the choice.
 
-- add the override to cover the alerted range, or
-- dismiss alert 15 as a governed exception (in **Settings → Code security →
-  Dependabot → alert 15 → Dismiss**, reason "tolerable risk" or "used in tests
-  only"), and record the exception in the governance exception inventory.
+**Verify:**
 
-**Exit criteria:** full dependency audit has no unaccepted high advisory,
-production audit stays clean, lint/tests pass (already true on `80157f6`), and
-Dependabot alert 15 is closed or covered by a recorded governed exception.
+```bash
+gh api repos/cephalopod-ai/cuttlefish/environments/npm-production --jq '{protection_rules, deployment_branch_policy, can_admins_bypass}'
+```
+
+```bash
+gh api repos/cephalopod-ai/cuttlefish/environments/npm-production/deployment-branch-policies
+```
+
+**Done when** the reviewer and tag policy read back correctly, the bypass choice
+is recorded, and a release has passed through the gate.
 
 ---
 
-## TST-CUT-004 — Scroll-resize CI (P2) — RESOLVED
+## RSP-CUT-001: protect `main` (P1)
 
-**Status:** **satisfied.** The scroll-resize product/test repair is on `main`,
-and the GitHub-hosted CI is green on the latest commit (`80157f6`, run
-`31923221899`): `build`, `typecheck`, `unit-tests`, `windows`, `e2e`,
-`Run Gitleaks Scan`, and `giles` all report `success`. The referenced failure
-`31611837069` (2026-08-12, pre-repair) has been superseded by green runs on
-2026-08-13 (`31729617879`) and 2026-08-16 (`31923221899`).
+Settle these three points first. Each one changes the payload.
 
-**Action:** move to [TODO_HISTORY.md](TODO_HISTORY.md). No further work.
+- **Homebrew updates.** `bump-formula.yml` pushes its commit to `main` as
+  `github-actions[bot]`. A pull-request rule rejects that push. Change the
+  workflow to open a pull request, or grant a deliberate bypass.
+- **Merge style.** `required_linear_history` rejects merge commits, and `main`
+  has recent ones. Keep the rule only if branches will be squashed or rebased.
+- **Reviews.** Authors cannot approve their own pull requests. With one
+  maintainer, a required count of 1 blocks every change without a bypass.
+
+**Fix:**
+
+```bash
+gh api -X POST repos/cephalopod-ai/cuttlefish/rulesets --input - <<'JSON'
+{
+  "name": "main-protection",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": { "include": ["refs/heads/main"], "exclude": [] }
+  },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    { "type": "required_linear_history" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "required_status_checks": [
+          { "context": "build" },
+          { "context": "typecheck" },
+          { "context": "unit-tests" },
+          { "context": "windows" },
+          { "context": "e2e" },
+          { "context": "Run Gitleaks Scan" },
+          { "context": "giles" }
+        ]
+      }
+    }
+  ]
+}
+JSON
+```
+
+The contexts match the check names on `18c8c91`. The `giles` job passes without
+evaluating any rule when the tool is missing from the runner, so it adds no
+protection today.
+
+**Emergency path:** name a bypass actor in `bypass_actors` and record who may
+use it. Do not leave enforcement at `evaluate` as the normal state.
+
+**Verify:**
+
+```bash
+gh api repos/cephalopod-ai/cuttlefish/rulesets --jq '.[] | {id, name, enforcement}'
+```
+
+```bash
+gh api repos/cephalopod-ai/cuttlefish/rulesets/<ID> --jq '{conditions, rules, bypass_actors}'
+```
+
+**Done when** the readback matches the chosen policy, the emergency path is
+recorded, and the Homebrew workflow has a working route.
+
+---
+
+## SEC-CUT-016: push protection (P2)
+
+The Gitleaks CLI scan runs on push, pull request and schedule over the full
+history, and is green. GitHub's own secret scanning and push protection are off.
+
+**Fix:**
+
+```bash
+gh api -X PATCH repos/cephalopod-ai/cuttlefish --input - <<'JSON'
+{
+  "security_and_analysis": {
+    "secret_scanning": { "status": "enabled" },
+    "secret_scanning_push_protection": { "status": "enabled" }
+  }
+}
+JSON
+```
+
+**Verify:**
+
+```bash
+gh api repos/cephalopod-ai/cuttlefish --jq '.security_and_analysis | {secret_scanning, secret_scanning_push_protection}'
+```
+
+**Done when** both report `enabled`, or their absence is recorded as accepted in
+[DECISION_LOG.md](DECISION_LOG.md).
+
+---
+
+## Closed here
+
+`DEP-CUT-002` and `TST-CUT-004` are closed in [TODO_HISTORY.md](TODO_HISTORY.md).
+Newer dependency advisories are tracked as `DEP-CUT-003`, which needs a code
+change rather than a settings change.

@@ -35,6 +35,12 @@ export function queueParentReport(parent: Session, prompt: string, child?: Sessi
   }).immediate();
 }
 
+/**
+ * Acknowledge the child reports that this queue item delivered to its parent.
+ *
+ * A report counts only if the child still belongs to the parent and neither its run
+ * nor its report has been replaced. The parent must have settled to idle.
+ */
 export function acknowledgeConsumedReports(item: QueueItem, parent: Session): void {
   if (item.sessionId !== parent.id || parent.status !== "idle" || parent.executionBoundary?.cancelled) return;
   for (const report of item.dispatchAuthority?.reports ?? []) {

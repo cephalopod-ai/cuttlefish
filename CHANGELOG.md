@@ -9,6 +9,18 @@
   supplies it. Dispatch requires a verified subscription and native sandbox.
 
 ### Fixed
+- **Worktree exports keep non-UTF-8 text intact.** A patch from an isolated or
+  dual-lane run replaced bytes in files such as Latin-1 sources, passed its own
+  digest check, and the worktree was then removed. Patches are now handled as
+  bytes throughout. `cuttlefish worktree diff` prints the exact patch, so its
+  output can be redirected to a file and applied. A dual-lane run with such
+  files that was awaiting selection during the upgrade is refused and must be
+  compared again.
+- **Personal Git settings no longer change worktree patches.** Settings such as
+  `diff.noprefix`, `diff.context=0` and `color.ui=always` produced exports that did
+  not apply. `apply.whitespace=fix` silently altered files during a dual-lane
+  apply, and `status.showUntrackedFiles=no` let existing untracked files be
+  credited to a worker. The gateway now sets these options itself.
 - Protected worktree output before dispatch, preserved the other lane's work
   after a failure, and refused partial Git application and inconsistent archives.
 - Kept approval resumes on the employee review path, preserved active waits

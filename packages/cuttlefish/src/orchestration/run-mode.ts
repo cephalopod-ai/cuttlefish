@@ -15,13 +15,14 @@ import {
   beginWorkspaceReview,
   retainWorktreeOutput,
   releaseWorktreeOutput,
-  diffGitWorkspace,
+  patchGitWorkspace,
   cleanupReviewBundle,
   type ReviewBase,
   cleanupWorktree,
   createImplementationWorktree,
   createReviewBundle,
   diffWorktree,
+  patchWorktree,
   resolveTaskBaseCwd,
   type ReviewBundleHandle,
   type WorktreeHandle,
@@ -99,8 +100,8 @@ export interface OrchestrationRunSession {
 }
 
 export type ImplementationWorkspace =
-  | { mode: "shared"; cwd: string; downgradeReason?: string; base?: ReviewBase; frozenPatch?: string }
-  | { mode: "implementation_worktree"; cwd: string; handle: WorktreeHandle; frozenPatch?: string };
+  | { mode: "shared"; cwd: string; downgradeReason?: string; base?: ReviewBase; frozenPatch?: Buffer }
+  | { mode: "implementation_worktree"; cwd: string; handle: WorktreeHandle; frozenPatch?: Buffer };
 
 export type OrchestrationLeaseWorkspace =
   | ImplementationWorkspace
@@ -112,6 +113,10 @@ interface CapturedCompletion {
   error?: unknown;
 }
 
+/**
+ * Validate a live task, request its leases and run it. Returns `blocked_resource`
+ * when the request was queued. Throws if orchestration is disabled.
+ */
 export async function runOrchestrationTask(opts: RunOrchestrationTaskOptions): Promise<OrchestrationRunTaskResult> {
   if (opts.context.getConfig().orchestration?.enabled !== true) {
     throw new Error("orchestration runtime is disabled in config");
@@ -168,6 +173,12 @@ export async function runOrchestrationTask(opts: RunOrchestrationTaskOptions): P
   }
 }
 
+/**
+ * Run each leased role in order on an existing allocation and stop at the first failure.
+ *
+ * An isolated worktree is removed only after its patch is stored. If export fails or
+ * the worker throws, the worktree is kept and its path is reported.
+ */
 export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrationTaskOptions): Promise<OrchestrationRunTaskResult> {
   const runtime = opts.context.orchestration?.runtime;
   if (!runtime) throw new Error("orchestration runtime is not enabled");
@@ -233,12 +244,12 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           effortLevel: opts.task.effortLevel,
         });
         if (workspace.mode === "shared" && workspace.base) {
-          workspace.frozenPatch = workspace.base.reason ? "" : diffGitWorkspace(workspace.cwd, [], 30_000, workspace.base.revision);
+          workspace.frozenPatch = workspace.base.reason ? Buffer.alloc(0) : patchGitWorkspace(workspace.cwd, [], 30_000, workspace.base.revision);
         }
         if (workspace.mode === "implementation_worktree") {
           const handle = workspace.handle;
           try {
-            workspace.frozenPatch = diffWorktree(handle);
+            workspace.frozenPatch = patchWorktree(handle);
             session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
               runId, lease.role, handle.baseRevision, workspace.frozenPatch, runtime.getStore()).path;
             releaseWorktreeOutput(handle);
@@ -313,6 +324,10 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
   };
 }
 
+/**
+ * Run one role as a session and release its lease. The role succeeds only if the
+ * session settled cleanly, sent a completion event and still held a valid lease.
+ */
 export async function runOrchestrationLeaseTurn(opts: {
   context: ApiContext;
   mode: LiveRunMode;
@@ -600,6 +615,7 @@ function normalizeTaskPayload(
   };
 }
 
+/** A role failed unless its session is idle with no recorded error. */
 export function orchestrationSessionFailed(session: OrchestrationRunSession): boolean {
   return session.status !== "idle" || Boolean(session.error);
 }

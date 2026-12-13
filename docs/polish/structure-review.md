@@ -17,7 +17,7 @@
 ## Changes Applied
 
 - Removed a stale `TEMPLATE_DIR` import from `packages/cuttlefish/src/cli/instances.ts`.
-- Added `docs/polish/todo-ledger.md` so TODO/debug-marker dispositions have a current Cuttlefish-owned record.
+- Added a polish TODO ledger. Its closed items moved to `docs/TODO_HISTORY.md` on 2026-12-13, and the separate file was retired.
 
 ## Deferred Recommendations
 

@@ -4,6 +4,7 @@ import { initDb } from './core.js';
 import { getSession, patchSessionTransportMeta, updateSession } from './sessions.js';
 import { queueDispatchAuthority } from '../execution-boundary.js';
 
+/** One durable prompt waiting for, holding or finished with its turn in a session queue. */
 export interface QueueItem {
   id: string;
   sessionId: string;
@@ -11,6 +12,7 @@ export interface QueueItem {
   prompt: string;
   status: "pending" | "running" | "cancelled" | "completed" | "denied" | "uncertain";
   dispatchAuthority: QueueDispatchAuthority | null;
+  /** A stored authority failed validation. Dispatch must refuse the item, not treat it as unrestricted. */
   dispatchAuthorityInvalid: boolean;
   position: number;
   createdAt: string;
@@ -27,6 +29,13 @@ function queueRow(row: Record<string, unknown>): QueueItem {
     dispatchAuthorityInvalid: row.dispatchAuthority != null && !isQueueDispatchAuthority(authority) } as unknown as QueueItem;
 }
 
+/**
+ * Append a prompt to a session queue and return its ID.
+ *
+ * An `operationId` makes the call idempotent: repeating it with the same payload
+ * returns the existing ID in any state, and reusing it with a different payload
+ * throws. Omit `authority` to derive it from the session; pass `null` for none.
+ */
 export function enqueueQueueItem(sessionId: string, sessionKey: string, prompt: string, authority?: QueueDispatchAuthority | null, operationId?: string): string {
   const db = initDb();
   const id = operationId ?? randomUUID();
@@ -78,18 +87,21 @@ export function markQueueItemRunning(itemId: string): boolean {
   return result.changes > 0;
 }
 
+/** Settle a running item. Items in any other state are left unchanged. */
 export function markQueueItemCompleted(itemId: string): void {
   const db = initDb();
   db.prepare("UPDATE queue_items SET status = 'completed', completed_at = ? WHERE id = ? AND status = 'running'")
     .run(new Date().toISOString(), itemId);
 }
 
+/** Read one item in any state. */
 export function getQueueItem(itemId: string): QueueItem | undefined {
   const db = initDb();
   const row = db.prepare(`${SELECT_QUEUE} WHERE id = ?`).get(itemId) as Record<string, unknown> | undefined;
   return row ? queueRow(row) : undefined;
 }
 
+/** Settle an item that admission refused, before or after its claim. */
 export function markQueueItemDenied(itemId: string): void {
   initDb().prepare("UPDATE queue_items SET status = 'denied', completed_at = ? WHERE id = ? AND status IN ('pending', 'running')").run(new Date().toISOString(), itemId);
 }
@@ -99,6 +111,7 @@ export function retainQueueItemPending(itemId: string): void {
   initDb().prepare("UPDATE queue_items SET status = 'pending', started_at = NULL WHERE id = ? AND status = 'running'").run(itemId);
 }
 
+/** Cancel an item that has not been claimed. Returns false once it is running or settled. */
 export function cancelQueueItem(itemId: string): boolean {
   const db = initDb();
   const result = db.prepare(
@@ -107,6 +120,7 @@ export function cancelQueueItem(itemId: string): boolean {
   return result.changes > 0;
 }
 
+/** Same as {@link cancelQueueItem}, but only if the item belongs to this session and key. */
 export function cancelQueueItemForSession(itemId: string, sessionId: string, sessionKey: string): boolean {
   const db = initDb();
   const result = db.prepare(
@@ -115,6 +129,10 @@ export function cancelQueueItemForSession(itemId: string, sessionId: string, ses
   return result.changes > 0;
 }
 
+/**
+ * Number of operations with an unknown outcome in the current recovery incident.
+ * Returns 0 once the operator has reconciled it, even though old rows remain.
+ */
 export function uncertainQueueCount(sessionId: string): number {
   const marker = getSession(sessionId)?.transportMeta?.dispatchRecovery;
   if (!marker || typeof marker !== 'object' || Array.isArray(marker) || marker.state !== 'uncertain') return 0;
@@ -124,6 +142,7 @@ export function uncertainQueueCount(sessionId: string): number {
     .get(sessionId) as { count: number }).count;
 }
 
+/** Pending and running items in dispatch order. */
 export function getQueueItems(sessionKey: string): QueueItem[] {
   const db = initDb();
   return db.prepare(
@@ -131,6 +150,7 @@ export function getQueueItems(sessionKey: string): QueueItem[] {
   ).all(sessionKey).map((row) => queueRow(row as Record<string, unknown>));
 }
 
+/** Unclaimed items in dispatch order. The first one is next to run. */
 export function listPendingQueueItems(sessionKey: string): QueueItem[] {
   const db = initDb();
   return db.prepare(
@@ -138,12 +158,12 @@ export function listPendingQueueItems(sessionKey: string): QueueItem[] {
   ).all(sessionKey).map((row) => queueRow(row as Record<string, unknown>));
 }
 
+/** True when another unclaimed item is ahead of this one. False if it is not pending. */
 export function hasPendingQueueItemBefore(sessionKey: string, itemId: string): boolean {
-  const items = listPendingQueueItems(sessionKey);
-  const index = items.findIndex((item) => item.id === itemId);
-  return index > 0;
+  return listPendingQueueItems(sessionKey).findIndex(({ id }) => id === itemId) > 0;
 }
 
+/** Cancel every unclaimed item for a key and return how many changed. */
 export function cancelAllPendingQueueItems(sessionKey: string): number {
   const db = initDb();
   const result = db.prepare(
@@ -152,6 +172,7 @@ export function cancelAllPendingQueueItems(sessionKey: string): number {
   return result.changes;
 }
 
+/** Persist a pause so it survives a restart. Pausing again refreshes the timestamp. */
 export function pauseQueueKey(sessionKey: string): void {
   const db = initDb();
   db.prepare(
@@ -159,11 +180,13 @@ export function pauseQueueKey(sessionKey: string): void {
   ).run(sessionKey, new Date().toISOString());
 }
 
+/** Remove a persisted pause. This does not dispatch anything. */
 export function resumeQueueKey(sessionKey: string): void {
   const db = initDb();
   db.prepare("DELETE FROM queue_pauses WHERE session_key = ?").run(sessionKey);
 }
 
+/** Paused keys, oldest pause first. */
 export function listPausedQueueKeys(): string[] {
   const db = initDb();
   return db.prepare("SELECT session_key as sessionKey FROM queue_pauses ORDER BY paused_at ASC")
@@ -194,6 +217,7 @@ export function recoverStaleQueueItems(): number {
   })();
 }
 
+/** Unclaimed items across all sessions, oldest first, for replay after a restart. */
 export function listAllPendingQueueItems(): QueueItem[] {
   const db = initDb();
   return db.prepare(

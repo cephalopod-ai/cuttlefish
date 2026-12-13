@@ -20,6 +20,7 @@ import { cancelSessionExecutionBoundary, queueDispatchAuthority } from "../sessi
 
 const CHECKPOINT_META_KEY = "humanCheckpoint";
 
+/** The checkpoint already has a different terminal decision. */
 export class CheckpointDecisionConflictError extends Error {
   constructor(
     public readonly checkpoint: Approval,
@@ -70,32 +71,44 @@ async function exportCheckpointDecision(
   }
 }
 
+/** List checkpoint approvals, optionally by state or session. */
 export function listCheckpoints(filter?: { state?: Approval["state"] | "all"; sessionId?: string }): Approval[] {
   return listApprovals({ ...filter, type: "checkpoint" });
 }
 
+/** Read an approval by ID, only if it is a checkpoint. */
 export function getCheckpoint(id: string): Approval | undefined {
   const approval = getApproval(id);
   return approval?.type === "checkpoint" ? approval : undefined;
 }
 
+/** Validate a request body. Unknown options are dropped, and an empty list means all four. */
 export function parseCheckpointPayload(body: Record<string, unknown>): CheckpointPayload {
   const decisionNeeded = safeTrim(body.decisionNeeded);
   const why = safeTrim(body.why);
   if (!decisionNeeded) throw new Error("decisionNeeded is required");
   if (!why) throw new Error("why is required");
+  const affectedFiles = stringList(body.affectedFiles);
+  const affectedArtifacts = stringList(body.affectedArtifacts);
+  const affectedActions = stringList(body.affectedActions);
+  const resumePrompt = safeTrim(body.resumePrompt);
+  const revisePrompt = safeTrim(body.revisePrompt);
   return {
     decisionNeeded,
     why,
-    ...(stringList(body.affectedFiles) ? { affectedFiles: stringList(body.affectedFiles)! } : {}),
-    ...(stringList(body.affectedArtifacts) ? { affectedArtifacts: stringList(body.affectedArtifacts)! } : {}),
-    ...(stringList(body.affectedActions) ? { affectedActions: stringList(body.affectedActions)! } : {}),
-    ...(optionList(body.options) ? { options: optionList(body.options)! } : { options: ["approved", "rejected", "deferred", "revised"] }),
-    ...(safeTrim(body.resumePrompt) ? { resumePrompt: safeTrim(body.resumePrompt) } : {}),
-    ...(safeTrim(body.revisePrompt) ? { revisePrompt: safeTrim(body.revisePrompt) } : {}),
+    ...(affectedFiles && { affectedFiles }),
+    ...(affectedArtifacts && { affectedArtifacts }),
+    ...(affectedActions && { affectedActions }),
+    options: optionList(body.options) ?? ["approved", "rejected", "deferred", "revised"],
+    ...(resumePrompt && { resumePrompt }),
+    ...(revisePrompt && { revisePrompt }),
   };
 }
 
+/**
+ * Open a checkpoint. It pauses the session unless `pauseSession` is false.
+ * Throws if the session is already waiting on another decision.
+ */
 export function createCheckpoint(input: {
   sessionId: string;
   payload: CheckpointPayload;
@@ -161,6 +174,14 @@ function defaultResultingAction(
   return prompt ? "resume_session" : "record_only";
 }
 
+/**
+ * Resolve a checkpoint and carry out its resulting action.
+ *
+ * Repeating the same decision returns the stored result with `idempotent: true`. A
+ * different one throws {@link CheckpointDecisionConflictError}. Deferring a pausing
+ * checkpoint opens a linked follow-up. Deferring one that does not pause currently
+ * throws. See CHK-DEFER-001 in docs/TODO_LEDGER.md.
+ */
 export async function applyCheckpointDecision(
   checkpointId: string,
   input: {
@@ -210,6 +231,7 @@ export async function applyCheckpointDecision(
   let resolved: Approval;
   let followUp: Approval | undefined;
   let ownsPause = false;
+  /** Reject a decision from a checkpoint that does not own the current wait. Runs inside the transaction. */
   function validateOwner() {
     const target = getSession(checkpoint!.sessionId);
     const marker = target?.transportMeta?.humanCheckpoint as JsonObject | undefined;

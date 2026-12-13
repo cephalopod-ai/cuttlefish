@@ -10,6 +10,18 @@ export const WORKTREE_MARKER = ".cuttlefish-worktree.json";
 // Written *beside* the (not-yet-created) worktree directory before `git worktree
 // add` runs — see the two-phase marker comment in createImplementationWorktree.
 export const PENDING_WORKTREE_MARKER_SUFFIX = ".cuttlefish-worktree.pending.json";
+/** Sibling marker that tells every reaper to keep a worktree whose output may be unexported. */
+const RETAIN_MARKER_SUFFIX = ".retain";
+// Git reads the operator's configuration on every call. These options pin whatever
+// would change a patch, or what counts as a change, so a personal setting cannot.
+const PATCH_FORMAT_ARGS = [
+  "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3",
+  "--src-prefix=a/", "--dst-prefix=b/", "--no-relative", "--submodule=short",
+];
+/** Apply content as exported. `apply.whitespace=fix` would otherwise rewrite it silently. */
+const APPLY_ARGS = ["apply", "--whitespace=nowarn"];
+const STATUS_ARGS = ["status", "--porcelain", "--untracked-files=normal"];
+
 export const DEFAULT_MAX_WORKTREES = 8;
 export const DEFAULT_REVIEW_BUNDLE_RETENTION_MS = 24 * 60 * 60 * 1_000;
 
@@ -56,6 +68,7 @@ export interface ReviewBundleReapOptions {
   maxAgeMs?: number;
 }
 
+/** Read the worktree root and cap from config. An invalid cap falls back to the default. */
 export function resolveWorktreeOptions(config: CuttlefishConfig): WorktreeOptions {
   const configuredMax = config.orchestration?.maxWorktrees;
   return {
@@ -66,6 +79,10 @@ export function resolveWorktreeOptions(config: CuttlefishConfig): WorktreeOption
   };
 }
 
+/**
+ * Resolve a task directory through symlinks and require it to sit inside an
+ * allowed workspace root when any roots are configured.
+ */
 export function resolveTaskBaseCwd(cwd: string | undefined, config: CuttlefishConfig): string {
   const candidate = cwd ?? config.workspaces?.defaultCwd ?? CUTTLEFISH_HOME;
   const resolved = fs.realpathSync(candidate);
@@ -82,6 +99,13 @@ export function resolveTaskBaseCwd(cwd: string | undefined, config: CuttlefishCo
   return resolved;
 }
 
+/**
+ * Create an isolated worktree on a generated branch at the current `HEAD`.
+ *
+ * A directory outside Git returns `shared` with a downgrade reason. The call
+ * throws when the worktree cap is reached, the task and lane already have a
+ * worktree, or retained output still needs reconciliation.
+ */
 export function createImplementationWorktree(opts: {
   taskId: string;
   lane: string;
@@ -101,7 +125,7 @@ export function createImplementationWorktree(opts: {
   const occupied = new Set(listManagedWorktrees(root).map(handle => handle.path));
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const dir = path.join(root, entry.name);
-    if (entry.isDirectory() && GENERATED_WORKTREE_DIR_RE.test(entry.name) && fs.existsSync(dir + ".retain")) occupied.add(dir);
+    if (entry.isDirectory() && GENERATED_WORKTREE_DIR_RE.test(entry.name) && fs.existsSync(retainMarkerPath(dir))) occupied.add(dir);
   }
   if (occupied.size >= opts.worktrees.maxWorktrees) {
     throw new Error(`orchestration worktree limit reached: ${occupied.size}/${opts.worktrees.maxWorktrees}`);
@@ -112,7 +136,8 @@ export function createImplementationWorktree(opts: {
   const worktreePath = path.join(root, `cuttlefish-${taskId}-${lane}`);
   assertInsideRoot(root, worktreePath);
   if (fs.existsSync(worktreePath)) throw new Error(`orchestration worktree already exists: ${worktreePath}`);
-  if (fs.existsSync(worktreePath + ".retain")) throw new Error(`Reconcile retained worktree evidence at ${worktreePath}.retain before reuse`);
+  const retainMarker = retainMarkerPath(worktreePath);
+  if (fs.existsSync(retainMarker)) throw new Error(`Reconcile retained worktree evidence at ${retainMarker} before reuse`);
 
   const createdAt = (opts.now?.() ?? new Date()).toISOString();
   const branch = `cuttlefish/${taskId}/${lane}/${Date.now()}`;
@@ -161,11 +186,18 @@ function removePendingMarker(pendingMarkerPath: string): void {
   }
 }
 
+/** Readable view of {@link patchWorktree}. Lossy for non-UTF-8 files, so never store, hash or apply it. */
 export function diffWorktree(handle: WorktreeHandle): string {
-  return patchWorktree(handle);
+  return patchWorktree(handle).toString("utf8");
 }
 
-export function patchWorktree(handle: WorktreeHandle): string {
+/**
+ * Export everything the worker changed since the allocation base, committed or not.
+ * The result is Git's exact output. Keep it as bytes wherever it is stored or applied.
+ * Throws if the directory no longer resolves to its own Git worktree, so a broken
+ * link cannot produce a diff of some other repository.
+ */
+export function patchWorktree(handle: WorktreeHandle): Buffer {
   const root = findGitRoot(handle.path, 30_000);
   if (!root || fs.realpathSync(root) !== fs.realpathSync(handle.path)) {
     throw new Error("Cannot export worktree without its original Git linkage");
@@ -173,14 +205,25 @@ export function patchWorktree(handle: WorktreeHandle): string {
   return captureGitDiff(handle.path, [WORKTREE_MARKER], 30_000, handle.baseRevision);
 }
 
+/** Starting point for attributing changes in a shared workspace. */
 export interface ReviewBase {
+  /** Clean commit to diff against. Absent when the start could not be attributed. */
   revision?: string;
+  /** Why a diff must be withheld. May be set later if another run overlaps. */
   reason?: string;
+  /** Stop tracking this run. Callers must invoke it when the run settles. */
   release: () => void;
 }
 
+/** Runs currently writing to each shared Git root. Process-local by design. */
 const writers = new Map<string, Set<ReviewBase>>();
 
+/**
+ * Register a run in a shared workspace and capture its clean starting commit.
+ *
+ * Overlap marks every active run in that Git root, including ones that started
+ * clean. Only runs in this process are visible; other writers are not detected.
+ */
 export function beginWorkspaceReview(cwd: string | null | undefined, config: CuttlefishConfig): ReviewBase {
   const base: ReviewBase = { release: () => {} };
   if (!cwd) return base;
@@ -199,7 +242,7 @@ export function beginWorkspaceReview(cwd: string | null | undefined, config: Cut
     };
     if (active.size > 1) {
       for (const writer of active) writer.reason = "overlapping employee runs in shared workspace";
-    } else if (git("status", "--porcelain")) base.reason = "pre-existing workspace changes";
+    } else if (git(...STATUS_ARGS)) base.reason = "pre-existing workspace changes";
     else base.revision = git("rev-parse", "HEAD");
   } catch {
     base.reason = "workspace baseline unavailable";
@@ -207,31 +250,37 @@ export function beginWorkspaceReview(cwd: string | null | undefined, config: Cut
   return base;
 }
 
+/** Full commit ID of `HEAD` in `cwd`. */
 export function gitHeadRevision(cwd: string): string {
   return runGit(["rev-parse", "HEAD"], cwd, 10_000).trim();
 }
 
+/** True when Git reports staged, unstaged or untracked changes. */
 export function isGitWorkspaceDirty(cwd: string): boolean {
-  return runGit(["status", "--porcelain"], cwd).trim().length > 0;
+  return runGit(STATUS_ARGS, cwd).trim().length > 0;
 }
 
-export function applyPatchToGitWorkspace(cwd: string, patch: string): void {
+/**
+ * Apply a patch to the working tree without staging or committing it.
+ * The `--check` pass runs first, so a patch that does not apply changes nothing.
+ */
+export function applyPatchToGitWorkspace(cwd: string, patch: Buffer): void {
   // git apply from a subdirectory silently skips edits outside that prefix.
   // Compare the paths Git would actually consume before allowing any writes.
   const root = runGit(["rev-parse", "--show-toplevel"], cwd, 10_000).trim();
   if (fs.realpathSync(cwd) !== fs.realpathSync(root)) {
-    const paths = (dir: string) => execFileSync("git", ["apply", "--numstat", "-z"], {
+    const paths = (dir: string) => execFileSync("git", [...APPLY_ARGS, "--numstat", "-z"], {
       cwd: dir, input: patch, timeout: 10_000, stdio: ["pipe", "pipe", "pipe"],
     });
     if (!paths(root).equals(paths(cwd))) throw new Error("Patch includes changes outside the target directory");
   }
-  execFileSync("git", ["apply", "--check"], {
+  execFileSync("git", [...APPLY_ARGS, "--check"], {
     cwd,
     input: patch,
     encoding: "utf-8",
     stdio: ["pipe", "pipe", "pipe"],
   });
-  execFileSync("git", ["apply"], {
+  execFileSync("git", APPLY_ARGS, {
     cwd,
     input: patch,
     encoding: "utf-8",
@@ -239,20 +288,31 @@ export function applyPatchToGitWorkspace(cwd: string, patch: string): void {
   });
 }
 
-export function diffWorktreeByTaskLane(root: string, taskId: string, lane: string): string {
-  return diffWorktree(requireManagedWorktree(root, taskId, lane));
+/** {@link patchWorktree} for a managed worktree found by task and lane. Throws if none exists. */
+export function patchWorktreeByTaskLane(root: string, taskId: string, lane: string): Buffer {
+  return patchWorktree(requireManagedWorktree(root, taskId, lane));
 }
 
 /** Record the retention decision before a worker produces anything. Its own
  * git clean may remove the in-tree marker, and the daemon may stop mid-export. */
 export function retainWorktreeOutput(handle: WorktreeHandle, runId: string): void {
-  fs.writeFileSync(handle.path + ".retain", runId, { flag: "wx" });
+  fs.writeFileSync(retainMarkerPath(handle.path), runId, { flag: "wx" });
 }
 
+/** Drop the retention marker. Call this only after the output is stored elsewhere or discarded on purpose. */
 export function releaseWorktreeOutput(handle: WorktreeHandle): void {
-  fs.rmSync(handle.path + ".retain", { force: true });
+  fs.rmSync(retainMarkerPath(handle.path), { force: true });
 }
 
+function retainMarkerPath(worktreePath: string): string {
+  return `${worktreePath}${RETAIN_MARKER_SUFFIX}`;
+}
+
+/**
+ * Remove a worktree and its generated branch, discarding any unexported output.
+ * `removed` is false only when the directory was already gone. The retention marker
+ * is left for the caller to release.
+ */
 export function cleanupWorktree(handle: WorktreeHandle): WorktreeCleanupResult {
   if (!fs.existsSync(handle.path)) return { path: handle.path, removed: false };
   makeWritable(handle.path);
@@ -288,6 +348,7 @@ export function cleanupWorktree(handle: WorktreeHandle): WorktreeCleanupResult {
   return { path: handle.path, removed: true };
 }
 
+/** Explicit operator cleanup by task and lane. Also releases the retention marker. */
 export function cleanupWorktreeByTaskLane(root: string, taskId: string, lane: string): WorktreeCleanupResult {
   const worktreePath = worktreePathForTaskLane(root, taskId, lane);
   if (!fs.existsSync(worktreePath)) return { path: worktreePath, removed: false };
@@ -297,13 +358,17 @@ export function cleanupWorktreeByTaskLane(root: string, taskId: string, lane: st
   return result;
 }
 
+/**
+ * Write a reviewer-only directory holding `patch.diff` and `metadata.json`.
+ * A `frozenPatch` wins over a live diff, so the reviewer sees what was exported.
+ */
 export function createReviewBundle(opts: {
   taskId: string;
   role: string;
   workerId: string;
   sourceCwd: string;
   sourceWorktree?: WorktreeHandle;
-  frozenPatch?: string;
+  frozenPatch?: Buffer;
   reviewBase?: ReviewBase;
   now?: () => Date;
 }): ReviewBundleHandle {
@@ -314,8 +379,8 @@ export function createReviewBundle(opts: {
   const patchPath = path.join(bundlePath, "patch.diff");
   const metadataPath = path.join(bundlePath, "metadata.json");
   const patch = opts.frozenPatch ?? (opts.sourceWorktree
-    ? diffWorktree(opts.sourceWorktree)
-    : diffGitWorkspace(opts.sourceCwd));
+    ? patchWorktree(opts.sourceWorktree)
+    : patchGitWorkspace(opts.sourceCwd));
   fs.writeFileSync(patchPath, patch);
   fs.writeFileSync(metadataPath, JSON.stringify({
     taskId: opts.taskId,
@@ -338,6 +403,7 @@ export function createReviewBundle(opts: {
   };
 }
 
+/** Delete one review bundle. */
 export function cleanupReviewBundle(handle: ReviewBundleHandle): void {
   // Contain against the bundle's own parent (always the root it was created or
   // reaped from) so a custom reap root still cleans up while catastrophic and
@@ -345,6 +411,7 @@ export function cleanupReviewBundle(handle: ReviewBundleHandle): void {
   safeRmSync(handle.path, { within: path.dirname(path.resolve(handle.path)), label: "review bundle" });
 }
 
+/** Delete bundles older than the retention window. Bundles with unreadable metadata are kept. */
 export function reapExpiredReviewBundles(opts: ReviewBundleReapOptions = {}): ReviewBundleHandle[] {
   const root = path.resolve(opts.root ?? reviewBundleRoot());
   let entries: fs.Dirent[];
@@ -372,10 +439,11 @@ export function reapExpiredReviewBundles(opts: ReviewBundleReapOptions = {}): Re
   return removed;
 }
 
+/** Remove worktrees that belong to no active task. Retained output is always skipped. */
 export function reapOrphanedWorktrees(root: string, activeTaskIds: Set<string>): WorktreeHandle[] {
   const removed: WorktreeHandle[] = [];
   for (const handle of listManagedWorktrees(root)) {
-    if (activeTaskIds.has(handle.taskId) || fs.existsSync(`${handle.path}.retain`)) continue;
+    if (activeTaskIds.has(handle.taskId) || fs.existsSync(retainMarkerPath(handle.path))) continue;
     cleanupWorktree(handle);
     removed.push(handle);
   }
@@ -416,7 +484,7 @@ function sweepUnmarkedWorktreeDirs(root: string): WorktreeHandle[] {
   for (const entry of entries) {
     if (entry.isDirectory()) {
       if (markedDirNames.has(entry.name) || !GENERATED_WORKTREE_DIR_RE.test(entry.name)) continue;
-      if (fs.existsSync(path.join(root, entry.name) + ".retain")) continue;
+      if (fs.existsSync(retainMarkerPath(path.join(root, entry.name)))) continue;
       const handle = reapUnmarkedWorktreeDir(path.join(root, entry.name));
       if (handle) removed.push(handle);
       continue;
@@ -499,6 +567,7 @@ function readReviewBundle(bundlePath: string): ReviewBundleHandle | null {
   }
 }
 
+/** List worktrees under `root` that have a valid marker. Invalid markers are skipped. */
 export function listManagedWorktrees(root: string): WorktreeHandle[] {
   if (!fs.existsSync(root)) return [];
   return fs.readdirSync(root, { withFileTypes: true })
@@ -515,6 +584,7 @@ export function listManagedWorktrees(root: string): WorktreeHandle[] {
     });
 }
 
+/** Path that {@link createImplementationWorktree} uses for a task and lane. */
 export function worktreePathForTaskLane(root: string, taskId: string, lane: string): string {
   const resolvedRoot = path.resolve(root);
   const worktreePath = path.join(resolvedRoot, `cuttlefish-${safeSegment(taskId)}-${safeSegment(lane)}`);
@@ -638,24 +708,34 @@ function makeWritable(target: string): void {
 
 /** Use a disposable Git index. Do not stage or reset the operator's files.
  * Diff against the allocation base even if a worker committed during its turn. */
-export function diffGitWorkspace(cwd: string, excluded: string[] = [], timeoutMs = 30_000, base = "HEAD"): string {
-  if (!findGitRoot(cwd, timeoutMs)) return "";
+export function patchGitWorkspace(cwd: string, excluded: string[] = [], timeoutMs = 30_000, base = "HEAD"): Buffer {
+  if (!findGitRoot(cwd, timeoutMs)) return Buffer.alloc(0);
   return captureGitDiff(cwd, excluded, timeoutMs, base);
 }
 
-function captureGitDiff(cwd: string, excluded: string[], timeoutMs: number, base = "HEAD"): string {
+/** Readable view of {@link patchGitWorkspace}, for prompts. Never store, hash or apply it. */
+export function diffGitWorkspace(...args: Parameters<typeof patchGitWorkspace>): string {
+  return patchGitWorkspace(...args).toString("utf8");
+}
+
+/**
+ * Git copies text into a patch without converting it, so a patch can hold any
+ * encoding. Decoding it here would replace bytes that the file needs (WT-ENC-001).
+ */
+function captureGitDiff(cwd: string, excluded: string[], timeoutMs: number, base = "HEAD"): Buffer {
   if (base !== "HEAD" && !/^[0-9a-f]{40,64}$/.test(base)) throw new Error("Invalid worktree base revision");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cuttlefish-index-"));
-  const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, "index") };
+  // GIT_DIFF_OPTS overrides even explicit options, so it must not reach Git.
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(tmp, "index"), GIT_DIFF_OPTS: undefined };
   const git = (args: string[]) => execFileSync("git", args, {
-    cwd, env, encoding: "utf8", timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024,
+    cwd, env, timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
   try {
     git(["read-tree", "HEAD"]);
     const paths = ["--", ".", ...excluded.map(file => `:(exclude,literal)${file}`)];
     git(["add", "--intent-to-add", ...paths]);
-    return git(["diff", "--no-ext-diff", "--no-textconv", "--binary", base, ...paths]);
+    return git(["diff", ...PATCH_FORMAT_ARGS, base, ...paths]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

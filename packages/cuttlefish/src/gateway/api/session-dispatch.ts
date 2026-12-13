@@ -33,6 +33,7 @@ import { queuedSessionResourceOptions } from "../session-resources.js";
 import { cancelSessionExecutionBoundary, queueDispatchAuthority } from "../../sessions/execution-boundary.js";
 import type { QueueDispatchAuthority } from "@cuttlefish/contracts";
 
+/** Stop the session in its primary and terminal-view engines. Engines that cannot be interrupted are not counted. */
 export function killSessionEngines(context: ApiContext, session: Session, reason: string): { interruptible: number; killed: number } {
   const engines = new Set<Engine>();
   const primary = context.sessionManager.getEngine(session.engine);
@@ -51,6 +52,10 @@ export function killSessionEngines(context: ApiContext, session: Session, reason
   return { interruptible, killed };
 }
 
+/**
+ * Stop a leased session, revoke its execution boundary and cancel its pending queue.
+ * Returns false, changing nothing, if no engine could be interrupted.
+ */
 export function interruptLeaseSession(context: ApiContext, session: Session, reason: string): boolean {
   const stopped = killSessionEngines(context, session, reason);
   if (!stopped.killed) return false;
@@ -73,6 +78,7 @@ export interface ExpiredLeaseSessionInterruptResult {
   interruptible: boolean;
 }
 
+/** Interrupt the running session behind each expired lease and report one result per lease. */
 export function interruptExpiredOrchestrationLeaseSessions(
   context: ApiContext,
   leases: Lease[],
@@ -96,10 +102,12 @@ export function interruptExpiredOrchestrationLeaseSessions(
 
 const ARCHIVE_KINDS = new Set<ArchiveKind>(["room", "scheduled", "chat"]);
 
+/** Type guard for archive kinds received from a request. */
 export function isArchiveKind(value: unknown): value is ArchiveKind {
   return typeof value === "string" && ARCHIVE_KINDS.has(value as ArchiveKind);
 }
 
+/** Stop a session and permanently delete it. Returns false if it no longer existed. */
 export function teardownAndDeleteSession(context: ApiContext, session: Session, reason: string): boolean {
   killSessionEngines(context, session, reason);
   context.sessionManager.getQueue().clearQueue(session.sessionKey || session.sourceRef || session.id);
@@ -133,6 +141,7 @@ function importDispatchEmployeeSessionRun() {
   return import("../mid-pair-orchestrator.js");
 }
 
+/** Only web sessions and items with recorded gateway provenance may be replayed, and never while the session waits. */
 function canReplay(session: Session, item: QueueItem): boolean {
   const key = session.sessionKey || session.sourceRef || session.id;
   return key === item.sessionKey && session.status !== "waiting"
@@ -155,6 +164,10 @@ function failUnavailableQueueEngine(session: Session, item: QueueItem): void {
   if (item.dispatchAuthority?.mail) markEmailMessageRunFailed(item.dispatchAuthority.mail.id, lastError);
 }
 
+/**
+ * Replay unclaimed items after a restart when `sessions.autoResumeOnBoot` is on.
+ * Items that were running stay quarantined and are not repeated.
+ */
 export async function resumePendingWebQueueItems(context: ApiContext): Promise<void> {
   if (context.getConfig().sessions?.autoResumeOnBoot !== true) return;
 
@@ -199,6 +212,10 @@ export async function resumePendingWebQueueItems(context: ApiContext): Promise<v
   }
 }
 
+/**
+ * Dispatch the head of one queue, unless it is paused or already scheduled.
+ * Returns the number dispatched, 0 or 1.
+ */
 export async function redispatchPendingWebQueueItemsForSessionKey(
   context: ApiContext,
   sessionKey: string,
@@ -212,6 +229,7 @@ export async function redispatchPendingWebQueueItemsForSessionKey(
   return (await dispatchPendingQueueItem(context, pending[0])) ? 1 : 0;
 }
 
+/** Name used by in-module and checkpoint callers for {@link redispatchPendingWebQueueItemsForSessionKey}. */
 export function dispatchPendingWebQueueHeadForSessionKey(
   context: ApiContext,
   sessionKey: string,
@@ -252,6 +270,10 @@ async function dispatchPendingQueueItem(context: ApiContext, item: QueueItem): P
   return true;
 }
 
+/**
+ * Return a session to its original engine once a temporary override has expired.
+ * Otherwise returns the session unchanged.
+ */
 export function maybeRevertEngineOverride(session: Session): Session {
   const meta = (session.transportMeta || {}) as Record<string, unknown>;
   const override = meta["engineOverride"] as Record<string, unknown> | undefined;
@@ -294,6 +316,13 @@ export function maybeRevertEngineOverride(session: Session): Session {
   }) ?? session;
 }
 
+/**
+ * Queue a turn and run it when the session and global capacity allow.
+ *
+ * Admission is checked again at the head of the queue. The promise resolves when the
+ * turn settles; failures are recorded on the session and do not reject. Each settled
+ * queue item starts the next pending one.
+ */
 export function dispatchWebSessionRun(
   session: Session,
   prompt: string,
@@ -402,6 +431,13 @@ export function dispatchWebSessionRun(
   return launch();
 }
 
+/**
+ * Deliver a notification to a session as a durable queue item.
+ *
+ * Stale or cancelled child reports are dropped, except that a reminder throws so its
+ * caller can record the failure. If the session is busy or waiting, the item stays
+ * queued for a later drain.
+ */
 export async function dispatchSessionNotification(
   sessionId: string,
   message: string,

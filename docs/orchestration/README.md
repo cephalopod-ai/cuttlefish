@@ -529,6 +529,20 @@ session `cwd`. An isolated implementation exports a run-specific patch
 before cleanup. Its artifact records the base commit and SHA-256 digest.
 The diff captures committed and uncommitted changes plus non-ignored new
 files. Ignored files and the contents of submodules need separate inspection.
+
+Patches are stored as the exact bytes Git produced, so files in any text encoding
+survive export and apply. To recover work by hand, pass the saved file to
+`git apply` without opening and re-saving it. `cuttlefish worktree diff <taskFile>`
+prints the same bytes and can be redirected to a file. Its `--json` form and the
+artifact API return readable text, which is not safe to apply for files that are
+not UTF-8.
+
+The gateway sets its own patch, apply and status options, so personal Git settings
+such as `diff.noprefix`, `color.ui` or `apply.whitespace` do not affect it. They do
+affect a patch applied by hand. Use `git apply --whitespace=nowarn <file>` to keep
+the content exactly as exported. Patches exported by an earlier version under
+`diff.noprefix=true` need `git apply -p0`.
+
 Before a worker starts, the gateway writes a sibling `.retain` marker.
 If export fails or Git linkage is lost, inspect the retained worktree and
 preserve its contents before cleanup. Retained directories count toward the

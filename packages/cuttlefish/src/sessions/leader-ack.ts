@@ -5,9 +5,12 @@ import { patchSessionTransportMeta } from "./registry.js";
 type ContactOutcome = "attempted" | "accepted" | "failed" | "unknown" | "suppressed";
 const META_KEY = "leaderAck";
 
+/** Acknowledgement state for one delegated report, stored on the child session. */
 export interface LeaderAckMeta {
   state: "pending" | "acknowledged" | "escalated" | "suppressed" | "escalating" | "needs_attention";
+  /** Identifies one report. Records written before IDs existed fall back to `reportedAt`. */
   reportId?: string;
+  /** Queue item whose turn read the report. */
   consumedBy?: string;
   reminder?: ContactOutcome;
   escalation?: ContactOutcome;
@@ -37,12 +40,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** True for an empty result or one that only acknowledges or closes earlier work. */
 export function isLeaderAckNoOpResult(result: string | null | undefined): boolean {
   const text = result?.replace(/\s+/g, " ").trim();
   if (!text) return true;
   return SIMPLE_NO_OP_ACK_RE.test(text) || STALE_NO_OP_RE.test(text);
 }
 
+/** Skip the callback for a no-op result once the previous report has been settled. Errors always report. */
 export function shouldSuppressLeaderAckCallback(
   session: Pick<Session, "transportMeta"> | null | undefined,
   result: { result?: string | null; error?: string | null },
@@ -53,6 +58,7 @@ export function shouldSuppressLeaderAckCallback(
   return isLeaderAckNoOpResult(result.result);
 }
 
+/** Parse the stored state, filling defaults for older records. Returns null if it is missing or invalid. */
 export function readLeaderAckMeta(session: Pick<Session, "transportMeta"> | null | undefined): LeaderAckMeta | null {
   const meta = session?.transportMeta;
   if (!isRecord(meta)) return null;
@@ -87,6 +93,7 @@ export function readLeaderAckMeta(session: Pick<Session, "transportMeta"> | null
   };
 }
 
+/** Start a new acknowledgement cycle for a child report. Does nothing without a parent. */
 export function markLeaderAckPending(
   session: Pick<Session, "id" | "parentSessionId" | "transportMeta">,
   input: {
@@ -99,8 +106,9 @@ export function markLeaderAckPending(
   if (!session.parentSessionId) return;
   const transport = isRecord(session.transportMeta) ? session.transportMeta : {};
   // Carry escalationCount forward across re-arms (a fresh report on this same
-  // session lineage does not reset the cap — see hasEscalationsRemaining in
-  // the reconciler, which relies on this to stop the repeat-escalation loop).
+  // session lineage does not reset the cap — see
+  // sweepLeaderAcknowledgements, which compares it with maxEscalations to stop
+  // the repeat-escalation loop).
   const existing = readLeaderAckMeta(session);
   const reportedAt = input.now ?? new Date().toISOString();
   patchSessionTransportMeta(session.id, {
@@ -125,6 +133,7 @@ export function markLeaderAckPending(
   });
 }
 
+/** Record a second contact before it is sent. Returns false unless the report is pending. */
 export function beginLeaderReminder(
   sessionId: string,
   existing: Pick<Session, "transportMeta"> | null | undefined,
@@ -143,6 +152,7 @@ export function beginLeaderReminder(
   return true;
 }
 
+/** Mark a pending report as read. Returns false if it was already settled or escalated. */
 export function acknowledgeLeaderAck(sessionId: string, existing: Pick<Session, "transportMeta"> | null | undefined, input?: {
   acknowledgedBy?: string | null;
   consumedBy?: string;
@@ -162,6 +172,7 @@ export function acknowledgeLeaderAck(sessionId: string, existing: Pick<Session, 
   return true;
 }
 
+/** Claim a pending report for escalation before dispatch, so a crash cannot send it twice. */
 export function beginLeaderEscalation(sessionId: string, existing: Pick<Session, "transportMeta"> | null | undefined, input: {
   escalatedTo: string;
   now?: string;

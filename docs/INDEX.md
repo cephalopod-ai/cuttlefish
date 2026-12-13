@@ -63,7 +63,10 @@ those deliberate cases.
 - `docs/test_scenarios/PLAYTEST_EXECUTION.md`: required disposable-state,
   capability-gate, evidence, cleanup, and reporting contract for executing the
   scenario library without overstating partial coverage.
-- `docs/TODO_LEDGER.md`: current active documentation/governance TODO ledger.
+- [docs/TODO_LEDGER.md](TODO_LEDGER.md): the only active work queue, covering confirmed
+  defects, release controls, engineering follow-ups and operator decisions.
+- [docs/CONTROL_PLANE_RUNBOOK.md](CONTROL_PLANE_RUNBOOK.md): commands for the GitHub and npm
+  settings that block the next release.
 - `docs/TODO_HISTORY.md`: closed defects and completed TODOs with preserved
   closure evidence.
 - `docs/DECISION_LOG.md`: accepted and deferred documentation/governance
@@ -78,8 +81,8 @@ those deliberate cases.
 - `docs/LOG_ARCHIVE.md`: raw-log retention policy and durable summary index.
 - `docs/agent/mermaid-diagram-guidance.md`: local guidance for Mermaid diagrams
   in architecture and workflow docs.
-- `docs/polish/polish-report.md`: latest code-polish stewardship report and
-  linked baseline artifacts.
+- `docs/polish/polish-report.md`: latest code-polish report. Its neighbours are
+  dated baseline records.
 - `docs/known-diagnostics.md`: accepted non-actionable diagnostics that future
   audits should not re-report unless explicitly scoped.
 - `docs/script-surface-map.md`: authoritative classification of npm scripts and CLI
@@ -97,130 +100,32 @@ those deliberate cases.
   outbound allowlists, authentication, task-state translation, operator routes,
   interoperability evidence, and current transport limits.
 
-## Session and Audit Log Summaries
+## Review And Audit History
 
-A December 12 follow-up reviewed the repair commit, with additional regression
-cases for worktree loss, checkpoint dispatch, nested delegation and queue
-recovery. See [the test ledger](TEST_LEDGER.md) and local report
-`docs/audits/2026-12-12-cf26-patch-reaudit.md`.
+Results and evidence for each pass are in [TEST_LEDGER.md](TEST_LEDGER.md), and
+closed findings are in [TODO_HISTORY.md](TODO_HISTORY.md). Open items are only in
+[TODO_LEDGER.md](TODO_LEDGER.md). Detailed reports stay on the machine that wrote
+them, so a local report named here may be missing from your checkout.
 
-December 12 workflow review and repairs covered 35 findings across scheduling,
-review, board dispatch, delivery, management, file provenance and engine recovery.
-See [workflow controls](feature_inventory.md#workflow-and-recovery),
-[worktree recovery](orchestration/README.md#worktrees), [management assessments](management-decisions.md)
-and [validation evidence](TEST_LEDGER.md). The local summaries are
-`docs/audits/122026-audit-summary.md` and `docs/logs/session/122026-session-summary.md`.
+| Date | Pass | Outcome | Maintained reference |
+|---|---|---|---|
+| 2026-12-13 | Documentation, queue and comment review | One work queue, corrected release runbook, defects reproduced and recorded, `WT-ENC-001` and `WT-CONF-001` repaired | [TODO_LEDGER.md](TODO_LEDGER.md#confirmed-code-defects) |
+| 2026-12-12 | Workflow repair re-audit | 16 follow-up findings repaired | [Worktree recovery](orchestration/README.md#worktrees) |
+| 2026-12-12 | Workflow, data and orchestration audit | 35 findings repaired, partially validated | [Workflow and recovery](feature_inventory.md#workflow-and-recovery), [management assessments](management-decisions.md) |
+| 2026-11-25 | Muse integration audit | 11 Muse defects and one `migrate` defect repaired | [Muse guide](engines-muse.md) |
+| 2026-11-24 | Muse engine integration | Optional subscription engine added | [Muse guide](engines-muse.md) |
+| 2026-11-01 | Non-security audit | 24 defects repaired, security excluded | [TODO_HISTORY.md](TODO_HISTORY.md) |
+| 2026-09-27 | Partial playtest | 25 of 225 cards run, three defects repaired | [TODO_HISTORY.md](TODO_HISTORY.md) |
+| 2026-09-16 | Evidence and execution authority | Delegation, dispatch and recovery controls added | [Evidence and authority](evidence-execution-authority.md) |
+| 2026-09-16 | Operational audit | Startup, persistence, accessibility and CLI repairs | [TEST_LEDGER.md](TEST_LEDGER.md) |
+| 2026-09-06 | Source modularization | Settings, Kanban and session context split into smaller modules | [TEST_LEDGER.md](TEST_LEDGER.md) |
+| 2026-09-05 | Resumed playtest and workflow walkthroughs | 225 cards recorded: 18 pass, 180 partial, 17 fail, 10 blocked. 21 findings repaired | [TODO_HISTORY.md](TODO_HISTORY.md) |
 
-November 25 Muse integration audit: two review passes over every change since
-the November 1 audit, checked against the MSP schema exported from the installed
-Muse 1.4.25 and against its launcher. Eleven Muse defects and one pre-existing
-`cuttlefish migrate` defect were repaired with regression tests. The defects
-included truncated answers reported as complete, dropped field-less deltas,
-ignored approval refreshes, a catalog expiry that rejected discovered models,
-and launcher self-updates removing the pinned build. See the
-[Muse guide](engines-muse.md), [CHANGELOG.md](../CHANGELOG.md) and
-[test ledger](TEST_LEDGER.md). Local-only detail:
-`docs/audits/2026-11-25-muse-integration-audit.md`.
-
-November 24 Muse integration added an optional MSP engine. Native macOS probes
-verified subscription status, streaming and exact session resumption. A local
-qualification report and session note document the outstanding capability gaps.
-See the [Muse guide](engines-muse.md) and [test ledger](TEST_LEDGER.md).
-
-November 1 non-security audit: a repository inventory, sampled domain reviews,
-installed-provider compatibility checks and disposable browser/protocol probes
-found 24 defects, now repaired. The final suite passed 4,316 tests across 501
-files with three existing skips; typecheck, lint, build, ten fixture E2E tests
-and package verification passed. See
-[TEST_LEDGER.md](TEST_LEDGER.md), [TODO_HISTORY.md](TODO_HISTORY.md) and
-[feature_inventory.md](feature_inventory.md) for tracked results and behavior.
-Security was excluded. Real-provider generation, native Windows/Linux behavior
-and the full 225-card playtest remain unverified. Detailed local-only evidence:
-`docs/audits/2026-11-01-nonsecurity-audit.md` and
-`docs/logs/session/112026/2026-11-01-nonsecurity-audit.md`.
-
-September 27 playtest: a disposable gateway and Chromium pass over the standing
-225-card library executed 25 cards (5 pass, 1 fail, 19 partial), blocked 7, and
-did not start 193. It confirmed three defects: a board save that drops omitted
-operator tickets, unknown CLI commands reported as extra arguments, and an
-onboarding step that accepts an empty operator name. All three were repaired
-the same day with regression tests; closure evidence is in
-[TODO_HISTORY.md](TODO_HISTORY.md). The local report is
-`docs/audits/grok-playtest-cuttlefish-27SEP26-findings.md`. The handoff is
-`docs/logs/session/092026/2026-09-27-grok-playtest.md`. This is not a
-full-library or compliance result.
-
-September 16 evidence/authority implementation: authenticated ingress,
-issuance-bound delegation, reviewed durable continuations, last dispatch checks,
-stale-result fencing and uncertain recovery were implemented and exercised with
-disposable inert gateways and a dashboard fixture journey. The tracked
-[handoff](evidence-execution-authority.md) and [test ledger](TEST_LEDGER.md) contain
-the maintained evidence and limitations. The local narrative is
-`docs/logs/session/092026/2026-09-16-evidence-execution-authority.md`, indexed by
-the current month's local-only session summary.
-
-September 16 operational audit: catalog-guided source review and disposable
-gateway/Chromium playtests produced persistence, startup, authentication,
-attachment, cron, accessibility and CLI discovery repairs. Local validation,
-explicit provider/platform gaps and held decisions are recorded in
-[TEST_LEDGER.md](TEST_LEDGER.md) and [TODO_LEDGER.md](TODO_LEDGER.md).
-The current machine's detailed report and monthly synthesis are local-only:
-`docs/audits/2026-09-16-operational-audit.md`,
-`docs/audits/092026-audit-summary.md`, and
-`docs/logs/session/092026-session-summary.md`. These files may be absent from
-another checkout and are not promoted for publication by this index update.
-
-September 6 context modularization: the 957-line session context source is now
-815 lines, with API guidance and budget selection extracted. Repaired summary
-expansion and missing compact action guidance; repeated session-scoped audits
-found zero remaining findings. Validation and limits are recorded in
-`docs/audits/2026-09-06-context-source-modularization.md` and feature ledger 0124.
-
-September 6 Kanban modularization: the 912-line board page is now 714 lines,
-with board adapters and retention helpers extracted. Historical H4 and three
-related data-boundary defects are repaired; scoped re-audits found zero
-unresolved findings. Evidence and retained-UI limits are recorded in
-`docs/audits/2026-09-06-kanban-source-modularization.md` and feature ledger 0123.
-
-September 6 settings modularization: the 922-line configuration-section file
-was reduced to a 493-line compatibility facade, with email and engine editors
-extracted. A saved-model display defect was repaired; scoped re-audits found
-zero unresolved findings. Validation and scope limits are recorded in
-`docs/audits/2026-09-06-settings-source-modularization.md` and feature ledger 0122.
-
-Raw session logs (`docs/logs/session/`) and audit details (`docs/audits/`)
-are local-only artifacts: the repository `.gitignore` excludes both trees,
-and per `docs/DOC_MAINTENANCE.md` they are not published unless a maintainer
-explicitly selects and reviews them. Do not treat this index as a list of
-tracked audit/session files.
-
-September 2026: the resumed playtest used installed native engines, real local
-IMAP, disposable gateway restarts/crashes, browser interactions and orchestration
-recovery. Its final 225-card matrix records 18 Pass, 180 Partial, 17 Fail, and 10 Blocked;
-21 findings were repaired, with one background-result observation still open.
-The earlier report's broad local-environment blockers are superseded; permissions
-were available. Detailed evidence remains local under the audit/session trees.
-
-The September 5 user-workflow walkthrough separately traces setup, chat,
-attachments, queue recovery, delegation, checkpoints, boards, cron and archives.
-Its scoped send/recovery repairs and validation are recorded in
-`docs/audits/2026-09-05-user-workflow-dataflow-repair.md` and feature ledger 0120.
-
-The following baseline pair was previously tracked and was removed from the
-published tree during log retention:
-
-- `docs/audits/072026/2026-07-21-sb-cut-001-gate0-baseline.md` and
-  `docs/logs/session/072026/2026-07-21-sb-cut-001-gate0-baseline.md`: the
-  Gate-0 collaboration-prototype baseline record (initial evidence for
-  SB-CUT-001). Historical versions remain available in Git history.
-
-Curated summaries of completed campaigns (for example the August 2026
-agent-skills audit and repair campaign, the July 2026 comprehensive audit and
-repair campaign, and the SB-CUT-001 collaboration completion) are reflected
-in `docs/TODO_LEDGER.md`, `docs/TODO_HISTORY.md`, and `docs/TEST_LEDGER.md`.
-Retired `.giles/feature-ledger/` references are historical provenance; previously
-tracked entries can be recovered from Git history, and other local entries may
-be unavailable in a fresh checkout.
+Raw session logs (`docs/logs/session/`) and audit details (`docs/audits/`) are
+ignored by Git and are not published unless a maintainer selects and reviews them.
+[LOG_ARCHIVE.md](LOG_ARCHIVE.md) has the retention policy. The July 2026 Gate-0
+baseline for SB-CUT-001 was once tracked and remains in Git history. References to
+`.giles/feature-ledger/` are historical provenance.
 
 ## FleetView Implementation Status
 
@@ -229,8 +134,6 @@ be unavailable in a fresh checkout.
   scoped slice. Its dated implementation notes and historical ledger references
   describe the validation and residual backlog of those phases; they do not
   require current Giles tooling or establish current coverage.
-
-## Historical Design And Planning Archives
 
 ## Historical Audit Baselines
 
@@ -247,6 +150,8 @@ be unavailable in a fresh checkout.
 These are historical audit inputs. They retain their original observations and do
 not override the canonical operator documentation or the active TODO ledger.
 
+## Historical Design And Planning Archives
+
 - `docs/plans/`: early Cuttlefish design, implementation, auth UX,
   security-hardening, and chat-redesign planning archives.
 - `docs/superpowers/specs/`: feature design specs.
@@ -256,10 +161,3 @@ Historical archives are not current operator workflow documentation. They may
 describe superseded experiments and should not override `README.md`,
 `docs/USER_MANUAL.md`, `docs/SPECIFICATION.md`, `docs/ARCHITECTURE.md`, or
 `docs/feature_inventory.md`.
-
-- `docs/audits/2026-09-05-playtest-resumed-final.md`: final resumed playtest report, repair results, remaining limitations and explicit reasons for unexecuted variations.
-- `docs/audits/2026-09-05-playtest-final-matrix.md`: all 225 card dispositions; partial coverage is not a pass.
-- `docs/audits/2026-09-05-playtest-closing-review.md`: scoped transitive review and separate completeness inspection.
-- `docs/audits/2026-09-05-queued-defect-repair.md`: repair of the queued/unresolved findings that needed no operator decision, and the decision-blocked backlog recorded in their place.
-- `docs/audits/2026-09-05-orchestration-dataflow-walkthrough.md`: role/mode, trust-boundary and run-state maps for the agent-to-agent seams, the four findings repaired, and the four recorded as needing an operator decision.
-- `docs/logs/session/092026/2026-09-04-playtest-resumption.md`: local reboot-resumption handoff and repair-validation checkpoints.

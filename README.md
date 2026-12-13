@@ -5,7 +5,7 @@
 <p align="center"><b>Run your AI agents as a company.</b></p>
 
 <p align="center">
-  Cuttlefish is the orchestration layer that runs any agent CLI - Claude Code, Codex, Hermes, Grok, Ollama, Kilo, Aider - as interchangeable engines, and coordinates them as a company of AI employees:
+  Cuttlefish is the orchestration layer that runs any agent CLI - Claude Code, Codex, Muse Code, Hermes, Grok, Ollama, Kilo, Aider - as interchangeable engines, and coordinates them as a company of AI employees:
   hierarchy, delegation, cron, skills, and connectors.<br/>
   It doesn't replace your agents. <b>It gives them an org chart.</b>
 </p>
@@ -29,7 +29,7 @@
 
 You've already installed the best agent CLIs. Cuttlefish turns that pile of terminals into a coordinated team.
 
-- **🎼 Conducts your agents - doesn't replace them.** Claude Code, Codex, Grok, Antigravity, Pi, Hermes, Kiro, Ollama, Kilo, Aider - whatever's on your `PATH` becomes a Cuttlefish engine. Cuttlefish adds **zero** AI logic of its own ("bus, not brain"); all the intelligence is your engines'. When they get better, Cuttlefish gets better, for free.
+- **🎼 Conducts your agents - doesn't replace them.** Claude Code, Codex, Grok, Antigravity, Pi, Hermes, Kiro, Ollama, Kilo, Aider, Vibe, Muse Code - whatever's on your `PATH` becomes a Cuttlefish engine. Cuttlefish adds **zero** AI logic of its own ("bus, not brain"); all the intelligence is your engines'. When they get better, Cuttlefish gets better, for free.
 - **🏢 An AI org you design in YAML.** Named employees with personas, ranks, and departments - and a reporting hierarchy of any depth. A COO delegates work to managers, managers to their reports. Real chain of command, not a flat pool of anonymous agents.
 - **💸 Runs on your subscription, not a token meter.** Cuttlefish drives the *official* Claude Code CLI inside a real terminal, so Claude turns bill against your flat-rate Max/Pro subscription - a whole org grinding all day is a fixed monthly cost, not a surprise API invoice.
 - **⏰ Works while you sleep.** Hot-reloadable cron schedules background research, content, monitoring, and support - output routed through your COO for review, then to you on Slack.
@@ -168,6 +168,7 @@ An explicit `engines.<name>.bin` path must point to an executable that can start
 | **kilo** | Kilo Code CLI in autonomous terminal mode | `npm install -g @kilocode/cli` and run `kilo` once to `/connect` | Chat | - |
 | **aider** | [Aider](https://aider.chat) AI pair-programmer | `python -m pip install aider-install && aider-install` (or `pipx install aider-chat`), then set a provider API key | Chat · CLI (xterm) | - |
 | **vibe** | Mistral AI Vibe CLI - open-source, ACP-native | see [Mistral AI](https://mistral.ai), then run `vibe --setup` to authenticate | Chat (ACP streaming) | - |
+| **muse** | Meta Muse Code - subscription-backed, pinned to CLI 1.4.25 | see the [Muse guide](docs/engines-muse.md), then run `muse login` | Chat (MSP streaming, text turns) | per model |
 
 The picker shows real model names out of the box (Opus 5, GPT-6 Astra, Gemini 3.x…). Those labels live in your `config.yaml`, so a fresh install looks polished day one - while Grok, Pi, and Hermes report their model lists live at session start, and Aider surfaces the models for whichever provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) are present in the gateway env.
 
@@ -230,7 +231,7 @@ Every department also has a **board**. Assign tickets to employees, watch work m
 
 ## Features
 
-- **🔌 Eleven engines, one picker** - Claude Code, Codex, Grok, Antigravity, Pi, Hermes, Kiro, Ollama, Kilo, Aider, Vibe; pick engine + model + effort per session or per employee, switchable mid-chat.
+- **🔌 Twelve engines, one picker** - Claude Code, Codex, Grok, Antigravity, Pi, Hermes, Kiro, Ollama, Kilo, Aider, Vibe, Muse Code; pick engine + model + effort per session or per employee, switchable mid-chat.
 - **🏢 AI org system** - employees, departments, ranks, managers, and a reporting hierarchy of any depth, all in editable YAML.
 - **🧩 Real delegation** - parent/child sessions with completion callbacks and a COO-review pattern that filters noise before it reaches you.
 - **⏰ Cron scheduling** - hot-reloadable background jobs with run history and optional failure alerts.
@@ -301,7 +302,7 @@ gateway:
   allowArbitraryFileRead: false
 
 engines:
-  default: claude        # claude | codex | grok | antigravity | pi | hermes | kiro | ollama | kilo | aider | vibe
+  default: claude        # claude | codex | grok | antigravity | pi | hermes | kiro | ollama | kilo | aider | vibe | muse
   claude:
     bin: claude          # binary on your PATH (override to point elsewhere)
     model: claude-fable-5-1
@@ -355,13 +356,15 @@ controls, supported operations, and current transport limits.
 
 ## Roadmap
 
-Cuttlefish is in active development. Shipped recently: the orchestration Command Center, approval gates, the run ledger and artifact-lineage provenance stores, eleven-engine support, file attachments, internal agent-to-agent messaging, opt-in external A2A HTTP+JSON federation, shared memory, and live streaming. On deck:
+Cuttlefish is in active development. Shipped recently: the orchestration Command Center, approval gates, the run ledger and artifact-lineage provenance stores, twelve-engine support, engine and model fallback chains, default-on gateway authentication, file attachments, internal agent-to-agent messaging, opt-in external A2A HTTP+JSON federation, shared memory, and live streaming. On deck:
 
-- **Engines** - deeper local-model support (llama.cpp and richer local-agent adapters), engine fallback chains.
+- **Engines** - deeper local-model support (llama.cpp and richer local-agent adapters).
 - **Connectors** - iMessage, outbound email/reply workflows, generic webhooks.
 - **Dashboard** - per-employee cost analytics, deeper orchestration run analytics.
-- **Platform** - npm/Homebrew package publication, installable plugins, REST API auth, multi-user roles, Docker image.
+- **Platform** - publishing `v0.23.9` to npm and Homebrew, installable plugins, multi-user roles, Docker image.
 - **Skills** - community marketplace, versioning, scaffolding templates.
+
+Confirmed defects and open work are tracked in the [TODO ledger](docs/TODO_LEDGER.md).
 
 Want to suggest something? [Open an issue](https://github.com/cephalopod-ai/cuttlefish/issues).
 

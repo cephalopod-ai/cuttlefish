@@ -23,11 +23,14 @@ import {
 } from "./worktree.js";
 import { safePathSegment } from "./path-segments.js";
 
+/** Largest artifact the API will read back. Writes are not limited. */
 const MAX_ARTIFACT_BYTES = 2_000_000;
+/** Base directories with an apply in progress in this process. */
 const applyLocks = new Set<string>();
 
 export interface ArtifactContent {
   record: ArtifactRecord;
+  /** Text for display. Read `record.path` for the exact bytes of a patch. */
   content: string;
 }
 
@@ -35,6 +38,7 @@ export type DualLaneApplyResult =
   | { ok: false; reason: "not_found" | "invalid_state" | "invalid_lane" | "dirty_base" | "missing_worktree" | "empty_patch" | "conflict" | "apply_in_progress"; message: string }
   | { ok: true; taskId: string; selectedLane: "openai" | "anthropic"; baseCwd: string; patchPath: string; attemptId: string };
 
+/** Store the prompt shared by both lanes. */
 export function writeDualLanePromptArtifact(
   taskId: string,
   coordinatorId: string,
@@ -45,6 +49,7 @@ export function writeDualLanePromptArtifact(
   return writeArtifact({ taskId, coordinatorId, kind: "prompt", lane: null, content: prompt, store, now: opts.now, runId: opts.runId });
 }
 
+/** Store one lane's model output. */
 export function writeDualLaneOutputArtifact(
   taskId: string,
   coordinatorId: string,
@@ -56,17 +61,23 @@ export function writeDualLaneOutputArtifact(
   return writeArtifact({ taskId, coordinatorId, kind: "output", lane, content, store, now: opts.now, runId: opts.runId });
 }
 
+/** Store one lane's patch. */
 export function writeDualLaneDiffArtifact(
   taskId: string,
   coordinatorId: string,
   lane: "openai" | "anthropic",
-  content: string,
+  content: Buffer,
   store?: OrchestrationStore,
   opts: { now?: () => Date; runId?: string } = {},
 ): ArtifactRecord {
   return writeArtifact({ taskId, coordinatorId, kind: "diff", lane, content, store, now: opts.now, runId: opts.runId });
 }
 
+/**
+ * Read every artifact of one kind for a run, from the store or from disk without one.
+ * A single artifact over the read limit fails the whole call. See ART-LIST-001 in
+ * docs/TODO_LEDGER.md.
+ */
 export function listArtifactContents(
   store: OrchestrationStore | undefined,
   taskId: string,
@@ -77,6 +88,13 @@ export function listArtifactContents(
   return records.map((record) => ({ record, content: readArtifactFile(record.path) }));
 }
 
+/**
+ * Apply the winning patch to the base working tree and archive the other lane.
+ *
+ * Refuses a dirty base, a moved base commit, a lane that changed since comparison,
+ * and any run with an unreconciled apply. Expected refusals are returned; storage
+ * and cleanup failures throw, possibly after the patch was applied.
+ */
 export function applyDualLaneWinner(opts: {
   taskId: string;
   coordinatorId: string;
@@ -125,7 +143,7 @@ export function applyDualLaneWinner(opts: {
     }
     const loser = manifest.lanes.find(lane => lane.id !== selectedLane);
     if (!loser) return { ok: false, reason: "invalid_state", message: "Missing alternative lane" };
-    let patch: string;
+    let patch: Buffer;
     let archive = loser.archive;
     try {
       patch = verifiedPatch(winner);
@@ -134,7 +152,7 @@ export function applyDualLaneWinner(opts: {
     } catch (error) {
       return { ok: false, reason: "conflict", message: String(error) };
     }
-    if (!patch.trim()) {
+    if (patch.length === 0) {
       recordPatchAttempt(opts.store, opts.taskId, selectedLane, "failed", manifest.baseCwd, null, "winner patch is empty");
       return { ok: false, reason: "empty_patch", message: "winner patch is empty" };
     }
@@ -183,12 +201,13 @@ export function applyDualLaneWinner(opts: {
   }
 }
 
+/** Store the prompt and both lanes' output and patches. Lane failures are logged, not thrown. */
 export function persistDualLaneArtifacts(opts: {
   taskId: string;
   coordinatorId: string;
   prompt: string;
   lanes: DualLaneManifestLane[];
-  patches?: ReadonlyMap<string, string>;
+  patches?: ReadonlyMap<string, Buffer>;
   store?: OrchestrationStore;
   now?: () => Date;
   /**
@@ -230,12 +249,16 @@ function rawOutputForSession(sessionId: string): string {
   return assistantMessages.join("\n\n");
 }
 
+/**
+ * Store an implementation patch under its run and role, then read it back and
+ * compare digests. Throws if the stored copy differs, so the caller keeps the worktree.
+ */
 export function saveImplementationPatch(taskId: string, coordinatorId: string, runId: string, role: string,
-  baseRevision: string | undefined, patch: string, store: OrchestrationStore): ArtifactRecord {
+  baseRevision: string | undefined, patch: Buffer, store: OrchestrationStore): ArtifactRecord {
   const digest = patchDigest(patch);
   const record = writeArtifact({ taskId, coordinatorId, runId, lane: `${runId}-${role}`, kind: "diff",
     content: patch, store, note: `base ${baseRevision}, sha256 ${digest}` });
-  if (patchDigest(fs.readFileSync(record.path, "utf8")) !== digest) throw new Error("Implementation export did not verify");
+  if (patchDigest(fs.readFileSync(record.path)) !== digest) throw new Error("Implementation export did not verify");
   return record;
 }
 
@@ -244,7 +267,7 @@ function writeArtifact(opts: {
   coordinatorId: string;
   kind: ArtifactKind;
   lane: string | null;
-  content: string;
+  content: string | Buffer;
   store?: OrchestrationStore;
   note?: string;
   now?: () => Date;
@@ -294,10 +317,9 @@ function writeArtifact(opts: {
 }
 
 function discoverDualLaneArtifacts(taskId: string, kind: ArtifactKind, coordinatorId: string): ArtifactRecord[] {
-  const manifests = [readDualLaneManifest(taskId, coordinatorId)].filter((manifest): manifest is NonNullable<typeof manifest> => Boolean(manifest));
-  const dir = manifests[0]
-    ? path.join(dualLaneTaskDir(taskId, manifests[0].coordinatorId), "artifacts")
-    : path.join(dualLaneTaskDir(taskId, coordinatorId), "artifacts");
+  // Reading the manifest also rejects a mismatched run and quarantines a corrupt file.
+  const manifest = readDualLaneManifest(taskId, coordinatorId);
+  const dir = path.join(dualLaneTaskDir(taskId, manifest?.coordinatorId ?? coordinatorId), "artifacts");
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile())

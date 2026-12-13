@@ -30,8 +30,10 @@ The release workflows deliberately run in this order:
 1. **Publish npm Package** validates the tag/version match, runs the project
    checks, verifies the tarball contents (including the bundled shared runtime
    contract), and publishes with npm provenance. The job reads `NPM_TOKEN` from
-   the protected `npm-production` GitHub environment; keep that granular token
-   valid until the package is migrated to an npm trusted-publisher connection.
+   the `npm-production` GitHub environment, which has no protection rules yet.
+   npm plans to remove direct publishing with tokens that bypass 2FA in January
+   2027, so move to a trusted publisher before relying on this step. The
+   [runbook](CONTROL_PLANE_RUNBOOK.md#rel-cut-001-publish-v0239-p1) has the steps.
 2. **Release Artifacts** runs only after that workflow succeeds. It builds the
    platform-specific production dependency trees and uploads the archives to
    the existing GitHub Release:
