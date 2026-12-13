@@ -12,6 +12,7 @@ import { compileStageGraph } from "./compiler.js";
 import { runContractV1Schema, type RunContractV1 } from "./schema.js";
 import type { SourceSnapshotHashInputV1 } from "./types.js";
 import { assertSupportedCheck, policy } from "./checks.js";
+import { checksPolicy } from "./validation-profiles.js";
 
 export function authorize(contract: RunContractV1) {
   const approved = (process.env.CUTTLEFISH_RUN_CONTRACT_SHA256 ?? "").split(",").map(value => value.trim());
@@ -36,7 +37,7 @@ export function captureSource(contract: RunContractV1, config: OrchestrationConf
     untrackedManifestSha256: patchDigest(git("ls-files", "--others", "--exclude-standard", "-z")),
     repositoryKind: patch.length ? "dirty" : "clean",
     taskSha256: hashTaskIdentity(contract), contractSha256: canonicalizeRunContract(contract),
-    workerRoutingConfigSha256: canonicalSha256(config), orchestrationPolicySha256: canonicalSha256(policy),
+    workerRoutingConfigSha256: canonicalSha256(config), orchestrationPolicySha256: checksPolicy(contract.validation?.steps ?? [], policy),
   };
   return { source, patch, digest: canonicalizeSourceSnapshotForHash(source) };
 }
@@ -51,11 +52,15 @@ export function parseAdmission(input: unknown, mode: LiveRunMode | undefined, co
   const definition = (id: string) => config.roles.find(r => r.id === id);
   const gate = contract.humanGates[0];
   const humanOnly = contract.completionPolicy === "human_acceptance";
+  const supportedGate = review
+    ? gate?.afterStage === "review" || (!humanOnly && gate?.afterStage === "validate")
+    : gate?.afterStage === "implement";
   if ((!dual && !review && contract.mode !== "single_worker") || !contract.cwd
     || (!humanOnly && (contract.completionPolicy !== "evidence_required" || !contract.validation?.steps.length))
     || (humanOnly && (contract.validation?.steps.length || !gate))
-    || (gate && (dual || review || contract.humanGates.length !== 1 || gate.afterStage !== "implement" || gate.id === "selection"))
-    || (review ? !contract.review?.required || contract.review.maxRevisionPasses !== 0 : !!contract.review)
+    || (gate && (dual || contract.humanGates.length !== 1 || !supportedGate || gate.id === "selection"))
+    || (review ? !contract.review?.required || (contract.review.maxRevisionPasses !== 0
+      && (!contract.review.automaticRevisions || contract.review.maxRevisionPasses > 3)) : !!contract.review)
     || contract.successCriteria.some(c => c.evidence.some(e => e.kind !== "validation_step"
       && !(gate && e.kind === "human_gate") && !(review && e.kind === "review_gate")))
     || roles.length !== (dual || review ? 2 : 1) || contract.routing?.optionalRoles?.length

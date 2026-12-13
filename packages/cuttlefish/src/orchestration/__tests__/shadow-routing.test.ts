@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import {
+  capabilityProfile, parseShadowRecommendation, recommendShadowRoute, SHADOW_AGE_MS,
+  type ShadowCandidate, type ShadowInput, type ShadowSample,
+} from "../shadow-routing.js";
+
+const cohort = { role: "coder", taskClass: "implementation", policy: "v1", repository: "clean" };
+const now = Date.now();
+const a: ShadowCandidate = { eligible: true, workerId: "a", provider: "one", host: "cli", model: "alpha" };
+const b: ShadowCandidate = { eligible: true, workerId: "b", provider: "two", host: "cli", model: "beta" };
+function history(worker: ShadowCandidate, passed: boolean, extra: Partial<ShadowSample> = {}): ShadowSample[] {
+  return Array.from({ length: 5 }, (_, i) => ({
+    ...cohort, ...worker, taskId: String(i), passed, revision: 1, latencyMs: 50, cost: 2, at: now - 100, ...extra,
+  }));
+}
+function input(overrides: Partial<ShadowInput> = {}): ShadowInput {
+  return { ...cohort, actual: "a", candidates: [a, b], samples: [...history(a, false), ...history(b, true)], now, ...overrides };
+}
+
+describe("shadow capability profiles", () => {
+  it("compares verified tasks and never returns an execution directive", () => {
+    const record = recommendShadowRoute(input());
+    expect(record).toMatchObject({ actual: "a", recommended: "b", compared: 2, samples: 5,
+      passRate: 1, meanCost: 2, latencyMs: 50, reworkRate: 0, confidence: "limited" });
+    expect(parseShadowRecommendation(record)).toEqual(record);
+    expect(parseShadowRecommendation({ ...record, reason: "input prompt" })).toBeUndefined();
+    expect(parseShadowRecommendation({ ...record, run: true })).toBeUndefined();
+    expect(parseShadowRecommendation({ ...record, recommended: "/tmp/key" })).toBeUndefined();
+    expect(parseShadowRecommendation(undefined)).toBeUndefined();
+  });
+
+  it.each([
+    { repository: "dirty" }, { role: "reviewer" }, { taskClass: "multi_file" }, { policy: "v2" },
+    { host: "remote" }, { model: "alpha" }, { modelRevision: "v3" }, { provider: "other" },
+    { at: now - SHADOW_AGE_MS - 1 }, { at: now + 1 }, { taskId: "all-same" },
+  ])("abstains for insufficient comparable history %j", mismatch => {
+    const choice = recommendShadowRoute(input({ samples: [...history(a, false), ...history(b, true, mismatch)] }));
+    expect(choice).toMatchObject({ recommended: "a", confidence: "insufficient" });
+  });
+
+  it.each<Partial<ShadowCandidate>>([
+    { eligible: false }, { capacity: "low" }, { capacity: "exhausted" }, { capacity: "unknown" },
+    { resetAtMs: now - 1 }, { remainingPercent: 0 },
+  ])("never advises a disqualified replacement %j", change => {
+    expect(recommendShadowRoute(input({ candidates: [a, { ...b, ...change }] })).recommended).toBe("a");
+  });
+
+  it("counts revisions once, retains rework and abstains on conflicting observations", () => {
+    const revised = input({ samples: [...history(a, false), ...history(b, false), ...history(b, true, { revision: 2 })] });
+    expect(capabilityProfile(revised, b)?.metrics).toMatchObject({ samples: 5, reworkRate: 1, passRate: 1 });
+    expect(recommendShadowRoute(revised).recommended).toBe("a");
+    expect(recommendShadowRoute(input({ samples: [...input().samples, ...history(b, false)] })))
+      .toMatchObject({ recommended: "a", reason: expect.stringContaining("Conflicting") });
+  });
+
+  it("requires comparable quality, complete costs and non-regressive time to favor economy", () => {
+    const compare = (change: Partial<ShadowSample>) =>
+      recommendShadowRoute(input({ samples: [...history(a, true), ...history(b, true, change)] }));
+    expect(compare({ cost: 0 }).recommended).toBe("b");
+    expect(compare({ cost: null }).recommended).toBe("a");
+    expect(compare({ cost: 0, latencyMs: null }).recommended).toBe("a");
+    expect(compare({ cost: 0, latencyMs: 51 }).recommended).toBe("a");
+    expect(compare({ cost: 0, passed: false }).recommended).toBe("a");
+  });
+
+  it("considers observed capacity only when the current reset is later than expected completion", () => {
+    const compare = (resetAtMs: number) => recommendShadowRoute(input({
+      samples: [...history(a, true), ...history(b, true)],
+      candidates: [{ ...a, capacity: "low", remainingPercent: 10, resetAtMs },
+        { ...b, capacity: "ok", remainingPercent: 80 }],
+    }));
+    expect(compare(now + 5000).recommended).toBe("b");
+    expect(compare(now + 1).recommended).toBe("a");
+  });
+});

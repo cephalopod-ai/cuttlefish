@@ -348,6 +348,11 @@ export async function refreshAiderModels(config: CuttlefishConfig): Promise<void
 
 let cached: ModelRegistry | null = null;
 
+/** Read only a previously resolved registry. No binary probes or discovery. */
+export function peekModelRegistry(): Readonly<ModelRegistry> | null {
+  return cached;
+}
+
 /** Clear the cached registry. Call on config reload / PUT /api/config. */
 export function invalidateModelRegistry(): void {
   cached = null;

@@ -35,6 +35,16 @@ describe("orchestration-api", () => {
     expect(data.dualLane).toEqual([{ taskId: "dual-1" }])
   })
 
+  it("keeps the cutoff fixed when requesting another task page", async () => {
+    const fetchMock = vi.fn(async (url: string) => ok(payloadFor(url.split("?")[0])))
+    vi.stubGlobal("fetch", fetchMock)
+    await loadOrchestrationDashboard({ cutoff: "2026-05-01T00:00:00.000Z", offset: 250, limit: 250 })
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("/api/orchestration/telemetry/summary?cutoff=2026-05-01T00%3A00%3A00.000Z&offset=250&limit=250"),
+      { credentials: "include" },
+    )
+  })
+
   it("surfaces API errors from JSON bodies", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({
       ok: false,

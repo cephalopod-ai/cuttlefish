@@ -115,13 +115,13 @@ describe("compileStageGraph — RC-FLOW-2 bounded review/revise loop", () => {
     expect(revise?.retryPolicy.maxAttempts).toBe(3);
   });
 
-  it("defaults to maxRevisionPasses=2 when review policy is declared without an explicit count", () => {
+  it("defaults to maxRevisionPasses=0 when review policy is declared without an explicit count", () => {
     const graph = compileStageGraph(
       contractFor("single_worker_with_review", {
         review: { required: true, independence: "operator_selected", blockingSeverities: [] },
       }),
     );
-    expect(graph.stages.find((s) => s.kind === "review")?.retryPolicy.maxAttempts).toBe(3);
+    expect(graph.stages.find((s) => s.kind === "review")?.retryPolicy.maxAttempts).toBe(1);
   });
 
   it("uses zero revision passes (review-only, no loop) when no review policy is declared at all", () => {

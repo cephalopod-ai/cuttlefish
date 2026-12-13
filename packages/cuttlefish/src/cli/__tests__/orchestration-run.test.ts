@@ -136,12 +136,21 @@ describe("cuttlefish run orchestration client", () => {
     const taskFile = path.join(tmpHome, "task.yaml");
     fs.writeFileSync(taskFile, "taskId: cli-task");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-      ok: false, state: "failed", execution: "completed", verification: { status: "failed", patch: "abc" },
+      ok: false, state: "failed", execution: "completed", verification: { status: "failed", patch: "abc", checks: [
+        { id: "unit", profile: "typescript", status: "failed", diagnostic: "mismatch", file: "math.ts", line: 5, testId: "sum",
+          baseline: { status: "passed" }, comparison: "introduced",
+          tests: { discovered: 2, executed: 1, passed: 0, failed: 1, skipped: 1, incomplete: 0 } },
+        { id: "integration", status: "incomplete", disposition: "unsupported", diagnostic: "isolation unavailable" },
+      ] },
       errorSummary: "answer failed", sessions: [{ patchPath: "retained.diff" }],
     }), { status: 500 })));
     const { runOrchestrationRun } = await import("../orchestration.js");
     await expect(runOrchestrationRun({ mode: "single_worker", task: taskFile })).rejects.toThrow("500");
-    expect(String(logSpy.mock.calls[0][0])).toContain("Verification failed");
+    const text = String(logSpy.mock.calls[0][0]);
+    expect(text).toContain("Execution completed · Verification failed");
+    expect(text).toContain("math.ts:5 · sum · baseline passed (introduced)");
+    expect(text).toContain("2 discovered, 1 executed, 0 passed, 1 failed, 1 skipped, 0 incomplete");
+    expect(text).toContain("integration · unsupported · isolation unavailable");
     expect(String(logSpy.mock.calls[0][0])).toContain("retained.diff");
   });
 
@@ -191,6 +200,19 @@ describe("cuttlefish run orchestration client", () => {
 
     expect(String(logSpy.mock.calls[0][0])).toContain("cli-task-queued");
     expect(String(logSpy.mock.calls[0][0])).toContain("failed");
+  });
+
+  it.each(["paused", "blocked_resource"])("reports %s retries as queued", async (state) => {
+    const key = { taskId: "task", coordinatorId: "coord" };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      ok: true, state, continuation: { ...key, state: "queued" },
+    }), { status: 202 })));
+    const { runContinuationRetry } = await import("../orchestration.js");
+    await runContinuationRetry(key);
+    const text = String(logSpy.mock.calls[0][0]);
+    expect(text).toContain("Continuation task/coord queued");
+    expect(text).toContain(state);
+    expect(text).not.toContain("dispatched");
   });
 
   it("retries a failed continuation through the gateway", async () => {

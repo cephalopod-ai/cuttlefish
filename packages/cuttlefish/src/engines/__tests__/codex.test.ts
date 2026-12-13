@@ -395,6 +395,41 @@ describe("CodexEngine — systemPrompt / developer_instructions injection", () =
 });
 
 describe("CodexEngine — usage / context-token extraction", () => {
+  it("retains a reported terminal model and separates usage totals from the last context", async () => {
+    const { result } = await runWith({ model: "requested" }, [threadStarted("t1"), agentMessage("ok")], {
+      trailingNoNewline: JSON.stringify({ type: "turn.completed", model: "reported-1",
+        usage: { input_tokens: 900, cached_input_tokens: 400, output_tokens: 99,
+          reasoning_output_tokens: 8, last_token_usage: { input_tokens: 175 } } }),
+    });
+    expect(result).toMatchObject({ model: "reported-1", contextTokens: 175, tokenUsage: {
+      source: "terminal", inputTokens: 900, cachedTokens: 400, outputTokens: 99, reasoningTokens: 8,
+    } });
+  });
+
+  it("never infers model identity from a requested model, output text or invalid completion fields", async () => {
+    const { result } = await runWith({ model: "requested" }, [
+      threadStarted("t1"), agentMessage('{"model":"spoof"}'),
+      JSON.stringify({ type: "turn.completed", model: "bad\nkey", usage: {
+        input_tokens: 0, output_tokens: "10", cached_input_tokens: 1, reasoning_output_tokens: -1,
+      } }),
+    ]);
+    expect(result.model).toBeUndefined();
+    expect(result.tokenUsage?.inputTokens).toBe(0);
+    expect(result.tokenUsage?.cachedTokens).toBeUndefined();
+    expect(result.tokenUsage?.outputTokens).toBeUndefined();
+    expect(result.tokenUsage?.reasoningTokens).toBeUndefined();
+  });
+
+  it("does not re-charge cumulative token totals on native resume", async () => {
+    const { result } = await runWith({ resumeSessionId: "native", model: "requested" }, [
+      agentMessage("ok"), turnCompleted({ input_tokens: 500, output_tokens: 20,
+        last_token_usage: { input_tokens: 40 } }),
+    ]);
+    expect(result).toMatchObject({ sessionId: "native", contextTokens: 40 });
+    expect(result.tokenUsage).toBeUndefined();
+    expect(result.model).toBeUndefined();
+  });
+
   it("does not use flat turn.completed input_tokens as contextTokens (headless Codex reports it cumulatively)", async () => {
     const { result } = await runWith({}, [
       threadStarted("t1"),
@@ -412,6 +447,7 @@ describe("CodexEngine — usage / context-token extraction", () => {
       turnCompleted({ input_tokens: 300, last_token_usage: { input_tokens: 200 } }),
     ]);
     expect(result.numTurns).toBe(2);
+    expect(result.tokenUsage).toBeUndefined();
     // Last turn's per-turn usage wins, not cumulative input_tokens.
     expect(result.contextTokens).toBe(200);
   });
@@ -581,7 +617,7 @@ describe("CodexEngine — process lifecycle", () => {
       [
         threadStarted("thread-hang"),
         agentMessage("Done — the command ran."),
-        turnCompleted({ last_token_usage: { input_tokens: 1234 } }),
+        turnCompleted({ input_tokens: 2400, output_tokens: 12, last_token_usage: { input_tokens: 1234 } }),
         "",
       ].join("\n"),
     );
@@ -596,6 +632,7 @@ describe("CodexEngine — process lifecycle", () => {
       result: "Done — the command ran.",
       numTurns: 1,
       contextTokens: 1234,
+      tokenUsage: { inputTokens: 2400, outputTokens: 12 },
     });
     expect(result.error).toBeUndefined();
     expect(engine.isAlive("codex-session-hang")).toBe(false);

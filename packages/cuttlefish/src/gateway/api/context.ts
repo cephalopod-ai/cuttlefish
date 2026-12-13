@@ -7,6 +7,7 @@ import type { EmailService } from "../../email/service.js";
 import type { Semaphore } from "../../shared/async-lock.js";
 
 export interface ApiContext {
+  observeEngineTurn?: import("../../orchestration/provenance.js").TurnObserver;
   provisionalEmployeeSessionId?: string;
   config: CuttlefishConfig;
   sessionManager: SessionManager;

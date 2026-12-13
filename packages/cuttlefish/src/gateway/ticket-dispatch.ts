@@ -2,6 +2,7 @@ import { createSession, getSession, getSessionBySessionKey, patchSessionTranspor
 import type { CuttlefishConfig, Employee, JsonObject, Session } from "../shared/types.js";
 import { isCwdInAutonomousProject, resolveAutonomousProject } from "./autonomous-mode.js";
 import { logger } from "../shared/logger.js";
+import { traceRole, turnUsage, type RoleProvenance } from "../orchestration/provenance.js";
 import { toLeaseTransportMeta } from "../orchestration/lease-meta.js";
 import { resolveLiveLeaseDurationMs, type OrchestrationRuntime } from "../orchestration/runtime.js";
 import type { AllocationRequest, Lease, TaskPriority, Worker } from "../orchestration/types.js";
@@ -64,8 +65,6 @@ interface BoardDispatchLeaseGuard {
 }
 
 interface CapturedCompletion {
-  cost?: number;
-  durationMs?: number;
   error?: unknown;
 }
 
@@ -502,12 +501,13 @@ export async function dispatchTicket(
   });
 
   let completion: CapturedCompletion | undefined;
-  let runError: unknown;
+  const trace = leaseGuard && traceRole(leaseGuard.worker, [leaseGuard.worker], runningSession.id, leaseGuard.lease.role, employee.model);
   const telemetryContext = leaseGuard
     ? contextWithCompletionCapture(deps.context, runningSession.id, (payload) => {
       completion = payload;
     })
     : deps.context;
+  if (trace) telemetryContext.observeEngineTurn = trace.observe;
   const run = dispatchEmployeeSessionRun(
     runningSession,
     prompt,
@@ -520,15 +520,14 @@ export async function dispatchTicket(
       resourceContext: resolvedResources.promptBlock,
     },
   );
-  if (leaseGuard) {
+  if (leaseGuard && trace) {
     void run.then(
       () => {
-        appendBoardDispatchTelemetrySafely(buildBoardDispatchTelemetry(leaseGuard, runningSession.id, employee.model, opts.source, completion, null));
+        appendBoardDispatchTelemetrySafely(buildBoardDispatchTelemetry(leaseGuard, trace.record, opts.source, completion?.error));
         leaseGuard.release();
       },
       (err) => {
-        runError = err;
-        appendBoardDispatchTelemetrySafely(buildBoardDispatchTelemetry(leaseGuard, runningSession.id, employee.model, opts.source, completion, runError));
+        appendBoardDispatchTelemetrySafely(buildBoardDispatchTelemetry(leaseGuard, trace.record, opts.source, err ?? completion?.error));
         leaseGuard.release();
       },
     );
@@ -549,8 +548,6 @@ function contextWithCompletionCapture(
         const record = payload as Record<string, unknown>;
         if (record.sessionId === sessionId) {
           capture({
-            cost: typeof record.cost === "number" ? record.cost : undefined,
-            durationMs: typeof record.durationMs === "number" ? record.durationMs : undefined,
             error: record.error,
           });
         }
@@ -562,12 +559,11 @@ function contextWithCompletionCapture(
 
 function buildBoardDispatchTelemetry(
   guard: BoardDispatchLeaseGuard,
-  sessionId: string,
-  model: string | undefined,
+  trace: RoleProvenance,
   source: string,
-  completion: CapturedCompletion | undefined,
   runError: unknown,
 ): OrchestrationRunTelemetryRecord {
+  const { sessionId } = trace;
   const session = getSession(sessionId);
   return {
     task_id: guard.lease.taskId,
@@ -577,20 +573,20 @@ function buildBoardDispatchTelemetry(
     worker_id: guard.worker.id,
     provider: guard.worker.provider,
     family: guard.worker.family,
-    model: session?.model ?? model ?? null,
+    model: session?.model ?? trace.requestedModel,
     role: guard.lease.role,
     mode: "single_worker",
     source,
-    cost: finiteNumber(completion?.cost),
-    latency_ms: finiteNumber(completion?.durationMs),
-    tokens: session?.lastContextTokens ?? null,
+    ...turnUsage(trace),
+    effective_engine: trace.turns.at(-1)?.provider ?? session?.engine ?? null,
+    context_tokens: session?.lastContextTokens ?? null,
     files_changed: null,
     tests_added: null,
     tests_passed: null,
     review_blockers: null,
     human_edits: null,
     regressions: null,
-    disposition: session?.status === "error" || session?.lastError || completion?.error || runError ? "failed" : "completed",
+    disposition: session?.status === "error" || session?.lastError || runError ? "failed" : "completed",
     timestamp: new Date().toISOString(),
   };
 }
@@ -601,8 +597,4 @@ function appendBoardDispatchTelemetrySafely(record: OrchestrationRunTelemetryRec
   } catch (err) {
     logger.warn(`[ticket-dispatch] orchestration telemetry append failed for ${record.task_id}: ${err instanceof Error ? err.message : String(err)}`);
   }
-}
-
-function finiteNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }

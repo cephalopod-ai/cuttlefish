@@ -1,3 +1,9 @@
+import { policy } from "./checks.js";
+import { checksPolicy } from "./validation-profiles.js";
+import { rejectedPatch } from "./revisions.js";
+import type { HandoffEvidence } from "../../sessions/handoff.js";
+import type { WorktreeHandle } from "../worktree.js";
+import { liveHandoff, retainedHandoff } from "./handoff.js";
 import { patchOutcomes } from "./metrics.js";
 import { LaneDecisions } from "./lanes.js";
 import { decideGate, gateStatus } from "./gates.js";
@@ -15,11 +21,14 @@ import { ContractAttempt } from "./attempt.js";
 import { currentHostEvidence, readVerification } from "./verification.js";
 
 export interface BoundContract {
+  revises?: string;
+  repositoryKind?: string;
   id: string; revision: number; contract: RunContractV1; digest: string;
   graph: ReturnType<typeof compileStageGraph>; head?: string; runId: string | null;
 }
 
 type Row = {
+  supersedes_contract_id: string | null;
   contract_id: string; contract_json: string; contract_sha256: string; task_sha256: string;
   source_snapshot_json: string; source_snapshot_sha256: string; compiled_graph_json: string;
   compiled_graph_sha256: string; revision: number; run_id: string | null; payload_sha256: string;
@@ -67,6 +76,7 @@ export class ContractStore {
     if (!row || row.contract_id !== task.contractId || row.payload_sha256 !== payloadHash(task)) throw Error("Lost contract binding");
     const contract = runContractV1Schema.parse(JSON.parse(row.contract_json));
     const snapshot = JSON.parse(row.source_snapshot_json);
+    if (snapshot.orchestrationPolicySha256 !== checksPolicy(contract.validation?.steps ?? [], policy)) throw Error("Stale validation policy");
     if (snapshot.contractSha256 !== row.contract_sha256 || snapshot.taskSha256 !== row.task_sha256) throw Error("Mismatched source identity");
     const graph = compileStageGraph(contract);
     if (contract.mode !== mode || contract.taskId !== task.taskId || contract.coordinatorId !== task.coordinatorId
@@ -74,15 +84,25 @@ export class ContractStore {
       || canonicalizeStageGraph(graph) !== row.compiled_graph_sha256
       || canonicalSha256(JSON.parse(row.compiled_graph_json)) !== row.compiled_graph_sha256
       || canonicalSha256(snapshot) !== row.source_snapshot_sha256) throw Error("Corrupt contract");
-    return { id: row.contract_id, revision: row.revision, contract, graph, digest: row.source_snapshot_sha256, head: snapshot.headCommit, runId: row.run_id };
+    return { revises: row.supersedes_contract_id ?? undefined, id: row.contract_id, revision: row.revision, contract, graph, digest: row.source_snapshot_sha256,
+      repositoryKind: snapshot.repositoryKind, head: snapshot.headCommit, runId: row.run_id };
   }
 
-  retry(row: LiveRunContinuationRecord, config: OrchestrationConfig) {
+  canRevise(row: LiveRunContinuationRecord) {
+    const prior = this.load(row.task, row.mode);
+    const review = prior?.contract.review;
+    return !!(prior && review?.automaticRevisions && row.retryCount < review.maxRevisionPasses
+      && rejectedPatch(this.db, prior));
+  }
+
+  retry(row: LiveRunContinuationRecord, config: OrchestrationConfig, revises?: string) {
     const prior = this.load(row.task, row.mode);
     if (!prior) return;
     const admission = parseAdmission(prior.contract, row.mode, config);
     if (!admission || admission.digest !== prior.digest) throw Error("Stale source or policy. Submit a new contract.");
+    if (revises && (prior.id !== revises || !this.canRevise(row))) throw Error("Stale revision request");
     this.bind(row.task, admission);
+    if (revises) this.db.prepare("UPDATE run_contracts SET supersedes_contract_id=? WHERE contract_id=?").run(revises, admission.id);
     this.db.prepare("UPDATE live_run_continuations SET task_json=? WHERE task_id=? AND coordinator_id=? AND state='queued'")
       .run(JSON.stringify(row.task), row.taskId, row.coordinatorId);
   }
@@ -96,7 +116,7 @@ export class ContractStore {
   }
 
   // Never follow transcript-supplied paths or forward another session's receipts.
-  handoff(sessionId: string): import("../../sessions/handoff.js").HandoffEvidence | undefined {
+  handoff(sessionId: string): HandoffEvidence | undefined {
     try { return this.readHandoff(sessionId); }
     catch { return undefined; }
   }
@@ -114,17 +134,23 @@ export class ContractStore {
     if (!row) return;
     const bound = this.load(JSON.parse(row.task_json), row.mode);
     if (!bound) return;
-    const view = readVerification(this.db, bound);
-    if (!view.patch || (view.status !== "passed" && view.status !== "failed")) return;
-    return { source: bound.digest, patch: view.patch, expires: Date.now() + 60_000,
-      checks: (view.checks ?? []).map(c => ({ operation: c.id, args: [c.spec], workspace: bound.digest,
-        patch: view.patch!, signature: c.signature, diagnostic: c.diagnostic, at: c.startedAt, status: c.status })) };
+    return retainedHandoff(this.db, bound);
   }
 
-  outcomes() { return patchOutcomes(this.db); }
+  activeHandoff(bound: BoundContract, handle: WorktreeHandle, patch: Buffer, ranges: HandoffEvidence["ranges"]) {
+    try { return liveHandoff(this.db, this.boot, bound, handle, patch, ranges, false); }
+    catch { return undefined; }
+  }
+
+  retryHandoff(bound: BoundContract, handle: WorktreeHandle, patch: Buffer) {
+    try { return liveHandoff(this.db, this.boot, bound, handle, patch, undefined, true); }
+    catch { return undefined; }
+  }
+
+  outcomes(options?: import("./metrics.js").CohortOptions) { return patchOutcomes(this.db, options); }
 
   hasActiveLaneValidation() {
-    return !!this.db.prepare("SELECT 1 FROM run_contracts WHERE mode='dual_lane' AND phase='validating' AND boot_generation=?")
+    return !!this.db.prepare("SELECT 1 FROM run_contracts WHERE mode='dual_lane' AND phase IN ('applying','validating') AND boot_generation=?")
       .get(this.boot);
   }
 
@@ -132,16 +158,48 @@ export class ContractStore {
     this.db.transaction(() => {
       this.requireBoot();
       const now = new Date().toISOString();
-      const rows = this.db.prepare(`SELECT contract_id FROM run_contracts WHERE mode='dual_lane'
-        AND phase='validating' AND boot_generation<?`).pluck().all(this.boot);
-      for (const id of rows) {
+      const rows = this.db.prepare(`SELECT contract_id,phase FROM run_contracts WHERE mode='dual_lane'
+        AND phase IN ('applying','validating') AND boot_generation<?`).all(this.boot) as Array<{ contract_id: string; phase: string }>;
+      for (const { contract_id: id, phase } of rows) {
+        const stage = id + (phase === "applying" ? "/apply" : "/validate");
         this.db.prepare("UPDATE run_attempts SET state='interrupted',finished_at=? WHERE stage_id=? AND state='running'")
-          .run(now, id + "/validate");
-        this.db.prepare("UPDATE run_stages SET state='failed',finished_at=? WHERE stage_id=?").run(now, id + "/validate");
-        this.db.prepare(`UPDATE run_contracts SET phase='failed',outcome='incomplete',terminal_at=?,updated_at=?,
+          .run(now, stage);
+        this.db.prepare("UPDATE run_stages SET state='failed',finished_at=? WHERE stage_id=? AND state='running'").run(now, stage);
+        this.db.prepare(`UPDATE run_contracts SET phase='failed',active_stage_id=NULL,outcome='incomplete',terminal_at=?,updated_at=?,
           generation=generation+1 WHERE contract_id=?`).run(now, now, id);
       }
     }).immediate();
+  }
+
+  // The continuation's ledger ID is stamped before start() commits the
+  // first claim. A failure in that gap must close the admission exactly once.
+  cancelUnclaimed(row: LiveRunContinuationRecord) {
+    if (row.state !== "dispatching" && row.state !== "failed") return 0;
+    const now = new Date().toISOString();
+    return this.db.prepare(`UPDATE run_contracts SET phase='cancelled',outcome='incomplete',
+      generation=generation+1,terminal_at=?,updated_at=?,run_id=? WHERE contract_id=? AND phase='accepted'
+      AND active_stage_id IS NULL AND run_id IS NULL AND generation=0 AND terminal_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM run_stages s JOIN run_attempts a USING(stage_id)
+        WHERE s.contract_id=run_contracts.contract_id)
+      AND EXISTS (SELECT 1 FROM live_contract_bindings b JOIN live_run_continuations l USING(task_id,coordinator_id)
+        WHERE b.contract_id=run_contracts.contract_id AND l.task_id=? AND l.coordinator_id=?
+          AND l.state=? AND l.allocation_id IS ? AND l.run_id IS ? AND json_extract(l.task_json,'$.contractId')=b.contract_id)
+      AND (SELECT value FROM meta WHERE key='boot_generation')=?`)
+      .run(now, now, row.runId ?? null, row.task.contractId ?? null, row.taskId, row.coordinatorId,
+        row.state, row.allocationId ?? null, row.runId ?? null, String(this.boot)).changes;
+  }
+
+  // Both crash recovery and the separate ledger must reach the same
+  // decision. A terminal phase alone never establishes completion.
+  private completed(id: string, runId: string, phase: string, task: LiveRunTaskPayload, mode: LiveRunMode) {
+    if (phase !== "passed" && phase !== "accepted_by_human") return false;
+    try {
+      const bound = this.load(task, mode);
+      if (bound?.id !== id || bound.runId !== runId) return false;
+      const view = readVerification(this.db, bound);
+      if (view.execution === "failed") return false;
+      return phase === "passed" ? view.status === "passed" : view.status === "unverified" && view.human === "approve";
+    } catch { return false; }
   }
 
   // Resolve a crashed dispatch without re-executing a worker, gate or check.
@@ -149,17 +207,14 @@ export class ContractStore {
   recover(row: LiveRunContinuationRecord) {
     return this.db.transaction(() => {
       this.requireBoot();
+      if (row.state === "dispatching" && row.task.contractId && this.cancelUnclaimed(row)) return false;
       const active = this.db.prepare(`SELECT c.contract_id,c.phase,c.terminal_at FROM run_contracts c
         JOIN live_contract_bindings b USING(contract_id,task_id,coordinator_id)
         JOIN live_run_continuations l USING(task_id,coordinator_id)
         WHERE l.task_id=? AND l.coordinator_id=? AND l.allocation_id IS ? AND l.state='dispatching'
-          AND c.run_id IS l.run_id AND l.run_id IS ?`).get(row.taskId, row.coordinatorId, row.allocationId ?? null, row.runId ?? null) as { contract_id: string; phase: string; terminal_at: string | null } | undefined;
+          AND c.run_id=l.run_id AND l.run_id IS ?`).get(row.taskId, row.coordinatorId, row.allocationId ?? null, row.runId ?? null) as { contract_id: string; phase: string; terminal_at: string | null } | undefined;
       if (!active) return false;
-      if (active.terminal_at) {
-        const view = this.describe(row).verification;
-        return (active.phase === "passed" && view.status === "passed")
-          || (active.phase === "accepted_by_human" && view.status === "unverified" && "human" in view && view.human === "approve");
-      }
+      if (active.terminal_at) return !!row.runId && this.completed(active.contract_id, row.runId, active.phase, row.task, row.mode);
       const now = new Date().toISOString();
       this.db.prepare(`UPDATE run_attempts SET state='interrupted',finished_at=? WHERE state='running'
         AND stage_id IN (SELECT stage_id FROM run_stages WHERE contract_id=?)`).run(now, active.contract_id);
@@ -167,7 +222,7 @@ export class ContractStore {
         .run(now, active.contract_id);
       this.db.prepare("UPDATE run_gate_decisions SET state='expired' WHERE contract_id=? AND state='pending'")
         .run(active.contract_id);
-      this.db.prepare(`UPDATE run_contracts SET phase='cancelled',outcome='incomplete',generation=generation+1,
+      this.db.prepare(`UPDATE run_contracts SET phase='cancelled',outcome='incomplete',active_stage_id=NULL,generation=generation+1,
         terminal_at=?,updated_at=? WHERE contract_id=?`).run(now, now, active.contract_id);
       return false;
     }).immediate();
@@ -204,7 +259,7 @@ export class ContractStore {
       if (!bound) return { ...row, execution: row.state, verification: { status: "unverified" }, human: "unknown" };
       const verification = readVerification(this.db, bound);
       const gate = gateStatus(this.db, bound.id);
-      return { ...row, verification, gate, execution: verification.patch ? "completed" : row.state,
+      return { ...row, verification, gate, execution: verification.execution ?? (verification.patch ? "completed" : row.state),
         human: gate?.decision ?? gate?.state ?? verification.human ?? "unknown" };
     } catch {
       return { ...row, verification: { status: "stale", reason: "Evidence unavailable or corrupt" }, human: "unknown" };
@@ -213,17 +268,30 @@ export class ContractStore {
 
   // Delivery to the separate ledger is retryable without redispatching a role.
   projectPending() {
-    const rows = this.db.prepare("SELECT run_id,phase FROM run_contracts WHERE projection_pending=1 LIMIT 100")
-      .all() as Array<{ run_id: string; phase: string }>;
+    const rows = this.db.prepare(`SELECT c.contract_id,c.run_id,c.phase,c.mode,l.task_json FROM run_contracts c
+      LEFT JOIN live_run_continuations l ON l.task_id=c.task_id AND l.coordinator_id=c.coordinator_id AND l.run_id=c.run_id
+      WHERE c.projection_pending=1 AND c.terminal_at IS NOT NULL LIMIT 100`)
+      .all() as Array<{ contract_id: string; run_id: string; phase: string; mode: LiveRunMode; task_json: string | null }>;
     for (const row of rows) {
       try {
         this.requireBoot();
         const ledger = getRunLedger();
-        const state = ["passed", "accepted_by_human"].includes(row.phase) ? "completed" : "failed";
-        if (ledger.getRun(row.run_id)?.currentState !== state) {
+        // Completion is irreversible in the separate ledger. Rebuild the
+        // current evidence before projecting a success after a crash.
+        let verified = false;
+        if (row.task_json) {
+          try { verified = this.completed(row.contract_id, row.run_id, row.phase, JSON.parse(row.task_json), row.mode); }
+          catch { /* An unreadable binding cannot establish completion. */ }
+        }
+        const state = verified ? "completed" : "failed";
+        const current = ledger.getRun(row.run_id)?.currentState;
+        if (current !== state && (current === "completed" || current === "dead_lettered")) {
+          logger.warn("Contract projection disagrees with terminal ledger run " + row.run_id);
+        } else if (current !== state) {
           ledger.transitionRun({ runId: row.run_id, nextState: state, at: new Date().toISOString() });
         }
-        this.db.prepare("UPDATE run_contracts SET projection_pending=0 WHERE run_id=?").run(row.run_id);
+        this.db.prepare("UPDATE run_contracts SET projection_pending=0 WHERE contract_id=? AND run_id=?")
+          .run(row.contract_id, row.run_id);
       } catch (error) {
         logger.warn("Pending contract ledger projection: " + String(error));
       }

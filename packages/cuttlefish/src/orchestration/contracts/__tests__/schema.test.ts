@@ -97,14 +97,15 @@ describe("runContractV1Schema", () => {
     expect(() => runContractV1Schema.parse(minimalContract({ prompt: "x".repeat(20_001) }))).toThrow();
   });
 
-  it("defaults review.adversarialGating to true and review.maxRevisionPasses to 2", () => {
+  it("defaults review.adversarialGating to true and review.maxRevisionPasses to 0", () => {
     const parsed = runContractV1Schema.parse(
       minimalContract({
         review: { required: true, independence: "different_family_required", blockingSeverities: ["critical"] },
       }),
     );
     expect(parsed.review?.adversarialGating).toBe(true);
-    expect(parsed.review?.maxRevisionPasses).toBe(2);
+    expect(parsed.review?.maxRevisionPasses).toBe(0);
+    expect(parsed.review?.automaticRevisions).toBeUndefined();
   });
 
   it("bounds maxRevisionPasses", () => {

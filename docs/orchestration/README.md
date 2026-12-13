@@ -110,7 +110,7 @@ A separate run returning 42 passes. This proves only the specified checks.
   `dual_lane`. Unsupported versions, process-only V1, architecture,
   local-heavy and unsupported criteria are rejected at admission. Existing
   unversioned modes remain available.
-- Checks accept only the example form or
+- Single-file checks accept the example form or
   `["sha256", "relative/file", "64-lowercase-hex-digits"]` with the actual
   expected digest. Use regular Git blobs up to 4 MiB, root-relative paths,
   minimal environment and exit 0. Scripts, shells, arbitrary argv, symlinks,
@@ -133,9 +133,60 @@ A separate run returning 42 passes. This proves only the specified checks.
   Use `block` for drift. A reproducible warning-mode change can proceed
   without earning a verified pass. Dual lanes require a clean base.
 
+### TypeScript validation profiles
+
+The V1 provider registry in `contracts/validation-profiles.ts` supports an
+operator-authorized, bounded TypeScript project. For example, replace the
+step in the previous contract with the following and change the success
+criterion to reference `math`. Recompute and approve its digest.
+
+```json
+{
+  "id": "math",
+  "argv": ["profile-v1", "typescript", "{\"files\":[\"math.ts\"],\"category\":\"unit\",\"tests\":[{\"id\":\"increment\",\"symbol\":\"add\",\"args\":[1,2],\"expected\":3}],\"baseline\":true}"],
+  "timeoutMs": 10000,
+  "environment": "minimal",
+  "network": "require_denied"
+}
+```
+
+The third argument is one JSON string of at most 4,096 characters. List
+1–32 regular TypeScript files with the entry first. A unit case can check
+`export function add(a: number, b: number) { return a + b }`. Supply up to
+64 explicit cases. Zero discoveries block test-based completion. Optional
+`protectedFiles` entries bind each `path` to its operator-supplied `sha256`.
+
+| Category | What the host checks |
+|---|---|
+| `compile`, `typecheck` | Strict TypeScript with an in-memory file map and pinned ES5 library. Compilation also requires emitted output. |
+| `lint`, `format` | Compiler checks for unused locals and parameters, implicit returns and fallthrough. Format checks require LF, a final newline and no trailing spaces or tabs. |
+| `unit`, `integration`, `regression`, `acceptance` | A bounded evaluator checks exported functions over primitive arguments and results. Integration can traverse listed local modules. Unsupported expression semantics cannot pass. |
+
+The child uses fixed Node permissions, a bounded heap and a hash-pinned
+TypeScript 6.0.3 compiler. A source checkout can use the development
+dependency. For an installation without it, set
+`CUTTLEFISH_VALIDATION_TYPESCRIPT` to the absolute path of the trusted
+`lib/typescript.js` with its matching `lib.es5.d.ts`. Both hashes must match.
+The checker reads frozen blobs, ignores repository configurations and
+plugins, and never executes candidate JavaScript. Only use a trusted host.
+This does not provide an OS sandbox for arbitrary commands. pnpm scripts,
+pytest, Cargo, SwiftPM and Xcode require separate qualified isolation.
+Unqualified profiles cannot verify work.
+
+`baseline: true` compares the candidate to the admitted Git HEAD using the
+same profile. A dirty starting delta is part of the candidate. Existing
+failures still block a pass. An inconclusive comparison does not establish
+a regression. Inspect the disposition, test counts, bounded diagnostic,
+location, evidence reference and profile revision. A single isolated worker
+without a gate can report an error yet leave a changed patch that passes.
+Its execution and task still fail. A missing patch, cancellation, expired
+lease or provider mismatch cannot take that path.
+
 ### Review, selection and recovery
 
-One optional single-worker gate can follow `implement`. Declare its `id`,
+One optional single-worker gate can follow `implement`. A reviewed run
+can gate after `review`, or after `validate` for evidence-required completion.
+The latter opens only on successful validation. Declare its `id`,
 `reason`, `afterStage` and `allowedDecisions` in `humanGates`. For human-only
 acceptance set `completionPolicy` to `human_acceptance` and omit checks
 and validation criteria. While the request waits, inspect
@@ -143,10 +194,10 @@ and validation criteria. While the request waits, inspect
 authenticated admin `POST /api/orchestration/gates/decide` with the row's
 `verification.contractId`, `gate.evidence` and an allowed decision as
 `{"contractId":"…","evidence":"…","decision":"approve"}`. The gate waits up
-to five minutes. The host checks the current implementation receipt and
-retained patch bytes before recording approval and again before using it.
-Expired, unreadable or superseded evidence blocks approval. Only approval
-releases downstream checks. Human-only approval leaves tests unverified.
+to five minutes. The host checks the current implementation receipt, preceding
+review and validation receipts where required, and retained patch bytes
+before recording approval and again before using it.
+Expired, unreadable or superseded evidence blocks approval. Only approval releases any downstream checks. Human-only approval leaves tests unverified.
 Reject, revise, defer and expiry stop
 the attempt. Submit a new reviewed task for changed work.
 
@@ -156,9 +207,39 @@ For review mode, require an implementer then a reviewer in routing and set
 The reviewer gets a diff bundle and must return JSON with the patch digest,
 an approve or reject verdict and severity strings in `findings`. Missing or
 stale reviews block validation. Revisions use a fresh run and fresh review.
-Automatic revision loops are unsupported. If a verified role finishes on
-a different provider from the one allocated, verification stays incomplete.
-Inspect the retained output and retry with the intended provider.
+For strict family independence, configure each worker in `workers.yaml`
+with `modelFamilies` mapping exact reported model IDs to its `family`.
+The host records the allocated worker, session, provider, execution adapter,
+requested and reported model, retry reason and invocation times. Unknown,
+conflicting or absent mappings, matching providers or families, matching
+models and truncated traces cannot establish independence. The adapter
+must report a resolved model. A requested alias alone is insufficient.
+For `operator_selected`, the separate reviewer still needs a read-only
+bundle and an eligible allocation. Same-family allocation also requires
+explicit scheduler permission. Read-only Codex review can use the registered
+restricted batch adapter. Ordinary turns retain their interactive preference
+and Claude keeps its subscription PTY. A switch away and back during a
+contracted role still withholds verification. No live adapter is certified
+by these fixtures.
+
+Revision passes default to zero. Older definitions that omitted the count
+parsed with a default of two and were ineligible for live review. Recompute
+the operator digest for those definitions. Explicit zero remains compatible. Only an explicit `automaticRevisions: true`
+with `maxRevisionPasses` from 1 through 3 enables resubmission after a
+current structured rejection or a blocking severity. The daemon's resume
+handler creates a new admission linked to the rejected one and restores
+its retained patch. The patch must change and receive fresh review.
+The continuation retry ceiling also applies. The first request reports
+its own failure. Follow the continuation for subsequent revisions.
+Malformed reviews, unavailable reviewers and stale evidence cannot trigger
+a loop. Disable the flag and return the count to zero to stop opting in.
+
+`ContractAttempt` owns the durable stage and attempt before dispatch.
+The gateway runs the role under its scheduler lease. The host freezes and
+persists that role's output before releasing its lease or beginning its
+successor. Boot recovery checks the allocation, generation and current
+receipts. Completed siblings remain available. An uncertain dispatch or
+application requires operator inspection. Recovery never replays it.
 
 Both dual lanes receive the same advisory checks. Inspect both results and
 use the existing `dual-lane select` then `dual-lane apply` commands.
@@ -179,7 +260,9 @@ Submit a fresh reviewed contract after quarantine or source drift.
 Quarantined V1 jobs cannot be imported through legacy recovery. To roll
 back, pause new submissions, drain or explicitly interrupt active work,
 clear the digest list and restart. Keep the database and artifacts. Schema
-7 prevents older binaries resuming these jobs. Do not downgrade it in place.
+7 retains the existing tables with additional admission indexes. Historical
+reviews lacking host provenance and obsolete validation policies require
+fresh evidence. Older binaries must not resume these jobs. Do not downgrade it in place.
 
 ### Handoffs and measurement
 
@@ -192,31 +275,82 @@ They omit the raw current connector message and use a supplied fallback
 handoff without adding a second copy of session history. A legacy approval
 without a handoff still uses the session transcript. Native resume remains
 engine-owned.
-Synthetic-history savings are estimates. For an optional host-side lexical
-search, add `exploration: { files: [src/example.ts], results: 8, tokens: 1500 }`
-to an implementation role in `roles.yaml`. Use up to 32 explicit regular
-source paths. The hint requires an isolated workspace, filesystem permission,
-read-only adapter capability and a matching cross-file prompt. It grants
-no MCP permissions. Remove the block or set the token budget to zero to disable.
+Live handoffs distinguish recent tool errors from host results. A retry
+can carry a prior validation failure for the same task and source as
+historical evidence. Verify current file hashes before reusing locations.
+Queued approvals and old observations confer no new authority. Context
+savings are estimates. Native resume remains engine-owned.
+
+For optional scoped exploration, set
+`exploration: { files: [src/example.ts], results: 8, tokens: 1500 }` on
+a role in `roles.yaml`. List at most 32 regular files. Hints require an
+isolated workspace, filesystem permission and read-only adapter capability.
+Local syntax analysis and lexical fallback report coverage, confidence,
+source hashes and limitations. References can cover definitions, callers,
+tests, configuration and matching diagnostics. They grant no tools.
+`toolPolicy: read_only` requires a capable adapter. Remove the optional
+configuration or set the evidence budget to zero to disable exploration.
+
+### Outcome metrics and shadow routing
 
 `cuttlefish scheduler stats --json`, `GET /api/orchestration/telemetry/summary`
-and the dashboard distinguish role turns, submitted patches and human choices.
-The default report joins up to 250 recent submissions with retained telemetry
-and budgets 64 MiB for patch integrity reads. Missing or out-of-budget
-evidence cannot earn a pass. Custom telemetry paths have no automatic
-database join. Coverage counts conclusive patches over eligible patches.
-First-pass resolution counts solved first submissions over observed first
-submissions, with a single representative per dual-lane pair. Compare like
-policies and sample sizes. Optional `taskClass` values are `repair`, `feature`,
-`refactor`, `test`, `documentation` and `other`. Missing model and usage data
-remain unknown. Historical token fields can reflect context occupancy.
+and the dashboard separate role turns, task outcomes and selection.
+The database groups admitted V1 tasks by task ID, coordinator, mode,
+prompt and working directory. A retry is another revision. Legacy turns
+do not supply a complete admission population.
 
-After building, run `node scripts/orchestration-pairs.mjs` in a checkout with
-Git history. This shadow-only replay scores exact synthetic edits to 20
-historical files, repeats each pair twice and reports declaration matches,
-paired differences, task-level uncertainty and provider cost. Tool limits
-and review use local simulations. The replay cannot qualify a provider,
-measure real coding quality or justify a routing change.
+| Measure | Numerator and denominator |
+|---|---|
+| Initiation and submission | Started tasks or tasks with changed patches divided by all eligible tasks. |
+| First-pass resolution | First submitted patches resolving their tasks divided by all eligible tasks, including tasks with no patch. |
+| First-submission success | The same successes divided by tasks submitting a patch. With 100 eligible, 60 submitted and 45 resolved, the two rates are 45% and 75%. |
+| Coverage and pass rate | Conclusive verification divided by submissions, then passes divided by conclusive results. A passing check alone cannot override failed execution. |
+| Eventual resolution and recovery | Tasks ever resolved divided by eligible tasks. Recovery counts resolved retries among retried tasks that initially failed to resolve. |
+| Cost and timing | Measured charges across all attempts divided by resolved tasks when the join is complete. Times start at admission. Validation time, turns, tool calls, estimated charges, context occupancy and observed token usage are separate. |
+| Follow-up | Regression rate uses accepted implementations with reported follow-up. Missing reports remain unknown. Human intervention counts tasks with decisions. |
+
+Dual candidates have separate advisory checks. Only the selected and
+applied result can earn final credit. Mixed-provider turns stay separate.
+Provider changes on retry compare the same role across adjacent revisions
+with available host traces. Within-role fallbacks are counted separately.
+Subscription estimates stay out of measured charges. Missing resource
+samples remain unknown. Historical role records may lack usage fields.
+
+Use `--limit 100 --offset 0`, then reuse the returned UTC `--cutoff` and
+`nextOffset` until it is null. The API accepts `limit`, `offset` and `cutoff`.
+Sum counts across pages before computing rates. The cutoff freezes admissions
+and included revisions. Evidence is evaluated at read time. A page covers up
+to 250 tasks, 32 revisions per task, 64 attempts per revision and 64 MiB
+of patch reads. Interactive role logs are limited to 5,000 records and
+1,000,000 bytes. Inspect partial, stale, expired, missing and truncation
+indicators. `--path` reads only a custom log. Historical resource blocks may
+be unavailable after a task starts.
+
+Set `CUTTLEFISH_SHADOW_ROUTING=1` on the daemon to record an experimental
+comparison with the actual allocation. Unset it to disable. The scheduler
+never applies recommendations. Only existing registry and admission
+observations are used. The comparison requires at least five distinct
+recent tasks per alternative within 30 days, matching role, task class,
+model revision, host, repository condition and policy. Cold, contradictory
+or incomplete evidence can produce an abstention. Inspect the reason on
+the role record. The operator's candidate names alone provide no evidence.
+
+See [offline comparisons](experiments.md) for the frozen corpus, uncertainty
+and regression cases and [workflow compatibility](interop.md) for portable
+evidence fixtures. Neither requires another repository or a provider.
+
+### Local acceptance
+
+On December 13, the offline [acceptance scenario](../../packages/cuttlefish/src/orchestration/__tests__/phase2.test.ts)
+reproduced a failing TypeScript check, interrupted persistence, restarted,
+replaced an unavailable worker, obtained a fresh review and passed validation.
+The operator could then approve the current evidence. A second restart
+preserved the decision. Removing the validation receipt made the outcome
+stale. See the [test ledger](../TEST_LEDGER.md) for results and limits.
+
+```sh
+pnpm --filter cuttlefish-cli exec vitest run src/orchestration/__tests__/phase2.test.ts
+```
 
 ## Intent
 
@@ -430,10 +564,15 @@ until explicitly resumed.
 `orchestration.worktreeRoot` and `orchestration.maxWorktrees` settings. The
 helpers operate only on directories with Cuttlefish's managed worktree marker.
 
-`cuttlefish scheduler stats` reads append-only orchestration telemetry from
-`~/.cuttlefish/logs/orchestration-telemetry.jsonl` by default, or from `--path <file>`.
-`--json` returns `{ totals, byProvider, byFamily, byRole, byWorker,
-skippedLines }`. Malformed JSONL lines are skipped and counted.
+`cuttlefish scheduler stats` reads the tail of
+`~/.cuttlefish/logs/orchestration-telemetry.jsonl` and joins the default
+database's [admission cohort](#outcome-metrics-and-shadow-routing).
+`--json` returns `tasks`, `totals`, `byProvider`, `byFamily`, `byRole`,
+`byWorker`, `byCohort`, `skippedLines` and `logTruncated`. Check
+`tasks.page` for pagination and evidence limits. Only the task population
+is paginated. The role log covers the same recent window on each page.
+`--path <file>` reads a custom log with the same limits, sets `tasks` to
+`null` and rejects task filters. Malformed records are skipped and counted.
 
 ## API
 
@@ -666,28 +805,31 @@ recovered on boot so they cannot keep the runtime permanently active.
 
 ## Durable Telemetry
 
-Orchestration live turns append one JSON line per scheduler-owned run to
-`~/.cuttlefish/logs/orchestration-telemetry.jsonl` with file mode `0600` when the file
-is created. Records cover `single_worker`, review turns, resumed queued runs,
-dual-lane lane turns, explicit dual-lane selection outcomes, and M9
-scheduler-owned manual/board ticket dispatch.
+Scheduler-owned role turns append records to
+`~/.cuttlefish/logs/orchestration-telemetry.jsonl`, created with mode `0600`.
+These include reviews, queued continuations, dual candidates and leased
+board dispatches. Selection and discard records annotate the corresponding
+turn in summaries without adding another charge. The log records identifiers,
+role, strategy, task class, provider path, available model and host details,
+timing, resource observations, disposition and optional shadow recommendations.
+Worktree changes contribute counts. The telemetry writer omits raw diffs,
+prompts, model output, workspace paths and environment values.
 
-Telemetry fields are intentionally narrow: task/coordinator/session/lease/worker
-ids, provider, family, model, role, mode, source, cost, latency, tokens, changed
-file count, added test count, nullable QA/review counters, disposition, and
-timestamp. Cuttlefish does not log prompts, model output, raw diffs, cwd/worktree
-paths, credentials, headers, or environment values. Worktree metrics are counts
-derived from diffs, not file paths.
+Inspect sample counts alongside totals. Input, cached input, output and
+reasoning counts can overlap. Context occupancy is a snapshot, including
+older board records that stored occupancy in `tokens`. Reported charges
+for subscription engines are treated as estimates, including on historical
+reads. Turns with recorded provider transitions contribute to the `mixed`
+provider bucket. Older records may lack transition data. Headroom and
+utilization are percentages from 0 to 100 when available.
 
-Worker scores are derived from historical dispositions when
-`orchestration.empiricalRouting: true`: completed and selected work improves the
-score; failed, blocked, discarded, blocker-heavy, or regression-heavy records
-degrade it. Runtime empirical routing uses decayed scoring with a 14-day
-half-life and ignores records older than 90 days; future timestamps are treated
-as age zero. Corrupt telemetry lines do not block runtime startup; they are
-skipped and counted. Runtime score loading reads a bounded tail of the JSONL log,
-while CLI stats can still read an explicit full file. Hot-path run telemetry
-append avoids per-record fsync stalls but keeps private append-only JSONL records.
+With `orchestration.empiricalRouting: true`, completed and selected
+dispositions improve the worker score. Failures, blocks, discards, review
+blockers and reported regressions reduce it. Runtime scoring uses a 14-day
+half-life, ignores records older than 90 days and treats future timestamps
+as age zero. Runtime scoring, CLI stats and the summary API read at most
+the last 1,000,000 bytes and 5,000 valid records. A partial initial line
+is discarded. Hot-path telemetry appends omit per-record `fsync`.
 Orchestration control events also append hash-chained `audit.jsonl` records for
 queue pause/resume, per-task pause/resume, holds, artifact records, dual-lane
 apply attempts, and recovery requeue imports.

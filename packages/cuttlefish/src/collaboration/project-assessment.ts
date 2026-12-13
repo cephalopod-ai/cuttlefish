@@ -26,6 +26,19 @@ function knownValue(value: unknown, allowed: readonly string[]): string | null {
   return typeof value === "string" && allowed.includes(value) ? value : null;
 }
 
+/** Anonymous slots show concurrent assignments without sending employee identities. */
+export function sampledStaffing(sessions: Session[]) {
+  const slots = new Map<string, number>();
+  return sessions.slice(0, 35).map(session => {
+    const employee = session.employee;
+    if (employee && !slots.has(employee)) slots.set(employee, slots.size + 1);
+    const tokens = session.lastContextTokens;
+    return {
+      staffSlot: employee ? slots.get(employee)! : null,
+      lastContextTokens: tokens != null && Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : null,
+    };
+  });
+}
 
 function projectSnapshot(
   project: ProjectGraphEntry<Session>, employees: Map<string, Employee>, manager: Employee, context: ApiContext,
@@ -54,17 +67,19 @@ function projectSnapshot(
     linkedTickets: tickets.length,
     blockedTickets: tickets.filter((ticket) => ticket.status === "blocked").length,
   };
+  const staffing = sampledStaffing(sessions);
   const input: DecisionInput = {
     role: "programManager",
     originId: project.rootSessionId,
-    rubricVersion: "program-project/1",
+    rubricVersion: "program-project/2",
     materialRevision: sha256Hex(readEmployeeYamlText(manager.name) ?? ""),
     state: {
       ...facts,
       unavailableBoardCount,
       sessionsSampled: Math.min(sessions.length, 35),
       ticketsSampled: Math.min(tickets.length, 35),
-      sessionsState: sessions.slice(0, 35).map((session) => ({
+      sessionsState: sessions.slice(0, 35).map((session, index) => ({
+        ...staffing[index],
         sessionRef: session.id,
         parentRef: session.parentSessionId,
         jobState: jobStates.get(session.id) ?? null,
@@ -86,7 +101,7 @@ function projectSnapshot(
     questions: {
       recommendation: {
         type: "choice",
-        instructions: "Recommend the appropriate next review step using only the supplied session and board indicators. A finished session or done card is not evidence of acceptance. Use insufficient_evidence when a gap prevents a recommendation.",
+        instructions: "Recommend a review step using only the supplied indicators. Check parent and child progress, blockers, and whether repeated staff slots suggest splitting or reassigning work for operator review. Last context tokens measure the latest input only. Finished work is not acceptance. Use insufficient_evidence when a gap prevents a recommendation.",
         criteria: {
           continue: "Observed execution is progressing and no blocker warrants intervention.",
           review: "Review linked work or verify deliverables before proceeding.",

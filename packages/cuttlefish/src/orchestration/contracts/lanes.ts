@@ -9,7 +9,7 @@ import { patchDigest } from "../lane-selection.js";
 import type { OrchestrationStore } from "../store.js";
 import type { BoundContract } from "./store.js";
 import { authorize } from "./admission.js";
-import { checkPatch, policy, type CheckObservation } from "./checks.js";
+import { checkMatches, checkPatch, policy, type CheckObservation } from "./checks.js";
 import { currentHostEvidence, readVerification, type Receipt } from "./verification.js";
 
 export function laneBinding(manifest: DualLaneManifest, store?: OrchestrationStore) {
@@ -26,6 +26,10 @@ export function laneBinding(manifest: DualLaneManifest, store?: OrchestrationSto
 export class LaneDecisions {
   private readonly token = randomUUID();
   private readonly validation = randomUUID();
+  private application = "";
+  private heartbeatAt = "";
+  private generation = 0;
+  private lost = false;
 
   constructor(private db: Database.Database, private boot: number, private bound: BoundContract) {}
 
@@ -39,7 +43,8 @@ export class LaneDecisions {
   }
 
   verify(manifest: DualLaneManifest, stage: "selection" | "apply") {
-    this.guard(stage, "awaiting_human");
+    if (stage === "apply" && this.application) this.heartbeat("apply");
+    else this.guard(stage, "awaiting_human");
     // The manifest alone cannot authorize a checkout mutation. Recheck the
     // same receipt chain and operator decision that the dashboard displays.
     const view = readVerification(this.db, this.bound);
@@ -60,7 +65,14 @@ export class LaneDecisions {
     });
     const comparison = manifest.lanes.map(l => ({ lane: l.id, patch: l.patchDigest,
       checks: manifest.comparisonReport.laneSummaries.find(s => s.laneId === l.id)?.checks }));
-    if (manifest.lanes.length !== 2 || receipts.find(r => r.stage === "compare")?.patch !== canonicalSha256(comparison)
+    const steps = this.bound.contract.validation!.steps;
+    const compared = receipts.find(r => r.stage === "compare");
+    // A retained manifest may be internally consistent but refer to an
+    // obsolete validator. Recheck both inputs before selection and apply.
+    if (manifest.lanes.length !== 2 || compared?.patch !== canonicalSha256(comparison)
+      || canonicalSha256(compared.checks) !== canonicalSha256(comparison.flatMap(l => l.checks))
+      || comparison.some(l => !l.patch || !l.checks || l.checks.length !== steps.length
+        || l.checks.some((check, i) => !checkMatches(steps[i], check, l.patch!, this.bound.head)))
       || manifest.lanes.some(l => !receipts.some(r => r.stage === "implement_" + l.id && r.patch === l.patchDigest
         && r.session === l.session.sessionId))) throw Error("Stale comparison");
     if (stage === "apply" && (!manifest.selectedLane || !receipts.some(r => r.stage === "selection"
@@ -76,17 +88,75 @@ export class LaneDecisions {
     else this.verify(manifest, "apply");
   }
 
-  heartbeat() {
+  claimApply(manifest: DualLaneManifest, attempt: string) {
+    this.db.transaction(() => {
+      authorize(this.bound.contract);
+      this.verify(manifest, "apply");
+      this.application = attempt;
+      this.claim("apply", attempt);
+    }).immediate();
+  }
+
+  private claim(stage: "apply" | "validate", attempt: string) {
+    const { id, graph } = this.bound;
+    const key = id + "/" + stage;
+    const definition = graph.stages.find(s => s.id === stage);
+    const now = new Date().toISOString();
+    if (!definition || !this.db.prepare(`UPDATE run_stages SET state='running',started_at=?,attempt_count=1,generation=1
+      WHERE stage_id=? AND generation=0 AND state='pending' AND definition_json=? AND definition_sha256=?`)
+      .run(now, key, JSON.stringify(definition), canonicalSha256(definition)).changes) throw Error("Lane stage unavailable");
+    this.db.prepare(`INSERT INTO run_attempts
+      (attempt_id,stage_id,attempt_number,boot_generation,claim_token_hash,state,started_at,last_heartbeat_at)
+      VALUES (?,?,1,?,?,'running',?,?)`).run(attempt, key, this.boot, canonicalSha256(this.token), now, now);
+    this.generation = this.db.prepare(`UPDATE run_contracts SET active_stage_id=?,phase=?,boot_generation=?,
+      generation=generation+1,updated_at=? WHERE contract_id=? RETURNING generation`)
+      .pluck().get(key, stage === "apply" ? "applying" : "validating", this.boot, now, id) as number;
+    this.heartbeatAt = now;
+  }
+
+  heartbeat(stage: "apply" | "validate" = "validate") {
     const { id, revision, runId } = this.bound;
     const now = new Date().toISOString();
-    if (!this.db.prepare(`UPDATE run_attempts SET last_heartbeat_at=? WHERE attempt_id=? AND boot_generation=?
-      AND state='running' AND claim_token_hash=? AND stage_id=? AND EXISTS (
+    if (this.lost || Date.now() - Date.parse(this.heartbeatAt) > 60_000 ||
+      !this.db.prepare(`UPDATE run_attempts SET last_heartbeat_at=? WHERE attempt_id=? AND boot_generation=?
+      AND state='running' AND claim_token_hash=? AND stage_id=? AND last_heartbeat_at=? AND attempt_number=1 AND EXISTS (
         SELECT 1 FROM run_contracts c JOIN live_contract_bindings b USING(contract_id)
         JOIN run_stages s USING(contract_id) WHERE c.contract_id=? AND c.revision=? AND c.run_id=?
-          AND c.phase='validating' AND c.boot_generation=? AND s.stage_id=run_attempts.stage_id
-          AND s.generation=1 AND s.state='running' AND (SELECT value FROM meta WHERE key='boot_generation')=?)`)
-      .run(now, this.validation, this.boot, canonicalSha256(this.token), id + "/validate",
-        id, revision, runId, this.boot, String(this.boot)).changes) throw Error("Lost final validation claim");
+          AND c.phase=? AND c.generation=? AND c.boot_generation=? AND s.stage_id=run_attempts.stage_id
+          AND c.active_stage_id=s.stage_id AND s.generation=1 AND s.attempt_count=1 AND s.state='running'
+          AND (SELECT value FROM meta WHERE key='boot_generation')=?)`)
+      .run(now, stage === "apply" ? this.application : this.validation, this.boot, canonicalSha256(this.token),
+        id + "/" + stage, this.heartbeatAt, id, revision, runId, stage === "apply" ? "applying" : "validating",
+        this.generation, this.boot, String(this.boot)).changes) {
+      this.lost = true;
+      throw Error("Lost lane " + stage + " claim");
+    }
+    this.heartbeatAt = now;
+  }
+
+  // A failed file write may leave a pending marker after Git has already
+  // changed the checkout. Retain that marker, stop the owned attempt and
+  // never reopen the stage for an automatic replay.
+  interrupt() {
+    if (!this.application) return;
+    this.db.transaction(() => {
+      const { id, revision, runId } = this.bound;
+      const now = new Date().toISOString();
+      const interrupted = this.db.prepare(`UPDATE run_attempts SET state='interrupted',finished_at=?
+        WHERE attempt_id IN (?,?) AND state='running' AND boot_generation=? AND claim_token_hash=?
+        AND EXISTS (SELECT 1 FROM run_contracts c JOIN live_contract_bindings b USING(contract_id)
+          JOIN run_stages s USING(contract_id) WHERE c.contract_id=? AND c.revision=? AND c.run_id=?
+          AND c.phase IN ('applying','validating') AND c.generation=? AND c.boot_generation=?
+          AND s.stage_id=run_attempts.stage_id AND c.active_stage_id=s.stage_id AND s.generation=1
+          AND s.attempt_count=run_attempts.attempt_number AND s.state='running'
+          AND (SELECT value FROM meta WHERE key='boot_generation')=?) RETURNING stage_id`)
+        .pluck().get(now, this.application, this.validation, this.boot, canonicalSha256(this.token), id, revision, runId,
+          this.generation, this.boot, String(this.boot));
+      if (!interrupted) return;
+      this.db.prepare("UPDATE run_stages SET state='failed',finished_at=? WHERE stage_id=?").run(now, interrupted);
+      this.db.prepare(`UPDATE run_contracts SET phase='failed',active_stage_id=NULL,outcome='incomplete',terminal_at=?,
+        updated_at=?,generation=generation+1 WHERE contract_id=?`).run(now, now, id);
+    }).immediate();
   }
 
   record(manifest: DualLaneManifest, stage: "selection" | "apply" | "validate", file = "", checks: CheckObservation[] = [], reason?: string) {
@@ -96,28 +166,22 @@ export class LaneDecisions {
       if (!lane?.patchDigest || !runId) throw Error("Missing selected patch");
       if (stage === "validate") this.heartbeat();
       else this.verify(manifest, stage);
-      const attempt = stage === "validate" ? this.validation : randomUUID();
+      const attempt = stage === "validate" ? this.validation : stage === "apply" ? this.application : randomUUID();
+      if (stage === "apply" && (!attempt || (manifest.appliedAttemptId ?? manifest.pendingApply?.attemptId) !== attempt)) {
+        throw Error("Application attempt mismatch");
+      }
       const key = id + "/" + stage;
       const now = new Date().toISOString();
       const receipt: Receipt = { contractId: id, revision, runId, source: digest, stage, attempt, session: lane.session.sessionId,
         patch: lane.patchDigest, lane: lane.id, path: file, policy, checks, reason };
       const state = reason || checks.some(c => c.status !== "passed") ? "failed" : "succeeded";
       this.db.prepare(`UPDATE run_stages SET state=?,generation=1,attempt_count=1,finished_at=? WHERE stage_id=?`).run(state, now, key);
-      if (stage === "validate") {
+      if (stage !== "selection") {
         this.db.prepare("UPDATE run_attempts SET state=?,finished_at=?,output_manifest_sha256=? WHERE attempt_id=?")
           .run(state, now, lane.patchDigest, attempt);
       } else {
         this.db.prepare(`INSERT INTO run_attempts (attempt_id,stage_id,attempt_number,boot_generation,claim_token_hash,state,finished_at)
           VALUES (?,?,1,?,?,?,?)`).run(attempt, key, this.boot, canonicalSha256(randomUUID()), state, now);
-      }
-      if (stage === "apply") {
-        this.db.prepare("UPDATE run_contracts SET phase='applying',generation=generation+1 WHERE contract_id=?").run(id);
-        const validation = id + "/validate";
-        if (!this.db.prepare(`UPDATE run_stages SET state='running',started_at=?,attempt_count=1,generation=1
-          WHERE stage_id=? AND generation=0 AND state='pending'`).run(now, validation).changes) throw Error("Validation unavailable");
-        this.db.prepare(`INSERT INTO run_attempts
-          (attempt_id,stage_id,attempt_number,boot_generation,claim_token_hash,state,started_at,last_heartbeat_at)
-          VALUES (?,?,1,?,?,'running',?,?)`).run(this.validation, validation, this.boot, canonicalSha256(this.token), now, now);
       }
       this.db.prepare(`INSERT INTO run_evidence (evidence_id,contract_id,stage_id,attempt_id,kind,origin,schema_version,content_sha256,metadata_json,created_at)
         VALUES (?,?,?,?,?,'host','1',?,?,?)`).run(attempt, id, key, attempt, stage, canonicalSha256(receipt), JSON.stringify(receipt), now);
@@ -128,20 +192,25 @@ export class LaneDecisions {
           .run(attempt, id, key, lane.id, revision, canonicalSha256(receipt), now, now);
       }
       const view = readVerification(this.db, this.bound);
-      const phase = stage === "selection" ? "awaiting_human" : stage === "apply" ? "validating" : view.status === "passed" ? "passed" : "failed";
-      this.db.prepare(`UPDATE run_contracts SET phase=?,generation=generation+1,updated_at=?,outcome=?,
-        boot_generation=?,terminal_at=? WHERE contract_id=?`)
-        .run(phase, now, stage === "validate" ? view.status : null, this.boot, stage === "validate" ? now : null, id);
+      if (stage === "apply" && !reason) {
+        if (view.status !== "incomplete" || view.patch !== lane.patchDigest) throw Error("Stale application receipt");
+        this.claim("validate", this.validation);
+      } else {
+        const selecting = stage === "selection";
+        const phase = selecting ? "awaiting_human" : view.status === "passed" ? "passed" : "failed";
+        this.db.prepare(`UPDATE run_contracts SET phase=?,generation=generation+1,updated_at=?,outcome=?,
+          active_stage_id=NULL,boot_generation=?,terminal_at=? WHERE contract_id=?`)
+          .run(phase, now, selecting ? null : view.status, this.boot, selecting ? null : now, id);
+      }
       return view;
     }).immediate();
   }
 }
 
-export async function validateAppliedLane(store: OrchestrationStore, taskId: string, coordinatorId: string, file: string) {
+export async function validateAppliedLane(store: OrchestrationStore, taskId: string, coordinatorId: string, file: string, decisions: LaneDecisions) {
   const manifest = readDualLaneManifest(taskId, coordinatorId);
-  if (!manifest?.contractId) return;
+  if (!manifest?.contractId) throw Error("Missing applied contract");
   const bound = laneBinding(manifest, store)!;
-  const decisions = store.contracts.lanes(bound);
   decisions.record(manifest, "apply", file);
   const winner = manifest.lanes.find(l => l.id === manifest.selectedLane)!;
   const head = winner.worktree.baseRevision!;

@@ -199,7 +199,9 @@ describe("runOrchestrationTask", () => {
       expect(engine.reviewerSawPatchDiff).toBe(true);
       expect(result).toMatchObject({ ok: false, verification: { status: "incomplete" },
         errorSummary: expect.stringMatching(/provider/i) });
-      expect(runtime.getStore().contracts.describe(runtime.listLiveContinuations()[0]).verification.status).toBe("incomplete");
+      expect(runtime.getStore().contracts.describe(runtime.listLiveContinuations()[0])).toMatchObject({
+        execution: "failed", verification: { status: "incomplete", execution: "failed", reason: "Review execution failed" },
+      });
     } finally { vi.unstubAllEnvs(); runtime.close(); }
   }, 20000);
 
@@ -223,6 +225,37 @@ describe("runOrchestrationTask", () => {
       if (severity === "critical") expect(result.verification?.checks).toBeUndefined();
     } finally { vi.unstubAllEnvs(); runtime.close(); }
   }, 20000);
+
+  it.each(["low", "critical"])("resubmits changed work for exactly one authorized fresh review (%s)", async severity => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const { bindOrchestrationRuntimeHandlers } = await import("../../gateway/server/orchestration.js");
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const task = { ...checkedFileTask(repo), mode: "single_worker_with_review",
+      routing: { requiredRoles: ["seniorImplementer", "independentReviewer"] },
+      review: { required: true, automaticRevisions: true, maxRevisionPasses: 1,
+        independence: "different_family_required", blockingSeverities: ["critical"] } };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    try {
+      const first = new RecordingEngine({ severity: "critical", implementation: Buffer.from("wrong") });
+      const second = new RecordingEngine({ severity });
+      bindOrchestrationRuntimeHandlers(runtime, makeContext(runtime, second));
+      const result = await runOrchestrationTask({ context: makeContext(runtime, first), task });
+      expect(result).toMatchObject({ ok: false, verification: { failedStage: "review", reason: "Review blocked" } });
+      await waitFor(() => !runtime.hasActiveWork(), 15000);
+      expect(second.prompts).toHaveLength(2);
+      expect(second.priorContents).toBe("wrong");
+      expect(second.prompts[0]).toContain("Revise the existing changes");
+      expect(second.prompts[1]).not.toMatch(/Revise the existing changes|mock complete/);
+      expect(second.prompts[1]).not.toEqual(first.prompts[1]);
+      const row = runtime.listLiveContinuations()[0];
+      expect(row.retryCount).toBe(1);
+      expect(runtime.getStore().contracts.describe(row).verification).toMatchObject({
+        revision: 2, status: severity === "low" ? "passed" : "failed" });
+    } finally { vi.unstubAllEnvs(); runtime.close(); }
+  }, 30000);
 
   it.each(["approve", "reject", "defer", "revise", "shutdown", "lost evidence", "with checks"])("binds a human decision to one pending patch, %s", async choice => {
     const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
@@ -353,6 +386,30 @@ describe("runOrchestrationTask", () => {
     expect(runtime.listLeases().every((lease) => lease.state === "released")).toBe(true);
     runtime.close();
   });
+
+  it("chooses registered restricted Codex for review while preserving the interactive work adapter", async () => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const cfg = reviewConfig();
+    cfg.workers[1].provider = "codex";
+    const runtime = new OrchestrationRuntime({ config: cfg, dbPath: ":memory:", startReaper: false });
+    const engine = new RecordingEngine();
+    const restricted = new RecordingEngine();
+    restricted.name = "codex";
+    const pty = new RecordingEngine({ readOnly: false });
+    pty.name = "codex";
+    const context = makeContext(runtime, engine);
+    context.ptyViewEngines = { codex: pty } as unknown as ApiContext["ptyViewEngines"];
+    context.sessionManager.getEngine = name => name === "codex" ? restricted : engine;
+    try {
+      const result = await runOrchestrationTask({ context, task: {
+        taskId: "capability", coordinatorId: "review", template: "withReview", mode: "single_worker_with_review",
+        prompt: "Review restricted adapter", cwd: tmpHome,
+      } });
+      expect(result.ok).toBe(true);
+      expect(pty.run).not.toHaveBeenCalled();
+      expect(restricted.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ restrictToJudgeOnly: true }));
+    } finally { runtime.close(); }
+  }, 30000);
 
   it("runs implementer and reviewer leases sequentially in review mode", async () => {
     const { runOrchestrationTask, OrchestrationRuntime, getSession } = await loadModules();
@@ -918,6 +975,7 @@ class RecordingEngine implements Engine {
   prompts: string[] = [];
   cwds: string[] = [];
   reviewerSawPatchDiff = false;
+  priorContents?: string;
   reviewerSawMetadata = false;
   reviewerSawImplementationFile = false;
   private readonly releaseWaiters: Array<() => void> = [];
@@ -958,12 +1016,15 @@ class RecordingEngine implements Engine {
       this.reviewerSawMetadata = fs.existsSync(path.join(opts.cwd, "metadata.json"));
       this.reviewerSawImplementationFile = fs.existsSync(path.join(opts.cwd, "implemented.txt"));
     } else {
+      if (fs.existsSync(path.join(opts.cwd, "implemented.txt"))) {
+        this.priorContents = fs.readFileSync(path.join(opts.cwd, "implemented.txt"), "utf8");
+      }
       fs.writeFileSync(path.join(opts.cwd, "implemented.txt"), this.implementation);
     }
     const patch = /patch set to ([a-f0-9]{64})/.exec(opts.prompt)?.[1];
     const result = this.severity && patch ? JSON.stringify({ patch, verdict: "approve", findings: [this.severity] }) : "mock complete";
     opts.onStream?.({ type: "text", content: result });
-    return { sessionId: opts.sessionId ?? "mock-session", result, cost: 0.001, durationMs: 123, contextTokens: 456 };
+    return { sessionId: opts.sessionId ?? "mock-session", model: patch ? "beta-1" : "alpha-1", result, cost: 0.001, durationMs: 123, contextTokens: 456 };
   });
 }
 
@@ -975,7 +1036,7 @@ function makeContext(runtime: unknown, engine: Engine, cfg: CuttlefishConfig = c
     emit: vi.fn(),
     connectors: new Map(),
     sessionManager: {
-      getEngine: (name: string) => name === "mock" ? engine : undefined,
+      getEngine: (name: string) => name === "mock" ? engine : name === "mock-review" ? { ...engine, name } : undefined,
       getEngines: () => new Map([["mock", engine]]),
       getQueue: () => ({
         enqueue: async (_key: string, run: () => Promise<void>) => run(),
@@ -1061,10 +1122,10 @@ function reviewWorktreeConfig(): OrchestrationConfig {
   const cfg = reviewConfig();
   return {
     ...cfg,
-    workers: cfg.workers.map((entry) =>
+    workers: cfg.workers.map((entry): Worker =>
       entry.id === "mockImplementer"
-        ? { ...entry, workspacePolicy: "isolated_worktree" }
-        : { ...entry, workspacePolicy: "read_only" }),
+        ? { ...entry, family: "alpha", modelFamilies: { "alpha-1": "alpha" }, workspacePolicy: "isolated_worktree" }
+        : { ...entry, provider: "mock-review", family: "beta", modelFamilies: { "beta-1": "beta" }, workspacePolicy: "read_only" }),
   };
 }
 

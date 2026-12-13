@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { type ChildProcess } from "node:child_process";
 import { killProcessTree, spawnCompat } from "../shared/windows-exec.js";
-import type { InterruptibleEngine, EngineRunOpts, EngineResult, StreamDelta } from "../shared/types.js";
+import type { InterruptibleEngine, EngineRunOpts, EngineResult, EngineTokenUsage, StreamDelta } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { resolveBin } from "../shared/resolve-bin.js";
 import { buildEngineEnv } from "../shared/engine-env.js";
@@ -64,6 +64,22 @@ export function extractCodexContextTokens(usage: unknown): number | undefined {
   // like 9282k/272k.
   if (n > 1_000_000) return undefined;
   return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+// Flat terminal totals and the last model call's context meter are separate
+// measurements. Cached and reasoning tokens are subsets, not extra charges.
+function terminalUsage(usage?: Record<string, unknown>): EngineTokenUsage | undefined {
+  const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  const inputTokens = count(usage?.input_tokens);
+  const outputTokens = count(usage?.output_tokens);
+  const cached = count(usage?.cached_input_tokens);
+  const reasoning = count(usage?.reasoning_output_tokens);
+  if (inputTokens === undefined && outputTokens === undefined) return;
+  return {
+    source: "terminal", inputTokens, outputTokens,
+    cachedTokens: cached !== undefined && inputTokens !== undefined && cached <= inputTokens ? cached : undefined,
+    reasoningTokens: reasoning !== undefined && outputTokens !== undefined && reasoning <= outputTokens ? reasoning : undefined,
+  };
 }
 
 function walkJsonl(dir: string, out: string[] = []): string[] {
@@ -210,6 +226,18 @@ export class CodexEngine implements InterruptibleEngine {
       // failures even when the provider has already streamed useful partial text.
       let terminalFailure: string | null = null;
       let lastContextTokens: number | undefined;
+      let terminal: Pick<EngineResult, "model" | "tokenUsage"> = {};
+      const complete = (event: { model?: string; tokenUsage?: EngineTokenUsage; contextTokens?: number }) => {
+        terminalFailure = null;
+        numTurns++;
+        if (event.contextTokens) lastContextTokens = event.contextTokens;
+        // A resumed thread's cumulative usage has no per-invocation baseline.
+        // Multiple terminal events also cannot certify a single model or cost.
+        terminal = numTurns > 1 ? {} : {
+          ...(event.model ? { model: event.model } : {}),
+          ...(!isResume && event.tokenUsage ? { tokenUsage: event.tokenUsage } : {}),
+        };
+      };
       let lineBuf = "";
       let hardTimeout: NodeJS.Timeout | undefined;
       let terminalSettleTimer: NodeJS.Timeout | undefined;
@@ -258,6 +286,7 @@ export class CodexEngine implements InterruptibleEngine {
 
         logger.info(`Codex turn settled on terminal event (thread: ${threadId || "none"}, turns: ${numTurns})`);
         resolve({
+          ...terminal,
           sessionId: resolvedThreadId,
           result: resultText,
           error: terminalFailure
@@ -328,13 +357,12 @@ export class CodexEngine implements InterruptibleEngine {
               if (onStream) onStream({ type: "error", content: parsed.message });
               break;
             case "usage":
-              terminalFailure = null;
               resetTextBlockRun();
-              numTurns++;
-              if (parsed.contextTokens) lastContextTokens = parsed.contextTokens;
+              complete(parsed);
               scheduleTerminalSettle(); // turn.completed = end of turn
               break;
             case "turn_failed":
+              terminal = {};
               terminalFailure = parsed.message;
               resetTextBlockRun();
               turnError = parsed.message;
@@ -378,14 +406,13 @@ export class CodexEngine implements InterruptibleEngine {
                 resultText = parsed.delta.content; // final message wins (see above)
                 break;
               case "usage":
-                terminalFailure = null;
-                numTurns++;
-                if (parsed.contextTokens) lastContextTokens = parsed.contextTokens;
+                complete(parsed);
                 break;
               case "error":
                 turnError = parsed.message;
                 break;
               case "turn_failed":
+                terminal = {};
                 terminalFailure = parsed.message;
                 turnError = parsed.message;
                 break;
@@ -406,6 +433,7 @@ export class CodexEngine implements InterruptibleEngine {
 
         if (terminationReason) {
           resolve({
+            ...terminal,
             sessionId: resolvedThreadId,
             result: resultText,
             error: terminationReason,
@@ -419,6 +447,7 @@ export class CodexEngine implements InterruptibleEngine {
           // Keep completed output despite benign CLI diagnostics or shutdown noise.
           // An explicit turn.failed still wins over any preamble or partial text.
           resolve({
+            ...terminal,
             sessionId: resolvedThreadId,
             result: resultText,
             error: terminalFailure
@@ -433,6 +462,7 @@ export class CodexEngine implements InterruptibleEngine {
         const errMsg = actionableCodexError(turnError || `Codex exited with code ${code}: ${stderr.slice(0, 500)}`);
         logger.error(errMsg);
         resolve({
+          ...terminal,
           sessionId: resolvedThreadId,
           result: resultText,
           error: errMsg,
@@ -484,7 +514,7 @@ export class CodexEngine implements InterruptibleEngine {
     | { type: "tool_end"; delta: StreamDelta }
     | { type: "text"; delta: StreamDelta }
     | { type: "error"; message: string }
-    | { type: "usage"; contextTokens?: number }
+    | { type: "usage"; contextTokens?: number; model?: string; tokenUsage?: EngineTokenUsage }
     | { type: "turn_failed"; message: string }
     | null {
     const trimmed = line.trim();
@@ -498,7 +528,8 @@ export class CodexEngine implements InterruptibleEngine {
       return null;
     }
 
-    const eventType = String(msg.type || "");
+    if (!msg || typeof msg.type !== "string") return null;
+    const eventType = msg.type;
 
     if (eventType === "thread.started") {
       return { type: "thread_id", threadId: String(msg.thread_id || "") };
@@ -608,7 +639,12 @@ export class CodexEngine implements InterruptibleEngine {
 
     if (eventType === "turn.completed") {
       const usage = msg.usage as Record<string, unknown> | undefined;
-      return { type: "usage", contextTokens: extractCodexContextTokens(usage?.last_token_usage) };
+      // Never infer a resolved identity from --model, a thread default, or
+      // assistant text. A CLI omitting this field supplies no family evidence.
+      const model = typeof msg.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(msg.model)
+        ? msg.model : undefined;
+      return { type: "usage", model, tokenUsage: terminalUsage(usage),
+        contextTokens: extractCodexContextTokens(usage?.last_token_usage) };
     }
 
     if (eventType === "turn.failed") {

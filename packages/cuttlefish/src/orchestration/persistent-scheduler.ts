@@ -73,6 +73,10 @@ export class PersistentMatrixScheduler {
     return this.refreshScheduler().listLeases();
   }
 
+  qualifiedAlternatives(leaseId: string, allowed: Set<string>) {
+    return this.refreshScheduler().qualifiedAlternatives(leaseId, allowed);
+  }
+
   listAllocations(): Allocation[] {
     return this.refreshScheduler().listAllocations();
   }

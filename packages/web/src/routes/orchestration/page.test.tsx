@@ -124,10 +124,65 @@ describe("OrchestrationPage", () => {
     expect(await screen.findByText("mapped session engine is not interruptible")).toBeTruthy()
   })
 
+  it("distinguishes task denominators, partial evidence and observed resources", async () => {
+    const data = sampleData()
+    const cutoff = "2026-05-01T00:00:00.000Z"
+    data.telemetry.summary.tasks = {
+      page: { cutoff, offset: 0, limit: 100, nextOffset: 100, partial: true, budgetLimited: true },
+      eligible: 100, started: 80, submitted: 60, noPatch: 40, blocked: 10, cancelled: 10,
+      firstResolved: 45, firstAttemptResolved: 43, eventualResolved: 45, patches: 60, conclusive: 50, verified: 45,
+      revisions: 0, reworked: 0, recovered: 0, recoveryAttempts: 0, pendingSelection: 1,
+      candidateConclusive: 2, candidateVerified: 1, candidatePatches: 2, selected: 0,
+      stale: 2, expiredEvidence: 4, missingEvidence: 7, incompleteTasks: 0, reviewSamples: 5, measuredCost: 0.02, reviewerFindings: 3, humanInterventions: 0,
+      regressed: 0, regressionSamples: 0, costSamples: 2, joinedTurns: 50, expectedTurns: 80,
+      initiationRate: 0.8, submissionRate: 0.6, firstPassResolution: 0.45, firstSubmissionSuccess: 0.75,
+      coverage: 50 / 60, passRate: 0.9, eventualResolution: 0.45, recoveryRate: null, regressionRate: null,
+      humanInterventionRate: 0, costPerVerifiedTask: null, avgTimeToPatchMs: 500,
+      avgTimeToVerifiedMs: 650, validationMs: 115,
+    }
+    data.telemetry.summary.totals = {
+      ...bucket(50), costSamples: 0, estimatedCost: 0.005, estimateSamples: 1, peakContextTokens: 450,
+      cachedInputTokens: 0, cachedInputSamples: 2, usagePartial: 7,
+    }
+    data.telemetry.summary.logTruncated = true
+    loadMock.mockResolvedValue(data)
+    render(<OrchestrationPage />)
+    await screen.findByRole("tab", { name: "Telemetry" })
+    activateTab("Telemetry")
+
+    expect((await screen.findByText("First-pass resolution")).nextElementSibling?.textContent).toBe("45% (45/100)")
+    expect(screen.getByText("60% (60/100)")).toBeTruthy()
+    expect(screen.getByText("75% (45/60)")).toBeTruthy()
+    expect(screen.getByText(/Evidence budget exhausted/)).toBeTruthy()
+    expect(screen.getByText(/Expired evidence 4/)).toBeTruthy()
+    expect(screen.getByText(/Truncated role log/)).toBeTruthy()
+    expect(screen.getByText("Reported charges").nextElementSibling?.textContent).toBe("Unknown")
+    expect(screen.getByText("Estimated charges").nextElementSibling?.textContent).toBe("$0.0050 (1 sample)")
+    expect(screen.getByText("Cached input tokens").nextElementSibling?.textContent).toBe("0 (2 samples)")
+    expect(screen.getByText("Peak context (tokens)").nextElementSibling?.textContent).toBe("450")
+    fireEvent.click(screen.getByRole("button", { name: "Next tasks" }))
+    await waitFor(() => expect(loadMock).toHaveBeenLastCalledWith({ cutoff, offset: 100, limit: 100 }))
+  })
+
+  it("withholds task resolution for older gateway summaries", async () => {
+    const data = sampleData()
+    data.telemetry.summary.totals = { ...bucket(5), firstResolved: 5, firstSubmitted: 5 }
+    loadMock.mockResolvedValue(data)
+    render(<OrchestrationPage />)
+    await screen.findByRole("tab", { name: "Telemetry" })
+    activateTab("Telemetry")
+    expect(await screen.findByText("Task outcomes unavailable.")).toBeTruthy()
+    expect(screen.queryByText("First-pass resolution")).toBeNull()
+  })
+
   it("shows retry only for failed continuations and runs the retry action", async () => {
     loadMock.mockResolvedValue(sampleData({
       continuations: [
-        { taskId: "failed-task", coordinatorId: "coord", mode: "single_worker", state: "failed", retryCount: 1, updatedAt: "2026-06-24T10:00:00.000Z", execution: "completed", verification: { status: "failed" }, lastError: "engine failed" },
+        { taskId: "failed-task", coordinatorId: "coord", mode: "single_worker", state: "failed", retryCount: 1, updatedAt: "2026-06-24T10:00:00.000Z", execution: "completed", verification: {
+          status: "failed",
+          checks: [{ id: "unit", diagnostic: "mismatch", status: "failed", file: "src/a.ts", line: 3, baseline: { status: "passed" }, comparison: "introduced",
+            tests: { discovered: 2, executed: 1, passed: 0, failed: 1, skipped: 1, incomplete: 0 } }],
+        }, lastError: "engine failed" },
         { taskId: "queued-task", coordinatorId: "coord", mode: "single_worker", state: "queued", retryCount: 0, updatedAt: "2026-06-24T10:00:00.000Z" },
       ],
     }))
@@ -138,12 +193,29 @@ describe("OrchestrationPage", () => {
 
     const retryButtons = await screen.findAllByRole("button", { name: "Retry" })
     expect(screen.getByText(/Execution completed · Verification failed/)).toBeTruthy()
+    expect(screen.getByText(/src\/a.ts:3 · baseline passed \(introduced\)/)).toBeTruthy()
+    expect(screen.getByText(/2 discovered, 1 executed/)).toBeTruthy()
     expect(retryButtons).toHaveLength(2)
     expect((retryButtons[0] as HTMLButtonElement).disabled).toBe(false)
     expect((retryButtons[1] as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(retryButtons[0])
 
     await waitFor(() => expect(retryMock).toHaveBeenCalledWith("failed-task", "coord"))
+  })
+
+  it("keeps historical candidate passes distinct from stale final evidence", async () => {
+    const run = dualLaneRun("applied-task", "selected")
+    run.comparisonReport.laneSummaries[0].checks = [{ id: "test", status: "passed", diagnostic: "ok" }]
+    run.appliedAttemptId = "applied"
+    run.finalVerification = { status: "stale", reason: "Stale evidence, recheck needed" }
+    loadMock.mockResolvedValue(sampleData({ dualLane: [run] }))
+    render(<OrchestrationPage />)
+    await screen.findByRole("tab", { name: "Dual-lane" })
+    activateTab("Dual-lane")
+    expect(await screen.findByText(/Historical comparison .* Current evidence unchecked/)).toBeTruthy()
+    expect(screen.getByText(/openai candidate · test · passed/)).toBeTruthy()
+    expect(screen.getByText(/Applied · Final verification stale/)).toBeTruthy()
+    expect(screen.getByText("Stale evidence, recheck needed")).toBeTruthy()
   })
 
   it("enables selection only for selection_required dual-lane manifests", async () => {

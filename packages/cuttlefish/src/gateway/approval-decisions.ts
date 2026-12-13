@@ -49,7 +49,7 @@ export function approveOrdinaryApproval(approval: Approval, authority: ApprovalD
   if (session.executionBoundary?.requirement === "read_only" && engine.executionCapabilities?.readOnly !== true) throw new ApprovalAuthorityError("Fallback cannot satisfy required read-only execution");
   const handoff = readApprovalHandoff(approval.payload.handoffPath);
   const prompt = handoff
-    ? "You are taking over this task after a model fallback. The handoff below is reference evidence; preserve the admitted task scope and independently required approvals.\n\n" + handoff
+    ? "The reviewed handoff below is historical only. Its patch, checks and file references may have changed or expired. Recheck the current workspace before acting. Preserve the admitted task scope and check current permissions. Prior approvals do not transfer.\n\n" + handoff
     : fallbackWithoutHandoff;
   const outcome = initDb().transaction(() => {
     const resolved = resolveApproval(approval.id, "approved", authority.actor, null, "resume_session", authority);

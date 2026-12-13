@@ -1,3 +1,4 @@
+import { canonicalSha256 } from "../../shared/canonical-json.js";
 import { canonicalizeRunContract } from "../contracts/canonicalize.js";
 import { runContractV1Schema } from "../contracts/schema.js";
 import Database from "better-sqlite3";
@@ -79,6 +80,30 @@ describe("dual-lane orchestration", () => {
       if (!result.ok || result.state !== "selection_required") throw Error("Missing comparison");
       const opts = { taskId: task.taskId, coordinatorId: task.coordinatorId, winnerLane: "openai", store: runtime.getStore() };
       const manifest = () => readDualLaneManifest(task.taskId, task.coordinatorId)!;
+      // Simulate a retained comparison from an old provider. The host and
+      // manifest agree on the bytes, but the current validator rejects them.
+      const { writeDualLaneManifest } = await import("../dual-lane-state.js");
+      const staleComparison = () => {
+        const fresh = manifest();
+        const stale = structuredClone(fresh);
+        stale.comparisonReport.laneSummaries[0].checks![0].profileRevision = "retired";
+        const comparison = stale.lanes.map(l => ({ lane: l.id, patch: l.patchDigest,
+          checks: stale.comparisonReport.laneSummaries.find(s => s.laneId === l.id)!.checks! }));
+        const key = fresh.contractId + "/compare";
+        const metadata = db.prepare("SELECT metadata_json FROM run_evidence WHERE stage_id=?").pluck().get(key) as string;
+        const row = JSON.parse(metadata);
+        const write = db.prepare("UPDATE run_evidence SET metadata_json=?,content_sha256=? WHERE stage_id=?");
+        const obsolete = { ...row, patch: canonicalSha256(comparison), checks: comparison.flatMap(l => l.checks) };
+        write.run(JSON.stringify(obsolete), canonicalSha256(obsolete), key);
+        writeDualLaneManifest(stale);
+        return () => {
+          write.run(metadata, canonicalSha256(row), key);
+          writeDualLaneManifest(fresh);
+        };
+      };
+      const resetSelection = staleComparison();
+      expect(selectDualLaneWinner(opts)).toMatchObject({ ok: false, message: expect.stringContaining("Stale comparison") });
+      resetSelection();
       // Interrupt once before the decision commits, then once after it.
       db.exec("CREATE TRIGGER stop_selection BEFORE INSERT ON run_gate_decisions BEGIN SELECT RAISE(ABORT, 'decision unavailable'); END");
       expect(() => selectDualLaneWinner(opts)).toThrow("decision unavailable");
@@ -92,7 +117,6 @@ describe("dual-lane orchestration", () => {
       expect(manifest().cleanupPending).toBe(true);
       // A partially restored manifest must not reopen direct application
       // of the other lane while both worktrees still exist.
-      const { writeDualLaneManifest } = await import("../dual-lane-state.js");
       const selected = manifest();
       writeDualLaneManifest({ ...selected, state: "selection_required", cleanupPending: false });
       expect(await applyAndValidateWinner({ ...opts, winnerLane: "anthropic" })).toMatchObject({ ok: false });
@@ -103,6 +127,9 @@ describe("dual-lane orchestration", () => {
       expect(await applyAndValidateWinner({ ...opts, winnerLane: "anthropic" }))
         .toMatchObject({ ok: false, reason: "invalid_lane" });
 
+      const resetApply = staleComparison();
+      expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: false, message: expect.stringContaining("Stale comparison") });
+      resetApply();
       db.prepare("UPDATE run_gate_decisions SET state='expired'").run();
       expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: false });
       db.prepare("UPDATE run_gate_decisions SET state='resolved'").run();
@@ -492,4 +519,267 @@ it("applies and archives non-UTF-8 lane work without changing its bytes", async 
   execFileSync("git", ["apply", loser.archive!.diffPath], { cwd: repo });
   expect(fs.readFileSync(path.join(repo, "anthropic.txt"))).toEqual(content);
   runtime.close();
+});
+
+function checkedTask(repo: string) {
+  return { schemaVersion: "1", mode: "dual_lane", taskId: "durable", coordinatorId: "coord", cwd: repo,
+    prompt: "Implement", sourceDriftPolicy: "block", completionPolicy: "evidence_required",
+    validation: { steps: [{ id: "file", argv: ["sha256", "openai.txt", createHash("sha256").update("Implement\n").digest("hex")],
+      environment: "minimal", network: "require_denied", timeoutMs: 2000 }] },
+    successCriteria: [{ id: "correct", statement: "matches", evidence: [{ kind: "validation_step", stepId: "file" }] }] };
+}
+
+function durableOptions(config = dualLaneConfig()) {
+  const repo = path.join(tmpHome, "repo");
+  initGitRepo(repo);
+  const options = { config, dbPath: path.join(tmpHome, "durable.db"), startReaper: false,
+    worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 4 };
+  return { options, repo };
+}
+
+// Capture the last *committed* state through a separate SQLite connection,
+// then exercise real boot recovery. No callbacks from the old owner run
+// against the snapshot and no simulated interruption can edit a receipt.
+function checkpoints(db: Database.Database, options: ReturnType<typeof durableOptions>["options"]) {
+  const cases: Array<{ dbPath: string; stage?: string; receipts: number }> = [];
+  function save(stage: string | undefined, receipts: number) {
+    const dbPath = path.join(tmpHome, "crash-" + cases.length + ".db");
+    db.prepare("VACUUM INTO ?").run(dbPath);
+    cases.push({ dbPath, stage, receipts });
+  }
+  async function replay() {
+    const { OrchestrationRuntime } = await import("../runtime.js");
+    for (const { dbPath, stage, receipts } of cases) {
+      const copy = new Database(dbPath);
+      const active = copy.prepare(`SELECT s.stage_key,a.state,a.attempt_id,a.last_heartbeat_at FROM run_contracts c
+        JOIN run_stages s ON s.stage_id=c.active_stage_id JOIN run_attempts a USING(stage_id)`).get();
+      if (stage) expect(active, dbPath).toMatchObject({ stage_key: stage, state: "running",
+        attempt_id: expect.any(String), last_heartbeat_at: expect.any(String) });
+      else expect(active, dbPath).toBeUndefined();
+      const evidence = () => copy.prepare("SELECT stage_id,content_sha256,metadata_json FROM run_evidence ORDER BY stage_id").all();
+      const before = evidence();
+      expect(before, dbPath).toHaveLength(receipts);
+      const restarted = new OrchestrationRuntime({ ...options, dbPath });
+      try {
+        expect(copy.prepare("SELECT state FROM run_attempts WHERE state='running'").get()).toBeUndefined();
+        expect(copy.prepare("SELECT active_stage_id FROM run_contracts").pluck().get()).toBeNull();
+        if (stage) expect(copy.prepare(`SELECT s.stage_key,a.state FROM run_attempts a JOIN run_stages s USING(stage_id)
+          WHERE a.state='interrupted'`).all()).toEqual([{ stage_key: stage, state: "interrupted" }]);
+        expect(copy.prepare("SELECT 1 FROM run_gate_decisions WHERE state='pending'").get()).toBeUndefined();
+        expect(evidence()).toEqual(before);
+        expect(restarted.listLeases().some(l => l.state === "running")).toBe(false);
+        expect(restarted.getStore().contracts.describe(restarted.listLiveContinuations()[0]).verification.status).toBe("incomplete");
+      } finally { restarted.close(); copy.close(); }
+    }
+  }
+  return { save, replay, cases };
+}
+
+function activeRole(db: Database.Database) {
+  return db.prepare(`SELECT s.stage_key,l.worker_id,l.state,a.session_id,a.lease_id,a.last_heartbeat_at
+    FROM run_stages s JOIN run_contracts c USING(contract_id) JOIN run_attempts a USING(stage_id)
+    JOIN leases l USING(lease_id,worker_id) JOIN allocation_leases j USING(allocation_id,lease_id)
+    WHERE s.stage_id=c.active_stage_id AND s.state='running' AND a.state='running'`).get();
+}
+
+describe("durable contract boundaries", () => {
+  it.each([true, false])("preserves failed execution separately from checks when the worker submitted a patch: %s", async changed => {
+    const { OrchestrationRuntime, runOrchestrationTask } = await loadModules();
+    const { repo, options } = durableOptions();
+    const task = { ...checkedTask(repo), mode: "single_worker", routing: { requiredRoles: ["openaiImplementer"] } };
+    const runtime = new OrchestrationRuntime(options);
+    const db = new Database(options.dbPath);
+    const engine = new LaneWritingEngine();
+    engine.run.mockImplementation(async opts => {
+      if (changed) fs.writeFileSync(path.join(opts.cwd, "openai.txt"), "Implement\n");
+      return { sessionId: opts.sessionId ?? "session", result: "Could not finish", error: "Worker failed" };
+    });
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      const result = await runOrchestrationTask({ task, context: makeContext(runtime, engine) });
+      const expected = { execution: "failed", verification: { status: changed ? "passed" : "incomplete" } };
+      expect(result).toMatchObject({ ok: false, state: "failed", ...expected });
+      const [row] = runtime.listLiveContinuations();
+      expect(runtime.getStore().contracts.describe(row)).toMatchObject(expected);
+      const { summarizeOrchestrationTelemetry } = await import("../telemetry.js");
+      expect(summarizeOrchestrationTelemetry({ records: [], skippedLines: 0 }, runtime.getStore().contracts.outcomes()).tasks)
+        .toMatchObject({ eligible: 1, submitted: Number(changed), verified: Number(changed), eventualResolved: 0, firstResolved: 0, stale: 0 });
+      expect(db.prepare("SELECT phase FROM run_contracts").pluck().get()).toBe(changed ? "failed" : "cancelled");
+      expect(db.prepare("SELECT count(*) FROM run_evidence").pluck().get()).toBe(changed ? 2 : 1);
+    } finally { vi.unstubAllEnvs(); runtime.close(); db.close(); }
+  }, 20000);
+
+  it("recovers each lane, export boundary and the actual mutation or validation in flight", async () => {
+    const { OrchestrationRuntime, runOrchestrationTask, readDualLaneManifest, selectDualLaneWinner } = await loadModules();
+    const { repo, options } = durableOptions();
+    const runtime = new OrchestrationRuntime(options);
+    const db = new Database(options.dbPath);
+    const task = checkedTask(repo);
+    const artifacts = await import("../artifacts.js");
+    const worktree = await import("../worktree.js");
+    const checks = await import("../contracts/checks.js");
+    const { ContractAttempt } = await import("../contracts/attempt.js");
+    const snapshots = checkpoints(db, options);
+    const engine = new LaneWritingEngine();
+    const dispatches: unknown[] = [];
+    const run = engine.run.getMockImplementation()!;
+    engine.run.mockImplementation(async opts => {
+      snapshots.save(dispatches.length ? "implement_anthropic" : "implement_openai", dispatches.length);
+      dispatches.push(activeRole(db));
+      return run(opts);
+    });
+    const begin = ContractAttempt.prototype.beginRole;
+    vi.spyOn(ContractAttempt.prototype, "beginRole").mockImplementationOnce(function (this: InstanceType<typeof ContractAttempt>, ...args) {
+      snapshots.save("implement_openai", 0);
+      return begin.apply(this, args);
+    });
+    const exportPatch = artifacts.saveImplementationPatch;
+    vi.spyOn(artifacts, "saveImplementationPatch").mockImplementationOnce((...args) => {
+      snapshots.save("implement_openai", 0);
+      const saved = exportPatch(...args);
+      snapshots.save("implement_openai", 0);
+      return saved;
+    });
+    const next = ContractAttempt.prototype.beginSecondLane;
+    vi.spyOn(ContractAttempt.prototype, "beginSecondLane").mockImplementationOnce(function (this: InstanceType<typeof ContractAttempt>) {
+      snapshots.save(undefined, 1);
+      return next.call(this);
+    });
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      const result = await runOrchestrationTask({ task, context: makeContext(runtime, engine) });
+      if (!result.ok || result.state !== "selection_required") throw Error("Comparison unavailable");
+      expect(dispatches).toMatchObject(result.sessions.map((session, index) => ({
+        stage_key: index ? "implement_anthropic" : "implement_openai", state: "running",
+        session_id: session.sessionId, lease_id: session.leaseId, worker_id: session.workerId, last_heartbeat_at: expect.any(String),
+      })));
+      const opts = { ...task, winnerLane: "openai", store: runtime.getStore() };
+      expect(selectDualLaneWinner(opts).ok).toBe(true);
+      const apply = worktree.applyPatchToGitWorkspace;
+      const check = checks.checkPatch;
+      let pending: string | undefined;
+      vi.spyOn(worktree, "applyPatchToGitWorkspace").mockImplementationOnce((...args) => {
+        pending = readDualLaneManifest(task.taskId, task.coordinatorId)?.pendingApply?.attemptId;
+        snapshots.save("apply", 4);
+        return apply(...args);
+      });
+      vi.spyOn(checks, "checkPatch").mockImplementationOnce((...args) => {
+        snapshots.save("validate", 5);
+        return check(...args);
+      });
+      const applied = await artifacts.applyAndValidateWinner(opts);
+      expect(pending).toBeTruthy();
+      expect(applied).toMatchObject({ ok: true, attemptId: pending, verification: { status: "passed" } });
+      expect(db.prepare("SELECT state FROM run_attempts WHERE attempt_id=?").pluck().get(pending)).toBe("succeeded");
+      expect(snapshots.cases).toHaveLength(8);
+      await snapshots.replay();
+    } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); runtime.close(); db.close(); }
+  }, 30000);
+
+  it.each(["review", "validate", "stale"])("preserves independent review through the %s approval barrier", async barrier => {
+    const { OrchestrationRuntime, runOrchestrationTask } = await loadModules();
+    const config = dualLaneConfig();
+    config.workers[1] = { ...config.workers[1], capabilities: ["code_review"], workspacePolicy: "read_only" };
+    config.roles[1] = { id: "independentReviewer", requiredCapabilities: ["code_review"], requiredTools: ["filesystem"],
+      familyConstraint: "opposite_of_implementer" };
+    const { repo, options } = durableOptions(config);
+    const task = { ...checkedTask(repo), mode: "single_worker_with_review",
+      routing: { requiredRoles: ["openaiImplementer", "independentReviewer"] },
+      review: { required: true, maxRevisionPasses: 0, independence: "operator_selected", blockingSeverities: ["critical"] },
+      humanGates: [{ id: "accept", reason: "review", afterStage: barrier === "review" ? "review" : "validate", allowedDecisions: ["approve", "reject"] }] };
+    const runtime = new OrchestrationRuntime(options);
+    const db = new Database(options.dbPath);
+    const snapshots = checkpoints(db, options);
+    const engine = Object.assign(new LaneWritingEngine(), { executionCapabilities: { readOnly: true } });
+    let reviewer: unknown;
+    engine.run.mockImplementation(async opts => {
+      const patch = /patch set to ([a-f0-9]{64})/.exec(opts.prompt)?.[1];
+      if (!patch) fs.writeFileSync(path.join(opts.cwd, "openai.txt"), "Implement\n");
+      else {
+        reviewer = activeRole(db);
+        snapshots.save("review", 1);
+      }
+      const result = patch ? JSON.stringify({ patch, verdict: "approve", findings: [] }) : "done";
+      opts.onStream?.({ type: "text", content: result });
+      return { sessionId: opts.sessionId ?? "session", result };
+    });
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      const pending = runOrchestrationTask({ context: makeContext(runtime, engine), task });
+      const gate = () => db.prepare("SELECT contract_id contractId,evidence_manifest_sha256 evidence FROM run_gate_decisions WHERE state='pending'").get();
+      await vi.waitFor(() => expect(gate()).toBeTruthy(), { timeout: 8000 });
+      snapshots.save("accept", barrier === "review" ? 2 : 3);
+      expect(reviewer).toMatchObject({ stage_key: "review", state: "running", worker_id: "mockAnthropic" });
+      expect(runtime.getStore().contracts.decide({ ...gate() as object, decision: "approve" })).toBe(true);
+      if (barrier === "stale") {
+        db.exec("UPDATE run_evidence SET retention_expires_at='2000-01-01' WHERE stage_id LIKE '%/validate'");
+        expect(await pending).toMatchObject({ ok: false, verification: { status: "incomplete", reason: "Gate blocked or stale" } });
+        expect(db.prepare("SELECT phase,active_stage_id FROM run_contracts").get()).toEqual({ phase: "failed", active_stage_id: null });
+      } else {
+        expect(await pending).toMatchObject({ ok: true, verification: { status: "passed", human: "approve" } });
+      }
+      expect(snapshots.cases).toHaveLength(2);
+      await snapshots.replay();
+    } finally { vi.unstubAllEnvs(); runtime.close(); db.close(); }
+  }, 25000);
+
+  it.each(["pending", "applied", "validation"])("closes only the owned attempt on a failed %s write", async fault => {
+    const { OrchestrationRuntime, runOrchestrationTask, selectDualLaneWinner, readDualLaneManifest } = await loadModules();
+    const { applyAndValidateWinner } = await import("../artifacts.js");
+    const { repo, options } = durableOptions();
+    const task = checkedTask(repo);
+    const runtime = new OrchestrationRuntime(options);
+    const db = new Database(options.dbPath);
+    const opts = { ...task, winnerLane: "openai", store: runtime.getStore() };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      expect((await runOrchestrationTask({ task, context: makeContext(runtime, new LaneWritingEngine()) })).ok).toBe(true);
+      expect(selectDualLaneWinner(opts).ok).toBe(true);
+      if (fault === "pending") vi.spyOn(await import("../dual-lane-state.js"), "updateDualLaneManifest")
+        .mockImplementationOnce(() => { throw Error("fixture pending failure"); });
+      if (fault === "applied") vi.spyOn(opts.store, "addPatchApplyAttempt")
+        .mockImplementationOnce(() => { throw Error("fixture applied failure"); });
+      if (fault === "validation") db.exec(`CREATE TRIGGER stop_validation BEFORE INSERT ON run_evidence
+        WHEN NEW.kind='validate' BEGIN SELECT RAISE(ABORT,'fixture validation failure'); END`);
+      await expect(applyAndValidateWinner(opts)).rejects.toThrow("fixture " + fault + " failure");
+      expect(runtime.hasActiveWork()).toBe(false);
+      expect(db.prepare("SELECT phase,outcome,active_stage_id FROM run_contracts").get()).toEqual({
+        phase: "failed", outcome: "incomplete", active_stage_id: null,
+      });
+      expect(db.prepare("SELECT stage_key FROM run_stages JOIN run_attempts USING(stage_id) WHERE run_attempts.state='interrupted'")
+        .pluck().get()).toBe(fault === "validation" ? "validate" : "apply");
+      expect(!!readDualLaneManifest(task.taskId, task.coordinatorId)?.pendingApply).toBe(fault === "applied");
+      expect((await applyAndValidateWinner(opts)).ok).toBe(false);
+      expect(fs.existsSync(path.join(repo, "openai.txt"))).toBe(fault !== "pending");
+    } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); runtime.close(); db.close(); }
+  }, 20000);
+
+  it.each(["heartbeat", "receipt"])("retains a completed sibling and fails closed after loss of the second %s", async fault => {
+    const { OrchestrationRuntime, runOrchestrationTask } = await loadModules();
+    const { repo, options } = durableOptions();
+    const task = checkedTask(repo);
+    const runtime = new OrchestrationRuntime(options);
+    const db = new Database(options.dbPath);
+    const engine = new LaneWritingEngine();
+    const run = engine.run.getMockImplementation()!;
+    engine.run.mockImplementation(async opts => {
+      if (opts.cwd.includes("-anthropic")) {
+        if (fault === "heartbeat") db.exec("UPDATE run_attempts SET last_heartbeat_at=NULL WHERE state='running'");
+        else db.exec("CREATE TRIGGER stop_export BEFORE INSERT ON run_evidence BEGIN SELECT RAISE(ABORT,'fixture receipt failure'); END");
+      }
+      return run(opts);
+    });
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      await expect(runOrchestrationTask({ task, context: makeContext(runtime, engine) })).rejects.toThrow(/claim|receipt failure/);
+      expect(db.prepare("SELECT stage_key,state FROM run_stages WHERE kind='implement' ORDER BY started_at").all()).toEqual([
+        { stage_key: "implement_openai", state: "succeeded" }, { stage_key: "implement_anthropic", state: "failed" },
+      ]);
+      expect(db.prepare("SELECT count(*) FROM run_evidence").pluck().get()).toBe(1);
+      expect(runtime.listLeases().some(l => l.state === "running")).toBe(false);
+      runtime.reapWorktrees();
+      expect(fs.existsSync(path.join(engine.run.mock.calls[1][0].cwd, "anthropic.txt"))).toBe(true);
+      expect(runtime.getStore().listArtifactRecords(task.taskId, "diff")).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); runtime.close(); db.close(); }
+  }, 20000);
 });

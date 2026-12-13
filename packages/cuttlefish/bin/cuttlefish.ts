@@ -268,10 +268,13 @@ program
 
   schedulerCmd
     .command("stats")
-    .description("Summarize append-only orchestration telemetry")
-    .option("--path <file>", "Telemetry JSONL path")
+    .description("Summarize task outcomes and orchestration telemetry")
+    .option("--path <file>", "Custom telemetry JSONL path (excludes task outcomes)")
+    .option("--cutoff <timestamp>", "Task cohort cutoff in ISO UTC")
+    .option("--offset <count>", "Task offset at the selected cutoff")
+    .option("--limit <count>", "Tasks per page (1–250)")
     .option("--json", "Print raw JSON")
-    .action(async (opts: { path?: string; json?: boolean }) => {
+    .action(async (opts: import("../src/cli/orchestration.js").SchedulerStatsOptions) => {
       const { runSchedulerStats } = await import("../src/cli/orchestration.js");
       await runSchedulerStats(opts);
     });

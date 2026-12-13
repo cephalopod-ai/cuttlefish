@@ -1,4 +1,4 @@
-import { renderHandoff } from "../sessions/handoff.js";
+import { noteHandoffToolResult, renderHandoff } from "../sessions/handoff.js";
 import path from "node:path";
 import { isHumanCheckpointPaused } from "../sessions/human-checkpoint-state.js";
 import { admitSessionDispatch, currentSessionAttempt, type DispatchAuthorization } from "./session-dispatch-authorization.js";
@@ -17,6 +17,7 @@ import { logger } from "../shared/logger.js";
 import { resolveSessionWorkspace } from "../sessions/session-workspace.js";
 import { resolveEffort } from "../shared/effort.js";
 import { resolveEngineInvocation } from "../shared/engine-arg-resolver.js";
+import { observedRun } from "../orchestration/provenance.js";
 import { runWithEngineEnvironment } from "../shared/engine-env.js";
 import { requiresResolvedMcp } from "../mcp/resolver.js";
 import { detectRateLimit } from "../shared/rateLimit.js";
@@ -107,6 +108,9 @@ export async function runWebSession(
   resourceContext?: string | null,
   dispatchAuthorization?: DispatchAuthorization,
   historyMode: "session" | "handoff" = "session",
+  turnReason = "initial",
+  // Recursive switches replace the previous handoff instead of nesting it.
+  fallbackObjective = prompt,
 ): Promise<void> {
   const runtime = context.orchestration?.runtime;
   dispatchAuthorization = { ...dispatchAuthorization, validateLease: runtime?.validateLeaseForWorker?.bind(runtime) ?? dispatchAuthorization?.validateLease };
@@ -336,7 +340,7 @@ export async function runWebSession(
         fromModel: curModel || null,
         target: candidate,
         failureReason,
-        prompt,
+        prompt: fallbackObjective,
         detail,
         evidence: runtime?.getStore?.().contracts?.handoff(live.id),
         recentMessages: getMessages(currentSession.id).slice(-20),
@@ -427,7 +431,7 @@ export async function runWebSession(
         logger.info(`Skipping fallback continuation for missing session ${currentSession.id}`);
         return true;
       }
-      await runWebSession(continuationSession, fallbackPrompt, nextEngine, config, context, attachments, resourceContext, undefined, "handoff");
+      await runWebSession(continuationSession, fallbackPrompt, nextEngine, config, context, attachments, resourceContext, undefined, "handoff", failureReason, fallbackObjective);
       return true;
     };
 
@@ -489,7 +493,8 @@ export async function runWebSession(
         lastToolId = insertPartialMessage(currentSession.id, "assistant", `Using ${tool}`, partialSeq++, tool);
         curTextId = null; curText = ""; // a fresh text block begins after the tool
       } else if (delta.type === "tool_result") {
-        const tool = delta.toolName || String(delta.content ?? "");
+        noteHandoffToolResult(currentSession.id, delta);
+        const tool = delta.toolName || "tool";
         if (lastToolId) updatePartialMessage(lastToolId, `Used ${tool}`);
       }
     };
@@ -582,7 +587,7 @@ export async function runWebSession(
           if (!liveBeforeInvocation || !admitSessionDispatch(liveBeforeInvocation, prompt, engine, context, dispatchAuthorization)) return;
           result = await runWithEngineEnvironment(
             scopedSessionToken ? { CUTTLEFISH_SESSION_TOKEN: scopedSessionToken } : {},
-            () => engine.run({
+            () => observedRun(context.observeEngineTurn, currentSession.engine, stallAttempt ? "stall" : turnReason, engine, {
               prompt: contextPacket?.prompt ?? promptToRun,
               resumeSessionId: currentSession.engineSessionId ?? undefined,
               systemPrompt: contextPacket?.systemPrompt ?? systemPrompt,
@@ -812,6 +817,7 @@ export async function runWebSession(
       };
 
       const outcome = await handleRateLimit({
+        observeEngineTurn: context.observeEngineTurn,
         dispatchAuthorization,
         session: currentSession,
         prompt,

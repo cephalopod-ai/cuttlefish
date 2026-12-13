@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "1",
+  "id": "task",
+  "selection": {
+    "status": "selected",
+    "provenance": "operator",
+    "instances": [
+      {
+        "id": "before", "workflow": "audit", "target": "src/server.ts",
+        "bodyHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "guidance": [], "requested": ["read"]
+      },
+      {
+        "id": "fix", "workflow": "repair", "target": "defect-7",
+        "bodyHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "guidance": [{"id": "rules", "hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}],
+        "requested": ["read", "write", "execute", "network", "preference", "rebuild"]
+      },
+      {
+        "id": "after", "workflow": "audit", "target": "patch-1",
+        "bodyHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "guidance": [], "requested": ["read"]
+      }
+    ]
+  },
+  "authority": {
+    "hostCeiling": ["read", "write", "execute", "network", "preference", "rebuild"],
+    "repositoryCeiling": ["read", "write", "execute", "network", "preference", "rebuild"],
+    "planOnly": false, "readOnly": false
+  },
+  "sources": [
+    {
+      "id": "src1", "file": "src/server.ts", "start": 3, "end": 4, "revision": "head-1",
+      "fileHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "confidence": 0.7, "partial": true, "limitations": ["callers truncated"], "ref": "snapshot:1"
+    }
+  ],
+  "executions": [
+    {
+      "id": "try1", "instanceId": "fix", "provider": "alpha", "model": "a1",
+      "sessionId": "session1", "runId": "run", "attempt": 1, "status": "interrupted",
+      "sourceHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "patch": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "diagnostics": [
+        {"operation":"test", "args":["test.js"], "signature":"assertion", "diagnostic":"API_KEY=abcd", "at":"2026-12-13T00:01:00Z", "status":"failed"},
+        {"operation":"test", "args":["test.js"], "signature":"assertion", "diagnostic":"API_KEY=abcd", "at":"2026-12-13T00:02:00Z", "status":"failed"}
+      ],
+      "partial": true, "ref": "receipt:1"
+    },
+    {
+      "id": "try2", "instanceId": "fix", "provider": "beta", "model": "b2",
+      "sessionId": "session2", "runId": "run", "attempt": 2, "status": "completed",
+      "sourceHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "patch": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "partial": false, "ref": "receipt:2"
+    }
+  ],
+  "verification": [
+    {
+      "id": "check", "executionId": "try2", "status": "failed",
+      "sourceHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "patch": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "partial": true, "reviewer": "unavailable", "limitations": ["missing reviewer"], "ref": "receipt:3"
+    }
+  ]
+}

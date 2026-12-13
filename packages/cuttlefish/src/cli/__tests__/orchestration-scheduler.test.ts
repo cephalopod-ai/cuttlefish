@@ -3,6 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { summarizeOrchestrationTelemetry } from "../../orchestration/telemetry.js";
+import { measureTasks } from "../../orchestration/contracts/task-metrics.js";
+import { formatTelemetrySummary } from "../orchestration-stats.js";
 import { loadOrchestrationConfig } from "../../orchestration/config.js";
 import { PersistentMatrixScheduler } from "../../orchestration/persistent-scheduler.js";
 import {
@@ -201,6 +204,52 @@ describe("orchestration CLI dry-run commands", () => {
     expect(output.totals.count).toBe(2);
     expect(output.byProvider.openai.count).toBe(1);
     expect(output.byRole.independentReviewer.dispositions.failed).toBe(1);
+  });
+
+  it("distinguishes first-pass from conditional success even without retained role turns", () => {
+    const summary = summarizeOrchestrationTelemetry({ records: [], skippedLines: 0 });
+    const cutoff = "2026-11-01T00:00:00.000Z";
+    summary.tasks = measureTasks({
+      page: { cutoff, offset: 0, limit: 100, nextOffset: 100, partial: true, budgetLimited: true },
+      tasks: Array.from({ length: 100 }, (_, i) => ({
+        admittedAt: 0, truncated: false, revisions: [{
+          started: true, submitted: i < 60, status: i < 45 ? "passed" : "failed",
+          blocked: false, cancelled: false, pendingSelection: false, selected: false, missing: false, expired: i === 65,
+          candidatePatches: 0, candidateVerified: 0, candidateConclusive: 0, reviewerFindings: null,
+          patchAt: null, verifiedAt: null, validationMs: null, turns: [],
+        }],
+      })),
+    }, []);
+    const text = formatTelemetrySummary(summary);
+    expect(text).toContain("Submission 60% (60/100)");
+    expect(text).toContain("First-pass resolution 45% (45/100)");
+    expect(text).toContain("First-submission success 75% (45/60)");
+    expect(text).toContain("Expired evidence 1");
+    expect(text).toContain("evidence budget exhausted");
+    expect(text).toContain(`--cutoff ${cutoff} --offset 100 --limit 100`);
+    expect(text).toContain("Cost per verified task unknown");
+    expect(text).toContain("Reviewer findings unknown");
+  });
+
+  it("reports observed usage separately from estimates and declines filters on a custom log", async () => {
+    const file = path.join(tmpDir, "stats.jsonl");
+    fs.writeFileSync(file, JSON.stringify(telemetryRecord({ cost: null, estimated_cost: 0.5, cached_input_tokens: 0, context_tokens: 95 })));
+    await expect(runSchedulerStats({ path: file, limit: "10" })).rejects.toThrow("default telemetry log");
+    await expect(runSchedulerStats({ limit: "0" })).rejects.toThrow("limit");
+    await runSchedulerStats({ path: file });
+    const text = String(logSpy.mock.calls[0][0]);
+    expect(text).toContain("Task outcomes unavailable");
+    expect(text).toContain("Reported cost unknown · Estimated cost $0.5000 (1 sample)");
+    expect(text).toContain("Input tokens unknown · Cached input 0 (1 sample)");
+    expect(text).toContain("Peak context (tokens) 95");
+    expect(text).not.toContain("First-pass resolution");
+  });
+
+  it("reports bounded log reads even if the newest record exceeds the entire budget", async () => {
+    const file = path.join(tmpDir, "oversize.jsonl");
+    fs.writeFileSync(file, JSON.stringify(telemetryRecord({ session_id: "a".repeat(1_000_000) })));
+    await runSchedulerStats({ path: file });
+    expect(String(logSpy.mock.calls[0][0])).toContain("Role turns in log 0 · truncated");
   });
 
   it("prints stable empty telemetry stats as text", async () => {

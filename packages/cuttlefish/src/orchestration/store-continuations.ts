@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { logger } from "../shared/logger.js";
 import type { LiveRunContinuationRecord, LiveRunContinuationState } from "./live-run.js";
-import { QUEUE_PAUSE_META_KEY } from "./store-schema.js";
+import { BOOT_GENERATION_META_KEY, QUEUE_PAUSE_META_KEY } from "./store-schema.js";
 import { transactionImmediate } from "./store.js";
 import { parseDbJson, setMeta } from "./store-utils.js";
 
@@ -130,11 +130,13 @@ export function upsertLiveContinuationInDb(
  * Link a continuation to its run-ledger entry. With `allocationId`, throws unless
  * that allocation still owns the dispatch.
  */
-export function stampContinuationRunIdInDb(db: Database.Database, taskId: string, coordinatorId: string, runId: string, allocationId?: string): void {
+export function stampContinuationRunIdInDb(db: Database.Database, taskId: string, coordinatorId: string, runId: string,
+  generation: number, allocationId?: string): void {
   const result = db.prepare(`
     UPDATE live_run_continuations SET run_id = ? WHERE task_id = ? AND coordinator_id = ?
       AND (? IS NULL OR (state = 'dispatching' AND allocation_id = ?))
-  `).run(runId, taskId, coordinatorId, allocationId ?? null, allocationId ?? null);
+      AND (SELECT value FROM meta WHERE key=?)=?
+  `).run(runId, taskId, coordinatorId, allocationId ?? null, allocationId ?? null, BOOT_GENERATION_META_KEY, String(generation));
   if (allocationId && !result.changes) throw new Error("Orchestration allocation no longer owns this continuation");
 }
 
@@ -160,6 +162,7 @@ export function claimQueuedLiveContinuationInDb(
   const updatedAt = opts.updatedAt ?? new Date().toISOString();
   const maxRetryCount = opts.maxRetryCount ?? DEFAULT_MAX_LIVE_CONTINUATION_RETRIES;
   return transactionImmediate(db, () => {
+    if (opts.generation !== undefined && getBoot(db) !== opts.generation) return undefined;
     const current = db.prepare(`
       SELECT * FROM live_run_continuations
       WHERE task_id = ? AND coordinator_id = ?
@@ -203,6 +206,12 @@ export function claimQueuedLiveContinuationInDb(
   });
 }
 
+// The previous boot's rows must be recoverable by the new writer. Compare
+// the caller with the current database owner, not the row's original boot.
+function getBoot(db: Database.Database) {
+  return Number(db.prepare("SELECT value FROM meta WHERE key=?").pluck().get(BOOT_GENERATION_META_KEY));
+}
+
 /**
  * Write a new state, guarded by the expectations in `opts`. Pass
  * `expectedCurrentState` with any other guard: without it, a write that matched no
@@ -214,6 +223,7 @@ export function markLiveContinuationStateInDb(
   coordinatorId: string,
   state: LiveRunContinuationState,
   opts: {
+    generation?: number;
     updatedAt?: string;
     allocationId?: string | null;
     lastError?: string | null;
@@ -233,6 +243,7 @@ export function markLiveContinuationStateInDb(
 ): LiveRunContinuationRecord | undefined {
   const updatedAt = opts.updatedAt ?? new Date().toISOString();
   return transactionImmediate(db, () => {
+    if (opts.generation !== undefined && getBoot(db) !== opts.generation) return undefined;
     const bindings: Array<string | null> = [
       state,
       updatedAt,

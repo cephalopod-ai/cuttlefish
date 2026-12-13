@@ -76,7 +76,8 @@ const validationStepSchema = z.object({
 
 const reviewPolicySchema = z.object({
   required: z.boolean(),
-  maxRevisionPasses: z.number().int().min(0).max(MAX_REVISION_PASSES).default(2),
+  automaticRevisions: z.boolean().optional(),
+  maxRevisionPasses: z.number().int().min(0).max(MAX_REVISION_PASSES).default(0),
   independence: z.enum(["operator_selected", "different_family_required"]),
   blockingSeverities: z.array(z.enum(["critical", "high", "medium", "low"])).max(4),
   /**
@@ -107,7 +108,14 @@ const routingSchema = z.object({
 
 export const runContractV1Schema = z.object({
   schemaVersion: z.literal(CONTRACT_SCHEMA_VERSION),
-  taskClass: z.enum(["repair", "feature", "refactor", "test", "documentation", "other"]).optional(),
+  taskClass: z.enum([
+    "repair", "feature", "refactor", "test", "documentation", "other",
+    "implementation", "large_refactor", "architecture", "planning", "exploration", "debugging",
+    "independent_review", "multi_file", "long_running", "classification", "program_management",
+    "resource_coordination", "recovery", "handoff", "background",
+  ]).optional(),
+  /** Operator estimate for shadow recommendations only. Never changes lease selection. */
+  estimatedContextTokens: z.number().int().positive().safe().optional(),
   taskId: idSchema,
   coordinatorId: idSchema,
   mode: z.enum(LIVE_RUN_MODES),

@@ -3,6 +3,9 @@ import * as yaml from "js-yaml";
 import { formatZodError } from "../orchestration/schemas.js";
 import { loadAllocationRequest, loadOrchestrationConfig, loadSimulationScenario } from "../orchestration/config.js";
 import { loadCoordinatorTaskBrief, planCoordinatorAllocation } from "../orchestration/coordinator.js";
+import { parseCohortOptions } from "../orchestration/contracts/cohort-options.js";
+import type { CheckObservation } from "../orchestration/contracts/checks.js";
+import { formatTelemetrySummary } from "./orchestration-stats.js";
 import { readPatchOutcomes } from "../orchestration/contracts/metrics.js";
 import { liveRunModeSchema } from "../orchestration/run-mode.js";
 import { readOrchestrationSnapshot } from "../orchestration/store-observe.js";
@@ -15,7 +18,7 @@ import {
   resolveTaskBaseCwd,
   resolveWorktreeOptions,
 } from "../orchestration/worktree.js";
-import { readOrchestrationTelemetry, summarizeOrchestrationTelemetry, type OrchestrationTelemetrySummary } from "../orchestration/telemetry.js";
+import { INTERACTIVE_TELEMETRY_LIMITS, readOrchestrationTelemetry, summarizeOrchestrationTelemetry } from "../orchestration/telemetry.js";
 import { listRecoveryNotices, type OrchestrationRecoveryNotice } from "../orchestration/store-recovery.js";
 import { GATEWAY_INFO_FILE, ORCH_DB, ORCH_RECOVERY_DIR } from "../shared/paths.js";
 import { loadConfig } from "../shared/config.js";
@@ -93,6 +96,9 @@ export interface RecoveryRequeueOptions {
 }
 
 export interface SchedulerStatsOptions {
+  cutoff?: string;
+  offset?: string;
+  limit?: string;
   path?: string;
   json?: boolean;
 }
@@ -220,12 +226,23 @@ function formatRecoveryNotices(notices: OrchestrationRecoveryNotice[]): string {
   return lines.join("\n");
 }
 
+function formatCheck(check: CheckObservation): string {
+  const tests = check.tests;
+  return [
+    check.id, check.disposition ?? check.status, check.profile, check.profileRevision && `revision ${check.profileRevision}`,
+    check.file && (check.line ? `${check.file}:${check.line}` : check.file), check.testId,
+    check.comparison && `baseline ${check.baseline?.status ?? "unknown"} (${check.comparison})`,
+    tests && `${tests.discovered} discovered, ${tests.executed} executed, ${tests.passed} passed, ${tests.failed} failed, ${tests.skipped} skipped, ${tests.incomplete} incomplete`,
+    check.diagnostic,
+  ].filter(Boolean).join(" · ");
+}
+
 function verificationLines(result: any): string[] {
   const evidence = result?.verification;
   const lines = [`Execution ${result?.execution ?? "unknown"} · Verification ${evidence?.status ?? "unverified"} · Human ${result?.human ?? "unknown"}`];
   if (evidence?.patch) lines.push("Patch " + evidence.patch);
   if (evidence?.reason) lines.push(evidence.reason);
-  for (const check of evidence?.checks ?? []) lines.push(`${check.id} · ${check.status} · ${check.diagnostic}`);
+  for (const check of evidence?.checks ?? []) lines.push(formatCheck(check));
   for (const session of result?.sessions ?? []) if (session.patchPath) lines.push("Retained " + session.patchPath);
   return lines;
 }
@@ -266,7 +283,7 @@ function formatRunResult(result: any): string {
       lines.push(`- ${lane.id}: ${lane.workerId ?? "(unallocated)"} ${lane.state}${lane.worktreePath ? ` (${lane.worktreePath})` : ""}`);
     }
     for (const lane of result?.comparisonReport?.laneSummaries ?? []) {
-      for (const check of lane.checks ?? []) lines.push(`${lane.laneId} · ${check.id} · ${check.status} · ${check.diagnostic}`);
+      for (const check of lane.checks ?? []) lines.push(`${lane.laneId} candidate at comparison · ${formatCheck(check)}`);
     }
     const differences = Array.isArray(result?.comparisonReport?.majorDifferences)
       ? result.comparisonReport.majorDifferences
@@ -290,9 +307,12 @@ function formatRunResult(result: any): string {
 
 function formatContinuationRetryResult(result: any): string {
   if (result?.ok !== true) return String(result?.error ?? "continuation retry failed");
+  if (result.state === "paused") {
+    return `Continuation ${result.continuation.taskId}/${result.continuation.coordinatorId} queued while paused`;
+  }
   if (result.state === "blocked_resource") {
     const lines = [
-      `Continuation ${result?.continuation?.taskId ?? "(unknown)"}/${result?.continuation?.coordinatorId ?? "(unknown)"} remains blocked_resource`,
+      `Continuation ${result?.continuation?.taskId ?? "(unknown)"}/${result?.continuation?.coordinatorId ?? "(unknown)"} queued (blocked_resource)`,
       `Missing roles: ${(result?.queueItem?.missingRoles ?? []).join(", ")}`,
       `Resume on: ${(result?.queueItem?.resumeOn ?? []).join(", ")}`,
     ];
@@ -350,37 +370,6 @@ function formatArtifacts(body: any): string {
     const header = `# ${entry?.record?.kind ?? body?.kind} ${entry?.record?.lane ?? "base"} ${entry?.record?.path ?? ""}`.trim();
     return `${header}\n${entry?.content ?? ""}`;
   }).join("\n\n");
-}
-
-function formatTelemetrySummary(summary: OrchestrationTelemetrySummary): string {
-  if (summary.totals.count === 0) return `No orchestration telemetry records.${summary.skippedLines ? ` Skipped corrupt lines: ${summary.skippedLines}.` : ""}`;
-  const lines = [
-    `Telemetry records: ${summary.totals.count}`,
-    `Skipped corrupt lines: ${summary.skippedLines}`,
-    `Reported cost ${summary.totals.costSamples ? "$" + summary.totals.totalCost.toFixed(4) : "unknown"} (${summary.totals.costSamples} samples)`,
-    `Verification coverage ${summary.totals.conclusive}/${summary.totals.eligible} · Verified ${summary.totals.verified} · Unknown ${summary.totals.unknown}`,
-    `First-pass resolution ${summary.totals.firstResolved}/${summary.totals.firstSubmitted} · Rework ${summary.totals.rework}`,
-    `Average latency ${summary.totals.avgLatencyMs ?? "unknown"} (ms)`,
-    `Input tokens ${summary.totals.inputSamples ? summary.totals.inputTokens : "unknown"} · Output tokens ${summary.totals.outputSamples ? summary.totals.outputTokens : "unknown"}`,
-    `Review blockers ${summary.totals.reviewBlockers} · Regressions ${summary.totals.regressionSamples ? summary.totals.regressions : "unknown"}`,
-    "By provider:",
-  ];
-  for (const [provider, bucket] of Object.entries(summary.byProvider).sort(([a], [b]) => a.localeCompare(b))) {
-    lines.push(`- ${provider}: ${bucket.count} run(s), score ${bucket.score}, cost ${bucket.costSamples ? "$" + bucket.totalCost.toFixed(4) : "unknown"}`);
-  }
-  lines.push("By family:");
-  for (const [family, bucket] of Object.entries(summary.byFamily).sort(([a], [b]) => a.localeCompare(b))) {
-    lines.push(`- ${family}: ${bucket.count} run(s), score ${bucket.score}`);
-  }
-  lines.push("By role:");
-  for (const [role, bucket] of Object.entries(summary.byRole).sort(([a], [b]) => a.localeCompare(b))) {
-    lines.push(`- ${role}: ${bucket.count} run(s), score ${bucket.score}`);
-  }
-  lines.push("By worker:");
-  for (const [worker, bucket] of Object.entries(summary.byWorker).sort(([a], [b]) => a.localeCompare(b))) {
-    lines.push(`- ${worker}: ${bucket.count} run(s), score ${bucket.score}`);
-  }
-  return lines.join("\n");
 }
 
 function formatReviewPolicy(reviewPolicy: any): string[] {
@@ -487,8 +476,9 @@ export async function runSchedulerSimulate(scenarioFile: string, opts: ConfigDir
 }
 
 export async function runSchedulerStats(opts: SchedulerStatsOptions): Promise<void> {
-  const read = readOrchestrationTelemetry(opts.path);
-  const summary = summarizeOrchestrationTelemetry(read, opts.path ? undefined : readPatchOutcomes(ORCH_DB));
+  const page = parseCohortOptions(opts, opts.path);
+  const read = readOrchestrationTelemetry(opts.path, INTERACTIVE_TELEMETRY_LIMITS);
+  const summary = summarizeOrchestrationTelemetry(read, opts.path ? undefined : readPatchOutcomes(ORCH_DB, page));
   print(opts.json ? summary : formatTelemetrySummary(summary), opts.json);
 }
 

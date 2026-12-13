@@ -267,6 +267,23 @@ export class MatrixScheduler {
     return [...this.leases.values()].map((lease) => ({ ...lease }));
   }
 
+  /** Recheck a hypothetical substitution without releasing or reserving anything. */
+  qualifiedAlternatives(leaseId: string, allowed: Set<string>): Worker[] {
+    const lease = this.leases.get(leaseId);
+    if (!lease || !this.isLeaseLive(lease)) return [];
+    const allocation = [...this.allocations.values()].find(a => a.leases.some(l => l.leaseId === leaseId));
+    const current = this.workers.find(w => w.id === lease.workerId);
+    if (!allocation || !current) return [];
+    const peers = allocation.leases.filter(l => l.leaseId !== leaseId)
+      .map(l => ({ role: l.role, worker: this.workers.find(w => w.id === l.workerId)! }));
+    if (peers.some(p => !p.worker)) return [];
+    const role = this.requireRole(lease.role);
+    // Preserve the allocated lane and peer review constraints in multi-role runs.
+    return this.sortedCandidates(role, peers, this.activeState(leaseId), "normal", allowed)
+      .filter(w => w.workspacePolicy === current.workspacePolicy && (!peers.length || w.family === current.family))
+      .map(w => ({ ...w }));
+  }
+
   listAllocations(): Allocation[] {
     return [...this.allocations.values()].map((allocation) => ({
       ...allocation,
@@ -451,14 +468,14 @@ export class MatrixScheduler {
     return limit === undefined || (counts.get(key) ?? 0) < limit;
   }
 
-  private activeState(): CandidateState {
+  private activeState(exceptLeaseId?: string): CandidateState {
     const state: CandidateState = {
       workerLeaseCounts: new Map(),
       providerCounts: new Map(),
       familyCounts: new Map(),
     };
     for (const lease of this.leases.values()) {
-      if (!this.isLeaseLive(lease)) continue;
+      if (lease.leaseId === exceptLeaseId || !this.isLeaseLive(lease)) continue;
       const worker = this.workers.find((candidate) => candidate.id === lease.workerId);
       if (!worker) continue;
       this.reserve(worker, state);

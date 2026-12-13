@@ -8,6 +8,7 @@ import {
   type OrchestrationRunSession,
   type OrchestrationLeaseWorkspace,
   orchestrationSessionFailed,
+  releaseLeaseSafely,
   runOrchestrationLeaseTurn,
 } from "./run-mode.js";
 import {
@@ -187,7 +188,8 @@ export async function runAllocatedDualLaneTask(opts: {
     if (owner?.allocationId === opts.allocation.allocationId) runtime.getStore().stampContinuationRunId(opts.task.taskId, opts.task.coordinatorId, runId, opts.allocation.allocationId);
     opts.allocation.runId = runId;
     attempt = runtime.getStore().contracts.start(opts.task, "dual_lane", opts.allocation.allocationId, runId);
-    for (const lane of lanes) {
+    const patches = new Map<DualLaneId, Buffer>();
+    const prepareLane = (lane: DualLaneRunLane) => {
       const prepared = createImplementationWorktree({
         taskId: opts.task.taskId,
         lane: lane.id,
@@ -200,7 +202,8 @@ export async function runAllocatedDualLaneTask(opts: {
       lane.state = "prepared";
       lane.worktree = prepared.handle;
       lane.worktreePath = prepared.handle.path;
-    }
+    };
+    if (!attempt) lanes.forEach(prepareLane);
 
     // CAS-CF-002: lanes are attempted independently — a session-level failure
     // in one lane must not deny the other lane its own attempt. Continue past
@@ -208,6 +211,10 @@ export async function runAllocatedDualLaneTask(opts: {
     // fail the overall run once every lane has had its turn.
     let firstFailure: { lane: DualLaneRunLane; errorSummary: string } | undefined;
     for (const lane of lanes) {
+      if (attempt) {
+        if (lane.id === "anthropic") attempt.beginSecondLane();
+        prepareLane(lane);
+      }
       const lease = opts.allocation.leases.find((candidate) => candidate.role === lane.role);
       if (!lease) throw new Error(`dual_lane allocation ${opts.allocation.allocationId} did not produce a lease for role ${lane.role}`);
       lane.allocationId = opts.allocation.allocationId;
@@ -228,6 +235,7 @@ export async function runAllocatedDualLaneTask(opts: {
       retainWorktreeOutput(workspace.handle, runId);
       const session = await runOrchestrationLeaseTurn({
         contract: attempt?.bound,
+        attempt,
         context: opts.context,
         mode: "dual_lane",
         lease,
@@ -241,6 +249,14 @@ export async function runAllocatedDualLaneTask(opts: {
       lane.session = session;
       lane.state = orchestrationSessionFailed(session) ? "failed" : "completed";
       sessions.push(session);
+      if (attempt) {
+        const patch = patchWorktree(workspace.handle);
+        session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
+          runId, lane.role, workspace.handle.baseRevision, patch, runtime.getStore()).path;
+        attempt.finishImplementation(lane.id, patch, session.patchPath, session, orchestrationSessionFailed(session));
+        patches.set(lane.id, patch);
+        releaseLeaseSafely(runtime, lease);
+      }
       if (orchestrationSessionFailed(session)) {
         lane.error = session.error ?? session.status;
         if (!firstFailure) {
@@ -254,7 +270,7 @@ export async function runAllocatedDualLaneTask(opts: {
       // copy of an implementation. Export both results before cleanup.
       for (const lane of lanes) {
         const handle = requireLaneWorktree(lane);
-        if (lane.session) lane.session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
+        if (lane.session && !patches.has(lane.id)) lane.session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
           runId, lane.role, handle.baseRevision, patchWorktree(handle), runtime.getStore()).path;
       }
       attempt?.interrupt();
@@ -273,17 +289,12 @@ export async function runAllocatedDualLaneTask(opts: {
       return failed;
     }
 
-    const patches = new Map(lanes.map(lane => [lane.id, patchWorktree(requireLaneWorktree(lane))]));
+    if (attempt) attempt.beginComparison();
+    else for (const lane of lanes) patches.set(lane.id, patchWorktree(requireLaneWorktree(lane)));
     const report = buildComparisonReport(opts.task.taskId, lanes, patches);
     const manifestLanes = lanes.map(lane => ({ ...toManifestLane(lane), patchDigest: patchDigest(patches.get(lane.id)!) }));
     if (attempt) {
       const inputs = lanes.map(lane => ({ id: lane.id, handle: requireLaneWorktree(lane), patch: patches.get(lane.id)! }));
-      for (const [index, input] of inputs.entries()) {
-        const lane = lanes[index];
-        const saved = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId, runId, lane.role,
-          input.handle.baseRevision, input.patch, runtime.getStore());
-        attempt.finishLane(input.id, input.patch, saved.path, lane.session!.sessionId);
-      }
       const results = await attempt.compare(inputs);
       for (const summary of report.laneSummaries) summary.checks = results.find(r => r.lane === summary.laneId)?.checks;
     }

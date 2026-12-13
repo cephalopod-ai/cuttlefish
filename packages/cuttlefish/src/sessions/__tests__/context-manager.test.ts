@@ -138,3 +138,64 @@ describe("buildContextPacket", () => {
     expect(packet.metadata.strategy).toBe("native_resume_unmodified");
   });
 });
+
+describe("synthetic history reduction", () => {
+  const request = { role: "assistant", content: "run test", toolId: "request-1", toolCall: "bash", id: "request" };
+  const response = { role: "tool", content: "ok", toolId: request.toolId, id: "response" };
+  const objective = { role: "user", content: "fix test", id: "objective" };
+  const answer = { role: "assistant", content: "continuing", id: "answer" };
+  const input = { systemPrompt: "system", prompt: objective.content, availableInputTokens: 100 };
+
+  it("drops a tool pair atomically under pressure and retains both original references", () => {
+    const result = selectContextMessages({ ...input, historyMessages: [
+      request, { ...response, content: "x".repeat(800) }, objective, answer,
+    ] });
+    expect(result.messages.filter(m => m.toolId)).toHaveLength(0);
+    expect(result.dropped.map(d => d.ref)).toEqual(["request", "response"]);
+    expect(result.summarized.at(-1)?.refs).toEqual(["request", "response"]);
+  });
+
+  it("omits incomplete and orphaned pairs without reintroducing partial text into summaries", () => {
+    const result = selectContextMessages({ ...input, historyMessages: [
+      request, { ...response, content: "failed half-way", partial: true }, objective,
+      { ...response, toolId: "other" }, answer,
+    ] });
+    expect(result.messages).toEqual([objective, answer]);
+    expect(result.dropped.map(d => d.reason)).toEqual(["incomplete_tool_pair", "partial_message", "incomplete_tool_pair"]);
+  });
+
+  it("retains the newest diagnostic and matching request with a reversible reference", () => {
+    const result = selectContextMessages({ ...input, historyMessages: [
+      request, { ...response, content: "progress".repeat(1000) + "\nFAIL test.ts:42 API_KEY=hidden" }, objective, answer,
+    ] });
+    expect(result.messages.map(m => m.id)).toEqual(["request", "response", "objective", "answer"]);
+    expect(result.messages[1].content).toContain("FAIL test.ts:42");
+    expect(result.messages[1].content).not.toMatch(/hidden|progress/);
+    expect(result.summarized[0].refs).toEqual(["response"]);
+  });
+
+  it("never deduplicates through an edit, a partial observation or a whitespace change", () => {
+    const row = { role: "assistant", toolCall: "bash", content: "FAIL sample " + "x".repeat(400) };
+    const result = selectContextMessages({ ...input, historyMessages: [
+      row, { role: "assistant", content: "edited" }, row, { ...row, partial: true }, row,
+      { ...row, content: row.content + " " }, objective, answer,
+    ] });
+    expect(result.dropped.some(d => d.reason === "duplicate_low_value")).toBe(false);
+  });
+});
+
+it("bounds long assistant prose and reports overflow only for protected content", () => {
+  const input = { systemPrompt: "system", prompt: "fix it", availableInputTokens: 200 };
+  const result = selectContextMessages({ ...input, historyMessages: [
+    { role: "assistant", content: "earlier".repeat(800) }, { role: "user", content: input.prompt },
+    { role: "assistant", content: "progress ".repeat(5000) + "FAIL latest case", id: "answer" },
+  ] });
+  expect(result.estimatedTokensAfter).toBeLessThanOrEqual(input.availableInputTokens);
+  expect(result.estimatedOverflowTokens).toBe(0);
+  expect(result.messages.at(-1)?.content).toContain("FAIL latest case");
+  const oversized = selectContextMessages({ ...input, historyMessages: [
+    { role: "assistant", content: "old" }, { role: "user", content: "objective".repeat(400) },
+  ] });
+  expect(oversized.estimatedOverflowTokens).toBeGreaterThan(0);
+  expect(oversized.messages.some(m => m.content.includes("Older conversation omitted"))).toBe(false);
+});

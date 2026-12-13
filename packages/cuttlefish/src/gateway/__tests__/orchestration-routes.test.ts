@@ -172,6 +172,7 @@ describe("GET /api/orchestration/*", () => {
       cost: 0.25,
       latency_ms: 1200,
       tokens: 2000,
+      cached_input_tokens: 200, reasoning_tokens: 100, context_tokens: 10000, estimated_cost: 0.7,
       files_changed: 2,
       tests_added: 1,
       tests_passed: true,
@@ -189,11 +190,42 @@ describe("GET /api/orchestration/*", () => {
     expect(telemetry.body).toMatchObject({
       maxRecords: 5000,
       summary: {
-        totals: { count: 1, totalCost: 0.25 },
+        tasks: null,
+        logTruncated: false,
+        totals: { count: 1, totalCost: 0.25, estimatedCost: 0.7, cachedInputTokens: 200, reasoningTokens: 100, peakContextTokens: 10000 },
         byWorker: { codexSenior: { count: 1 } },
       },
     });
     expect(telemetry.body.records).toBeUndefined();
+  });
+
+  it.each(["limit=0", "limit=251", "limit=1.5", "offset=-1", "offset=9007199254740992", "offset=", "cutoff=now",
+    "cutoff=2026-02-30T00:00:00Z", "offset=1&offset=2"])("rejects invalid task query %s", async (query) => {
+    const route = "/api/orchestration/telemetry/summary";
+    const cap = makeRes();
+    await handleOrchestrationRoutes("GET", route, cap.res, makeCtx(config()), makeReq("GET", route + "?" + query));
+    expect(cap.status).toBe(400);
+  });
+
+  it("pages the same admission cohort with or without a live runtime", async () => {
+    const route = "/api/orchestration/telemetry/summary";
+    const url = route + "?limit=17&offset=34&cutoff=2026-03-01T00%3A00%3A00Z";
+    const runtime = new OrchestrationRuntime({ config: config(), dbPath, startReaper: false });
+    const ctx = makeCtx(config());
+    const live = makeRes();
+    try {
+      ctx.orchestration = { ...ctx.orchestration, runtime };
+      await handleOrchestrationRoutes("GET", route, live.res, ctx, makeReq("GET", url));
+      expect(live.status).toBe(200);
+      expect(live.body.summary.tasks).toMatchObject({
+        eligible: 0, firstPassResolution: null, firstSubmissionSuccess: null,
+        page: { cutoff: "2026-03-01T00:00:00.000Z", offset: 34, limit: 17, partial: true },
+      });
+    } finally { runtime.close(); }
+    const offline = makeRes();
+    await handleOrchestrationRoutes("GET", route, offline.res, makeCtx(config()), makeReq("GET", url));
+    expect(offline.status).toBe(200);
+    expect(offline.body.summary.tasks).toEqual(live.body.summary.tasks);
   });
 
   it("joins contract outcomes only for the default telemetry log", async () => {
@@ -253,6 +285,7 @@ describe("GET /api/orchestration/*", () => {
       selectedLane: null,
       lanes: [{ id: "openai", sessionStatus: "completed" }, { id: "anthropic", sessionStatus: "completed" }],
       comparisonReport: {
+        checksSource: "historical_comparison",
         laneSummaries: [{ laneId: "openai", changedFiles: ["src/a.ts"] }, { laneId: "anthropic", changedFiles: ["src/b.ts"] }],
       },
     }]);
@@ -393,6 +426,32 @@ describe("GET /api/orchestration/*", () => {
       state: "dispatching",
       allocation: { allocationId: "alloc-retry" },
     });
+  });
+
+  it.each(["paused", "blocked_resource"])("accepts %s retries once and rejects duplicate requests", async (state) => {
+    const runtime = new OrchestrationRuntime({ config: config(), dbPath, startReaper: false });
+    const ctx = makeCtx(config());
+    ctx.orchestration = { runtime };
+    const route = "/api/orchestration/continuations/retry";
+    const key = { taskId: "retry", coordinatorId: "coord" };
+    const now = new Date().toISOString();
+    try {
+      runtime.queueLiveContinuation({
+        ...key, mode: "single_worker", state: "failed", retryCount: 0, enqueuedAt: now, updatedAt: now,
+        task: { ...key, priority: "normal", leaseDurationMs: 60_000, requiredRoles: ["seniorImplementer"], prompt: "Retry" },
+      });
+      if (state === "paused") runtime.pauseQueue("operator hold");
+      const accepted = makeRes();
+      await handleOrchestrationRoutes("POST", route, accepted.res, ctx, makeJsonReq(key, route));
+      expect(accepted.status).toBe(202);
+      expect(accepted.body).toMatchObject({ ok: true, state, continuation: { ...key, state: "queued" } });
+      const duplicate = makeRes();
+      await handleOrchestrationRoutes("POST", route, duplicate.res, ctx, makeJsonReq(key, route));
+      expect(duplicate.status).toBe(409);
+      expect(runtime.getLiveContinuation(key.taskId, key.coordinatorId)?.state).toBe("queued");
+      expect(runtime.listQueue()).toHaveLength(1);
+      expect(runtime.listLeases()).toHaveLength(0);
+    } finally { runtime.close(); }
   });
 
   it("stops leases only through safe mapped-session semantics", async () => {
