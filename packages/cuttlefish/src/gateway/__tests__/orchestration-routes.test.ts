@@ -196,6 +196,21 @@ describe("GET /api/orchestration/*", () => {
     expect(telemetry.body.records).toBeUndefined();
   });
 
+  it("joins contract outcomes only for the default telemetry log", async () => {
+    const ctx = makeCtx(config());
+    const runtime = new OrchestrationRuntime({ config: config(), dbPath, startReaper: false });
+    try {
+      const store = runtime.getStore();
+      const lookup = vi.spyOn(store, "contracts", "get");
+      ctx.orchestration = { ...ctx.orchestration, runtime, telemetryLogPath: path.join(tmpDir, "custom.jsonl") };
+      await get("/api/orchestration/telemetry/summary", ctx);
+      expect(lookup).not.toHaveBeenCalled();
+      delete ctx.orchestration.telemetryLogPath;
+      await get("/api/orchestration/telemetry/summary", ctx);
+      expect(lookup).toHaveBeenCalledOnce();
+    } finally { runtime.close(); }
+  });
+
   it("lists managed worktrees without diffs or prompt content", async () => {
     const worktreeRoot = path.join(tmpDir, "worktrees");
     const worktreePath = path.join(worktreeRoot, "cuttlefish-worktree-task-openai");

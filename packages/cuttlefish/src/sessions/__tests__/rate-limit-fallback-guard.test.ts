@@ -44,6 +44,7 @@ vi.mock("../../shared/rateLimit.js", () => ({
   detectRateLimit: vi.fn(() => ({ limited: false })),
 }));
 
+import { getMessages } from "../registry.js";
 import { handleRateLimit, type RateLimitHandlerOpts } from "../rate-limit-handler.js";
 import { computeNextRetryDelayMs, computeRateLimitDeadlineMs } from "../../shared/rateLimit.js";
 import type { Session, EngineResult } from "../../shared/types.js";
@@ -117,6 +118,19 @@ describe("handleRateLimit — fallback guard (#40)", () => {
     expect(outcome.kind).toBe("timeout");
   });
 
+  it.each([false, true])("keeps screened input on connector fallback (resume=%s)", async resume => {
+    engineAvailableMock.mockReturnValue(true);
+    const fallback = vi.fn().mockResolvedValue({ result: "done" });
+    const opts = makeOpts(fallback, { source: "slack", transportMeta: resume ? { engineSessions: { grok: "thread" } } : {} });
+    if (!resume) vi.mocked(getMessages).mockReturnValueOnce([{ id: "inbound", timestamp: 1, role: "user", content: "removed input" }]);
+    await handleRateLimit({ ...opts, prompt: "removed input", preparedPrompt: "screened input", inboundMessageId: "inbound" });
+    expect(fallback).toHaveBeenCalledOnce();
+    const delivered = fallback.mock.calls[0][0].prompt;
+    expect(delivered).toContain("screened input");
+    expect(delivered).not.toContain("removed input");
+    if (resume) expect(delivered).toBe("screened input");
+  });
+
   it("uses the configured fallback when the fallback engine IS installed", async () => {
     engineAvailableMock.mockReturnValue(true);
     const fallbackRun = vi.fn(async () => ({ result: "from-grok", sessionId: "grok-1" }) as EngineResult);
@@ -185,6 +199,16 @@ describe("handleRateLimit — fallback guard (#40)", () => {
 describe("handleRateLimit — wait cancellation", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("uses the screened connector prompt when retrying the original engine", async () => {
+    const opts = makeOpts(vi.fn(), { source: "slack" });
+    engineAvailableMock.mockReturnValue(false);
+    getSessionMock.mockImplementation(() => makeSession({ status: "waiting" }));
+    vi.mocked(computeRateLimitDeadlineMs).mockReturnValueOnce(Date.now() + 60_000);
+    vi.mocked(opts.engine.run).mockResolvedValueOnce({ result: "done", sessionId: "thread" });
+    await handleRateLimit({ ...opts, preparedPrompt: "screened input" });
+    expect(opts.engine.run).toHaveBeenCalledWith(expect.objectContaining({ prompt: "screened input" }));
   });
 
   it.each([false, true])("cancels a long wait on stop or a human checkpoint (checkpoint=%s)", async (checkpoint) => {

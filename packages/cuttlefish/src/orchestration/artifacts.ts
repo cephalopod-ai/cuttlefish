@@ -179,7 +179,9 @@ function applyWinner(opts: Parameters<typeof applyDualLaneWinner>[0], validation
       taskId: opts.taskId,
       coordinatorId: manifest.coordinatorId,
       kind: "patch_apply",
+      // Keep prior revisions verifiable when a task ID is used again.
       lane: selectedLane,
+      contractId: manifest.contractId,
       content: patch,
       store: opts.store,
       note: "dual-lane apply patch",
@@ -286,6 +288,7 @@ function writeArtifact(opts: {
   coordinatorId: string;
   kind: ArtifactKind;
   lane: string | null;
+  contractId?: string;
   content: string | Buffer;
   store?: OrchestrationStore;
   note?: string;
@@ -294,13 +297,14 @@ function writeArtifact(opts: {
 }): ArtifactRecord {
   const dir = path.join(dualLaneTaskDir(opts.taskId, opts.coordinatorId), "artifacts");
   fs.mkdirSync(dir, { recursive: true });
-  const filename = `${opts.kind}${opts.lane ? `-${safePathSegment(opts.lane, "artifact lane path segment")}` : ""}.txt`;
+  const key = opts.contractId ? `${opts.contractId}-${opts.lane}` : opts.lane;
+  const filename = `${opts.kind}${key ? `-${safePathSegment(key, "artifact lane path segment")}` : ""}.txt`;
   const file = path.join(dir, filename);
   safeWriteFile(file, opts.content);
   const stat = fs.statSync(file);
   const createdAt = (opts.now?.() ?? new Date()).toISOString();
   const record: ArtifactRecord = {
-    artifactId: `${opts.taskId}:${opts.coordinatorId}:${opts.kind}:${opts.lane ?? "base"}`,
+    artifactId: `${opts.taskId}:${opts.coordinatorId}:${opts.kind}:${key ?? "base"}`,
     taskId: opts.taskId,
     coordinatorId: opts.coordinatorId,
     kind: opts.kind,
@@ -352,7 +356,7 @@ function discoverDualLaneArtifacts(taskId: string, kind: ArtifactKind, coordinat
         taskId,
         coordinatorId,
         kind,
-        lane: laneMatch?.[1] ?? null,
+        lane: kind === "patch_apply" ? laneMatch?.[1].split("-").at(-1) ?? null : laneMatch?.[1] ?? null,
         path: file,
         bytes: stat.size,
         createdAt: new Date(stat.mtimeMs).toISOString(),

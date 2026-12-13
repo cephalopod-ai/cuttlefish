@@ -338,7 +338,7 @@ export async function runWebSession(
         prompt,
         detail,
         evidence: runtime?.getStore?.().contracts?.handoff(live.id),
-        recentMessages: getMessages(currentSession.id).slice(-20).map((m) => ({ role: m.role, content: m.content, timestamp: m.timestamp })),
+        recentMessages: getMessages(currentSession.id).slice(-20),
       });
       if (fallbackDecision.action === "ask_user") {
         const waitingMeta: Record<string, unknown> = {

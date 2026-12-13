@@ -154,8 +154,11 @@ export interface RateLimitHandlerHooks {
 export interface RateLimitHandlerOpts {
   dispatchAuthorization?: DispatchAuthorization;
   session: Session;
-  /** The original prompt that hit the rate limit — used unchanged for retries. */
+  /** Original payload used to verify dispatch authorization. */
   prompt: string;
+  /** Screened engine input and the raw message to omit from replay history. */
+  preparedPrompt?: string;
+  inboundMessageId?: string;
   systemPrompt?: string;
   /** Engine config used by the original turn (bin + model + …). */
   engineConfig: { bin?: string; model?: string };
@@ -197,6 +200,7 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
     rateLimit, originalResult, hooks,
   } = opts;
   const sourceEngine = session.engine;
+  const preparedPrompt = opts.preparedPrompt ?? prompt;
   if (isHumanCheckpointPaused(getSession(session.id))) return { kind: "cancelled" };
 
   if (hooks.onDetected) hooks.onDetected(rateLimit);
@@ -256,8 +260,10 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
           effortLevelsForModel(config, fallbackName, fallbackConfig.model),
         );
         const fallbackResume = typeof engineSessions[fallbackName] === "string" ? (engineSessions[fallbackName] as string) : undefined;
-        const fallbackPrompt = fallbackResume ? prompt : renderHandoff({
-          sessionId: session.id, prompt, messages: getMessages(session.id), interruption: "Rate limit on " + sourceEngine,
+        const fallbackPrompt = fallbackResume ? preparedPrompt : renderHandoff({
+          sessionId: session.id, prompt: preparedPrompt,
+          messages: getMessages(session.id).filter(message => message.id !== opts.inboundMessageId),
+          interruption: "Rate limit on " + sourceEngine,
           constraint: session.executionBoundary?.requirement,
         });
 
@@ -383,7 +389,7 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
       const retryResult = await runWithEngineEnvironment(
         sessionToken ? { CUTTLEFISH_SESSION_TOKEN: sessionToken } : {},
         () => engine.run({
-        prompt,
+        prompt: preparedPrompt,
         resumeSessionId: currentSession.engineSessionId ?? undefined,
         systemPrompt,
         cwd: resolveSessionWorkspace(currentSession),

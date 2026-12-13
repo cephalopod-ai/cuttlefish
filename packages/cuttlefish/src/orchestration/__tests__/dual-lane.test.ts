@@ -1,5 +1,7 @@
 import { canonicalizeRunContract } from "../contracts/canonicalize.js";
 import { runContractV1Schema } from "../contracts/schema.js";
+import Database from "better-sqlite3";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -55,6 +57,67 @@ describe("dual-lane orchestration", () => {
       expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: true, verification: { status: "failed" } });
       expect(fs.existsSync(path.join(repo, "openai.txt"))).toBe(true);
     } finally { vi.unstubAllEnvs(); runtime.close(); }
+  }, 20000);
+
+  it("recovers selection and requires current evidence before applying a verified winner", async () => {
+    const { OrchestrationRuntime, runOrchestrationTask, selectDualLaneWinner, readDualLaneManifest } = await loadModules();
+    const { applyAndValidateWinner } = await import("../artifacts.js");
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const dbPath = path.join(tmpHome, "lanes.db");
+    const runtime = new OrchestrationRuntime({ config: dualLaneConfig(), dbPath, startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 4 });
+    const db = new Database(dbPath);
+    const task = { schemaVersion: "1", mode: "dual_lane", taskId: "recover", coordinatorId: "coord", cwd: repo,
+      prompt: "Implement", sourceDriftPolicy: "block", completionPolicy: "evidence_required",
+      validation: { steps: [{ id: "file", argv: ["sha256", "openai.txt", createHash("sha256").update("Implement\n").digest("hex")],
+        environment: "minimal", network: "require_denied", timeoutMs: 2000 }] },
+      successCriteria: [{ id: "correct", statement: "matches", evidence: [{ kind: "validation_step", stepId: "file" }] }] };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      const result = await runOrchestrationTask({ context: makeContext(runtime, new LaneWritingEngine()), task });
+      if (!result.ok || result.state !== "selection_required") throw Error("Missing comparison");
+      const opts = { taskId: task.taskId, coordinatorId: task.coordinatorId, winnerLane: "openai", store: runtime.getStore() };
+      const manifest = () => readDualLaneManifest(task.taskId, task.coordinatorId)!;
+      // Interrupt once before the decision commits, then once after it.
+      db.exec("CREATE TRIGGER stop_selection BEFORE INSERT ON run_gate_decisions BEGIN SELECT RAISE(ABORT, 'decision unavailable'); END");
+      expect(() => selectDualLaneWinner(opts)).toThrow("decision unavailable");
+      db.exec("DROP TRIGGER stop_selection");
+      expect(manifest().cleanupPending).toBe(true);
+      const cleanup = vi.spyOn(await import("../worktree.js"), "cleanupWorktree")
+        .mockImplementationOnce(() => { throw Error("interrupted cleanup"); });
+      try {
+        expect(selectDualLaneWinner(opts)).toMatchObject({ ok: false, message: expect.stringContaining("interrupted cleanup") });
+      } finally { cleanup.mockRestore(); }
+      expect(manifest().cleanupPending).toBe(true);
+      expect(selectDualLaneWinner(opts)).toMatchObject({ ok: true });
+      expect(db.prepare("SELECT count(*) FROM run_gate_decisions").pluck().get()).toBe(1);
+
+      db.prepare("UPDATE run_gate_decisions SET state='expired'").run();
+      expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: false });
+      db.prepare("UPDATE run_gate_decisions SET state='resolved'").run();
+      db.prepare("UPDATE run_evidence SET retention_expires_at='2000-01-01' WHERE kind='selection'").run();
+      expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: false });
+      expect(fs.existsSync(path.join(repo, "openai.txt"))).toBe(false);
+      db.prepare("UPDATE run_evidence SET retention_expires_at=NULL").run();
+
+      const applied = applyAndValidateWinner(opts);
+      const active = runtime.hasActiveWork();
+      const outcome = await applied;
+      expect(outcome).toMatchObject({ ok: true, verification: { status: "passed" } });
+      expect(active).toBe(true);
+      expect(runtime.hasActiveWork()).toBe(false);
+      expect(opts.store.contracts.handoff(result.sessions[0].sessionId)?.checks[0]?.status).toBe("passed");
+      expect(opts.store.contracts.handoff(result.sessions[1].sessionId)).toBeUndefined();
+      if (!outcome.ok) throw Error("Missing applied patch");
+      expect(outcome.patchPath).toContain(manifest().contractId);
+      expect(opts.store.listArtifactRecords(task.taskId, "patch_apply")).toMatchObject([{ lane: "openai" }]);
+      expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: false });
+      const file = db.prepare("SELECT json_extract(metadata_json,'$.path') FROM run_evidence WHERE stage_id=?")
+        .pluck().get(manifest().contractId + "/implement_anthropic") as string;
+      fs.appendFileSync(file, "changed");
+      expect(opts.store.contracts.describe(runtime.listLiveContinuations()[0]).verification.status).toBe("stale");
+    } finally { db.close(); vi.unstubAllEnvs(); runtime.close(); }
   }, 20000);
 
   it("runs identical prompts in isolated worktrees and requires explicit selection", async () => {

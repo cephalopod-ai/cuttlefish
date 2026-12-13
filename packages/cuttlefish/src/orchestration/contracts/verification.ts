@@ -61,8 +61,9 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
       || receipt.revision !== revision || receipt.attempt !== row.attempt_id || receipt.stage !== stage.id
       || receipt.source !== digest || canonicalSha256(receipt.policy) !== canonicalSha256(policy)
       || row.attempt_state !== row.state || (view.patch && receipt.patch !== view.patch)) return stale();
-    if (stage.kind === "implement" && contract.mode !== "dual_lane") {
-      if (!intact(receipt)) return stale();
+    if (stage.kind === "implement") {
+      if (row.state !== "succeeded" || !intact(receipt)) return stale();
+      if (contract.mode === "dual_lane") continue;
       implementationHash = row.content_sha256;
       view.patch = receipt.patch;
     }
@@ -72,9 +73,10 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
       const selection = stage.id === "selection" && contract.mode === "dual_lane";
       const decision = db.prepare(`SELECT 1 FROM run_gate_decisions WHERE contract_id=? AND stage_id=? AND gate_key=?
         AND contract_revision=? AND stage_generation=? AND actor_kind='operator' AND state='resolved'
-        AND decision=? AND evidence_manifest_sha256=? AND gate_type=?`).get(id, id + "/" + stage.id, stage.id, revision,
+        AND decision=? AND evidence_manifest_sha256=? AND gate_type=? AND input_manifest_sha256 IS ?`)
+        .get(id, id + "/" + stage.id, stage.id, revision,
         row.generation, selection ? receipt.lane : receipt.human ?? null, selection ? row.content_sha256 : implementationHash ?? null,
-        selection ? "selection" : "human");
+        selection ? "selection" : "human", selection ? null : receipt.patch);
       if (!decision) return stale();
       if (selection) {
         selected = receipt;

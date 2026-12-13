@@ -203,7 +203,7 @@ export class SessionManager {
       return;
     }
 
-    insertMessage(session.id, "user", msg.text);
+    const inboundMessageId = insertMessage(session.id, "user", msg.text);
 
     // Pre-flight: fail fast with an actionable error if the engine's CLI binary
     // isn't installed. Otherwise the (interactive PTY) engine spawns a missing
@@ -357,7 +357,8 @@ export class SessionManager {
       const syncSinceMs = typeof syncSinceIso === "string" ? new Date(syncSinceIso).getTime() : NaN;
       const syncRequested = session.engine === "claude" && typeof syncSinceIso === "string" && Number.isFinite(syncSinceMs);
       if (syncRequested) {
-        promptToRun = renderHandoff({ sessionId: session.id, prompt: promptToRun, messages: getMessages(session.id), since: syncSinceMs,
+        promptToRun = renderHandoff({ sessionId: session.id, prompt: promptToRun,
+          messages: getMessages(session.id).filter(message => message.id !== inboundMessageId), since: syncSinceMs,
           interruption: "Provider usage limit", constraint: session.executionBoundary?.requirement });
       }
       if (attachmentContext) promptToRun = `${promptToRun}\n\n${attachmentContext}`;
@@ -510,6 +511,8 @@ export class SessionManager {
           dispatchAuthorization: { authority },
           session,
           prompt: msg.text,
+          preparedPrompt: promptToRun,
+          inboundMessageId,
           systemPrompt,
           engineConfig,
           effortLevel,

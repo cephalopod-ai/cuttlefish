@@ -553,7 +553,7 @@ operational readiness for every standing scenario.
 
 - [Versioned run contracts](orchestration/README.md#verified-runs) add opt-in single-worker checks, diff review and dual-lane comparison plus final validation to the live run endpoint and CLI. Legacy execution remains unverified.
 - Admin `POST /api/orchestration/gates/decide` resolves a pending decision against a specific evidence digest. Continuations, CLI output and the orchestration dashboard distinguish execution, verification and human decisions.
-- Fallback handoffs preserve bounded untrusted history and available host evidence. Implementation roles can enable local read-only `exploration`.
+- Fallback handoffs preserve bounded untrusted history and session-specific host evidence. Connector retries retain screened input. Implementation roles can enable local read-only `exploration`.
 - Scheduler statistics, telemetry summary and the dashboard report coverage and outcome cohorts. `scripts/orchestration-contract-digest.mjs` computes an approval digest and `scripts/orchestration-pairs.mjs` runs a provider-free synthetic pilot. Live engines remain unqualified for this pilot.
 
 ### Provider-neutral matrix orchestration dry-runs and observe surfaces

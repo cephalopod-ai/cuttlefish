@@ -23,6 +23,11 @@ process.stdin.on('data', b => chunks.push(b)).on('end', () => {
     if (WebAssembly.Module.imports(module).length) throw Error();
     const fn = new WebAssembly.Instance(module, {}).exports[argv[2]];
     if (typeof fn !== 'function' || fn.length !== 0) throw Error();
+    // JS converts i32, f32 and f64 results to Number. Link the export
+    // against (module (import "m" "f" (func (result i32)))) to require
+    // the exact Wasm signature before comparing the returned value.
+    const signature = new WebAssembly.Module(Buffer.from("0061736d010000000105016000017f020701016d01660000", "hex"));
+    new WebAssembly.Instance(signature, { m: { f: fn } });
     const actual = fn();
     if (!Number.isInteger(actual) || actual !== Number(argv[3])) {
       console.log("expected " + argv[3] + ", got " + (Number.isInteger(actual) ? actual : "non-integer"));

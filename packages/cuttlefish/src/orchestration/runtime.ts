@@ -546,7 +546,9 @@ export class OrchestrationRuntime {
       || this.scheduler.listLeases().some((lease) => lease.state === "running")
       || this.scheduler.listQueue().length > 0
       || this.store.listLiveContinuations(["queued", "dispatching"]).length > 0
-      || this.resumeDispatches.size > 0;
+      || this.resumeDispatches.size > 0
+      // Final lane checks run after the worker leases and continuation end.
+      || this.store.contracts.hasActiveLaneValidation();
   }
 
   getWorktreeOptions(): WorktreeOptions {

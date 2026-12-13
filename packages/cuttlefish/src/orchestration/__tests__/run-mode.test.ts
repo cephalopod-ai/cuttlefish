@@ -176,6 +176,33 @@ describe("runOrchestrationTask", () => {
     } finally { db.close(); vi.unstubAllEnvs(); runtime.close(); }
   }, 25000);
 
+  it("withholds verification when a different provider completes an independent review", async () => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const { updateSession } = await import("../../sessions/registry.js");
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const task = { ...checkedFileTask(repo), mode: "single_worker_with_review",
+      routing: { requiredRoles: ["seniorImplementer", "independentReviewer"] },
+      review: { required: true, maxRevisionPasses: 0, independence: "different_family_required", blockingSeverities: ["critical"] } };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    try {
+      const engine = new RecordingEngine({ severity: "low" });
+      const context = makeContext(runtime, engine);
+      context.emit = (event, payload) => {
+        if (event === "session:completed" && engine.reviewerSawPatchDiff) {
+          updateSession((payload as { sessionId: string }).sessionId, { engine: "fallback" });
+        }
+      };
+      const result = await runOrchestrationTask({ context, task });
+      expect(engine.reviewerSawPatchDiff).toBe(true);
+      expect(result).toMatchObject({ ok: false, verification: { status: "incomplete" },
+        errorSummary: expect.stringMatching(/provider/i) });
+      expect(runtime.getStore().contracts.describe(runtime.listLiveContinuations()[0]).verification.status).toBe("incomplete");
+    } finally { vi.unstubAllEnvs(); runtime.close(); }
+  }, 20000);
+
   it.each(["critical", "low"])("gates validation on a patch-bound independent review with a %s finding", async severity => {
     const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
     const repo = path.join(tmpHome, "repo");
@@ -197,18 +224,20 @@ describe("runOrchestrationTask", () => {
     } finally { vi.unstubAllEnvs(); runtime.close(); }
   }, 20000);
 
-  it.each(["approve", "reject", "defer", "revise", "shutdown"])("binds a human decision to one pending patch, %s", async choice => {
+  it.each(["approve", "reject", "defer", "revise", "shutdown", "lost evidence", "with checks"])("binds a human decision to one pending patch, %s", async choice => {
     const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
     const repo = path.join(tmpHome, "repo");
     initGitRepo(repo);
-    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+    const dbPath = path.join(tmpHome, "gate.db");
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath, startReaper: false,
       worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
     const task = { schemaVersion: "1", mode: "single_worker", taskId: "human", coordinatorId: "coord", cwd: repo,
       routing: { requiredRoles: ["seniorImplementer"] }, prompt: "Implement", sourceDriftPolicy: "block",
       completionPolicy: "human_acceptance", humanGates: [{ id: "accept", reason: "review", afterStage: "implement", allowedDecisions: ["approve", "defer", "reject", "revise"] }] };
-    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    const gated = choice === "with checks" ? { ...checkedFileTask(repo), humanGates: task.humanGates } : task;
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(gated)));
     try {
-      const pending = runOrchestrationTask({ context: makeContext(runtime, new RecordingEngine()), task });
+      const pending = runOrchestrationTask({ context: makeContext(runtime, new RecordingEngine()), task: gated });
       const contracts = runtime.getStore().contracts;
       const view = () => {
         const [row] = runtime.listLiveContinuations();
@@ -224,6 +253,25 @@ describe("runOrchestrationTask", () => {
         expect(contracts.decide(late)).toBe(false);
         await interrupted;
         expect(runtime.listLiveContinuations()[0].state).toBe("failed");
+        return;
+      }
+      if (choice === "lost evidence" || choice === "with checks") {
+        const approval = { ...view(), decision: "approve" };
+        if (choice === "lost evidence") {
+          const Database = (await import("better-sqlite3")).default;
+          const db = new Database(dbPath);
+          try {
+            db.prepare("UPDATE run_evidence SET retention_expires_at='2000-01-01'").run();
+            expect.soft(contracts.decide(approval)).toBe(false);
+            db.prepare("UPDATE run_evidence SET retention_expires_at=NULL").run();
+            expect.soft(contracts.decide(approval)).toBe(true);
+            db.prepare("DELETE FROM run_evidence").run();
+          } finally { db.close(); }
+          expect(await pending).toMatchObject({ ok: false, verification: { status: "incomplete" } });
+        } else {
+          expect(contracts.decide(approval)).toBe(true);
+          expect(await pending).toMatchObject({ ok: true, human: "approve", verification: { status: "passed" } });
+        }
         return;
       }
       expect(contracts.decide({ ...view(), evidence: "stale" })).toBe(false);
