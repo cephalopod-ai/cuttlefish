@@ -43,6 +43,7 @@ export function buildContextPacket(request: ContextBuildRequest): ContextPacket 
       strategy,
       estimatedTokensBefore: selection.estimatedTokensBefore,
       estimatedTokensAfter,
+      ...(mode === "shadow" && managedEngine ? { projectedSavingsTokens: Math.max(0, selection.estimatedTokensBefore - selection.estimatedTokensAfter) } : {}),
       contextLimit: budget.contextLimit,
       reservedResponseTokens: budget.reservedResponseTokens,
       safetyMarginTokens: budget.safetyMarginTokens,

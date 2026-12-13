@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { selectDualLaneWinner } from "../../orchestration/dual-lane.js";
-import { applyDualLaneWinner, listArtifactContents } from "../../orchestration/artifacts.js";
+import { applyAndValidateWinner, listArtifactContents } from "../../orchestration/artifacts.js";
 import { listDualLaneManifests } from "../../orchestration/dual-lane-state.js";
 import type { IncomingMessage as HttpRequest, ServerResponse } from "node:http";
 import { ActiveTaskError } from "../../orchestration/runtime.js";
@@ -48,6 +48,7 @@ const ROUTES = new Set([
   "/api/orchestration/dual-lane/apply",
   "/api/orchestration/recovery/requeue",
   "/api/orchestration/run",
+  "/api/orchestration/gates/decide",
 ]);
 
 export async function handleOrchestrationRoutes(
@@ -226,7 +227,10 @@ export async function handleOrchestrationRoutes(
       json(res, { error: "taskId, coordinatorId, and winnerLane are required" }, 400);
       return true;
     }
+    if (context.orchestration?.runtime?.getStore().getLiveContinuation(body.taskId, body.coordinatorId)?.task.contractId
+      && !requireOrchestrationMutationAuth(req, res, context, true)) return true;
     const result = selectDualLaneWinner({
+      store: context.orchestration?.runtime?.getStore(),
       taskId: body.taskId,
       coordinatorId: body.coordinatorId,
       winnerLane: body.winnerLane,
@@ -261,7 +265,9 @@ export async function handleOrchestrationRoutes(
     }
     const store = context.orchestration?.runtime?.getStore() ?? openFallbackStore(context);
     try {
-      const result = applyDualLaneWinner({
+      if (store.getLiveContinuation(body.taskId, body.coordinatorId)?.task.contractId
+        && !requireOrchestrationMutationAuth(req, res, context, true)) return true;
+      const result = await applyAndValidateWinner({
         taskId: body.taskId,
         coordinatorId: body.coordinatorId,
         winnerLane: body.winnerLane,
@@ -302,7 +308,14 @@ export async function handleOrchestrationRoutes(
       json(res, { error: "taskId and coordinatorId are required" }, 400);
       return true;
     }
-    const result = await runtime.retryFailedLiveContinuation(body.taskId, body.coordinatorId);
+    if (runtime.getLiveContinuation?.(body.taskId, body.coordinatorId)?.task.contractId
+      && !requireOrchestrationMutationAuth(req, res, context, true)) return true;
+    let result;
+    try { result = await runtime.retryFailedLiveContinuation(body.taskId, body.coordinatorId); }
+    catch (error) {
+      json(res, { error: String(error) }, 409);
+      return true;
+    }
     if (!result.ok) {
       json(res, { error: result.message }, result.reason === "not_found" ? 404 : 409);
       return true;
@@ -342,6 +355,15 @@ export async function handleOrchestrationRoutes(
     json(res, result, 202);
     return true;
   }
+  if (pathname === "/api/orchestration/gates/decide") {
+    const runtime = requireLiveRuntime(method, res, context);
+    if (!runtime || !req || !requireOrchestrationMutationAuth(req, res, context, true)) return true;
+    const parsed = await readJsonBody(req, res);
+    if (!parsed.ok) return true;
+    const ok = runtime.getStore().contracts.decide(parsed.body);
+    json(res, { ok }, ok ? 200 : 409);
+    return true;
+  }
   if (pathname === "/api/orchestration/run") {
     if (method !== "POST") {
       json(res, { error: "Method not allowed" }, 405);
@@ -360,9 +382,11 @@ export async function handleOrchestrationRoutes(
     if (!parsed.ok) return true;
     const body = parsed.body as { mode?: unknown; task?: unknown } | null;
     try {
+      if (body?.task && typeof body.task === "object" && "schemaVersion" in body.task
+        && !requireOrchestrationMutationAuth(req, res, context, true)) return true;
       const result = await runOrchestrationTask({
         context,
-        mode: typeof body?.mode === "string" ? liveRunModeSchema.parse(body.mode) : undefined,
+        mode: body?.mode === undefined ? undefined : liveRunModeSchema.parse(body.mode),
         task: body?.task,
       });
       json(res, result, result.ok ? 200 : (result.state === "failed" ? 500 : 409));
@@ -391,7 +415,7 @@ export async function handleOrchestrationRoutes(
       json(res, {
         maxBytes: DASHBOARD_TELEMETRY_MAX_BYTES,
         maxRecords: DASHBOARD_TELEMETRY_MAX_RECORDS,
-        summary: summarizeOrchestrationTelemetry(read),
+        summary: summarizeOrchestrationTelemetry(read, runtime?.getStore?.().contracts?.outcomes()),
       });
       return true;
     }
@@ -415,7 +439,7 @@ export async function handleOrchestrationRoutes(
     }
     if (pathname === "/api/orchestration/dual-lane") {
       json(res, {
-        manifests: listDualLaneManifests(context.orchestration?.dualLaneStateDir).map(summarizeDualLaneManifest),
+        manifests: listDualLaneManifests(context.orchestration?.dualLaneStateDir).map(manifest => summarizeDualLaneManifest(manifest, runtime)),
       });
       return true;
     }
@@ -445,7 +469,7 @@ export async function handleOrchestrationRoutes(
       if (pathname === "/api/orchestration/workers") json(res, { workers: runtime.listWorkers() });
       else if (pathname === "/api/orchestration/leases") json(res, { leases: runtime.listLeases() });
       else if (pathname === "/api/orchestration/queue") json(res, { queue: runtime.listQueue(), pauses: runtime.listTaskPauses() });
-      else if (pathname === "/api/orchestration/continuations") json(res, { continuations: runtime.listLiveContinuations() });
+      else if (pathname === "/api/orchestration/continuations") json(res, { continuations: runtime.listLiveContinuations().map(row => runtime.getStore().contracts.describe(row)) });
       else if (pathname === "/api/orchestration/holds") json(res, { holds: runtime.listHolds({ includeInactive: true }) });
       else json(res, { allocations: runtime.listAllocations() });
       return true;
@@ -474,7 +498,7 @@ export async function handleOrchestrationRoutes(
     if (pathname === "/api/orchestration/continuations") {
       const store = OrchestrationStore.open(dbPath);
       try {
-        json(res, { continuations: store.listLiveContinuations() });
+        json(res, { continuations: store.listLiveContinuations().map(row => store.contracts.describe(row)) });
       } finally {
         store.close();
       }
@@ -510,7 +534,7 @@ export async function handleOrchestrationRoutes(
   }
 }
 
-function requireOrchestrationMutationAuth(req: HttpRequest, res: ServerResponse, context: ApiContext): boolean {
+function requireOrchestrationMutationAuth(req: HttpRequest, res: ServerResponse, context: ApiContext, operator = false): boolean {
   if (!isSameOriginOrLocal(req)) {
     json(res, { error: "Origin not allowed" }, 403);
     return false;
@@ -520,6 +544,10 @@ function requireOrchestrationMutationAuth(req: HttpRequest, res: ServerResponse,
     return false;
   }
   const auth = authenticateGatewayRequest(req, context.gatewayAuthToken, context.cuttlefishHome ?? CUTTLEFISH_HOME);
+  if (operator && auth.ok && auth.principal?.kind !== "admin") {
+    json(res, { error: "Operator authorization required" }, 403);
+    return false;
+  }
   if (!auth.ok) {
     json(res, { error: auth.reason || "Unauthorized" }, 401);
     return false;
@@ -643,7 +671,7 @@ function openFallbackStore(context: ApiContext): OrchestrationStore {
 
 type DualLaneManifestSummaryInput = ReturnType<typeof listDualLaneManifests>[number];
 
-function summarizeDualLaneManifest(manifest: DualLaneManifestSummaryInput) {
+function summarizeDualLaneManifest(manifest: DualLaneManifestSummaryInput, runtime?: OrchestrationRuntime) {
   return {
     taskId: manifest.taskId,
     coordinatorId: manifest.coordinatorId,
@@ -656,6 +684,9 @@ function summarizeDualLaneManifest(manifest: DualLaneManifestSummaryInput) {
     pendingApply: manifest.pendingApply ?? null,
     cleanupPending: manifest.cleanupPending ?? false,
     appliedAttemptId: manifest.appliedAttemptId ?? null,
+    finalVerification: manifest.contractId && manifest.appliedAttemptId
+      ? runtime?.getStore().contracts.laneVerification(manifest.contractId, manifest.taskId, manifest.coordinatorId) ?? { status: "unknown" }
+      : undefined,
     lanes: manifest.lanes.map((lane) => ({
       id: lane.id,
       role: lane.role,
@@ -679,6 +710,7 @@ function summarizeDualLaneManifest(manifest: DualLaneManifestSummaryInput) {
       generatedAt: manifest.comparisonReport.generatedAt,
       laneSummaries: manifest.comparisonReport.laneSummaries.map((summary) => ({
         laneId: summary.laneId,
+        checks: summary.checks,
         changedFiles: summary.changedFiles,
         addedLines: summary.addedLines,
         removedLines: summary.removedLines,

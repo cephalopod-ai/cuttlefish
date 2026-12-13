@@ -357,7 +357,7 @@ function Overview({ data, failedContinuations, selectableRuns, actionKey, onStop
         <Metric label="Dual-lane choices" value={selectableRuns} tone={selectableRuns ? "warn" : undefined} icon={<GitBranch size={16} />} />
         <Metric label="Worktrees" value={data.worktrees.length} icon={<GitBranch size={16} />} />
         <Metric label="Telemetry runs" value={data.telemetry.summary.totals.count} />
-        <Metric label="Recorded cost" value={`$${totalCost.toFixed(3)}`} />
+        <Metric label="Recorded cost" value={data.telemetry.summary.totals.costSamples === 0 ? "Unknown" : `$${totalCost.toFixed(3)}`} />
       </div>
       <Section title="Running leases" count={runningLeases.length}>
         <RunningLeaseList leases={runningLeases} actionKey={actionKey} onStopLease={onStopLease} />
@@ -436,6 +436,12 @@ function ContinuationList({ continuations, actionKey, onRetry }: {
               <div className="font-[var(--weight-semibold)] text-[var(--text-primary)] truncate">{entry.taskId}</div>
               <div className="text-[length:var(--text-caption1)] text-[var(--text-tertiary)] truncate">
                 {entry.coordinatorId} - {entry.mode} - updated {formatDate(entry.updatedAt)}
+              </div>
+              <div className="text-[length:var(--text-caption1)]">
+                Execution {entry.execution ?? "unknown"} · Verification {entry.verification?.status ?? "unverified"} · Human {entry.human ?? "unknown"}
+                {entry.verification?.patch && <code className="block break-all">{entry.verification.patch}</code>}
+                {entry.verification?.reason && <div>{entry.verification.reason}</div>}
+                {entry.verification?.checks?.map(check => <div key={check.id}>{check.id} · {check.status} · {check.diagnostic}</div>)}
               </div>
               {entry.lastError && <div className="text-[length:var(--text-caption1)] text-[var(--system-red)] truncate">{entry.lastError}</div>}
             </div>
@@ -581,6 +587,9 @@ function DualLaneList({ runs, actionKey, onSelect, onApply, onArtifact }: {
               <div className="text-[length:var(--text-caption1)] text-[var(--text-tertiary)]">
                 {run.coordinatorId} - {run.lanes.map((lane) => `${lane.id}:${lane.sessionStatus}`).join(" / ")}
               </div>
+              {run.comparisonReport.laneSummaries.map(lane => lane.checks?.map(check =>
+                <div key={lane.laneId + check.id}>{lane.laneId} · {check.id} · {check.status} · {check.diagnostic}</div>))}
+              {run.appliedAttemptId && <div>Applied · Final verification {run.finalVerification?.status ?? "unknown"}</div>}
               {run.comparisonReport.majorDifferences.length > 0 && (
                 <div className="text-[length:var(--text-caption1)] text-[var(--text-secondary)] truncate">
                   {run.comparisonReport.majorDifferences.join("; ")}
@@ -600,7 +609,7 @@ function DualLaneList({ runs, actionKey, onSelect, onApply, onArtifact }: {
                     Select {lane.id}
                   </button>
                   <button
-                    disabled={run.state !== "selected" || run.selectedLane !== lane.id || actionKey === `apply:${run.taskId}:${run.coordinatorId}:${lane.id}`}
+                    disabled={!!run.appliedAttemptId || run.state !== "selected" || run.selectedLane !== lane.id || actionKey === `apply:${run.taskId}:${run.coordinatorId}:${lane.id}`}
                     title={run.state === "selected" && run.selectedLane === lane.id
                       ? `Apply selected ${lane.id} winner as unstaged base repo changes`
                       : "Select a winner before applying it"}
@@ -673,7 +682,7 @@ const TELEMETRY_COLUMNS: DataTableColumn<TelemetryProviderRow>[] = [
   { key: "provider", label: "Provider", render: (r) => r.provider, sortValue: (r) => r.provider, required: true },
   { key: "runs", label: "Runs", render: (r) => r.bucket.count, sortValue: (r) => r.bucket.count, align: "right" },
   { key: "score", label: "Score", render: (r) => r.bucket.score, sortValue: (r) => r.bucket.score, align: "right" },
-  { key: "cost", label: "Cost", render: (r) => `$${r.bucket.totalCost.toFixed(3)}`, sortValue: (r) => r.bucket.totalCost, align: "right" },
+  { key: "cost", label: "Cost", render: (r) => r.bucket.costSamples === 0 ? "Unknown" : `$${r.bucket.totalCost.toFixed(3)}`, sortValue: (r) => r.bucket.totalCost, align: "right" },
   {
     key: "failures",
     label: "Failures",
@@ -700,8 +709,19 @@ function Telemetry({
   return (
     <Section title="Telemetry summary" count={summary.totals.count}>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-[var(--space-3)] mb-[var(--space-3)]">
-        <Metric label="Runs" value={summary.totals.count} />
-        <Metric label="Cost" value={`$${summary.totals.totalCost.toFixed(3)}`} />
+        <Metric label="Role turns" value={summary.totals.count} />
+        <Metric label="Verification coverage" value={`${summary.totals.conclusive ?? 0}/${summary.totals.eligible ?? 0}`} />
+        <Metric label="Verified passes" value={summary.totals.verified ?? 0} />
+        <Metric label="First-pass resolution" value={`${summary.totals.firstResolved ?? 0}/${summary.totals.firstSubmitted ?? 0}`} />
+        <Metric label="Unknown outcomes" value={summary.totals.unknown ?? 0} />
+        <Metric label="Rework" value={summary.totals.rework ?? 0} />
+        <Metric label="Input tokens" value={summary.totals.inputSamples ? summary.totals.inputTokens ?? 0 : "Unknown"} />
+        <Metric label="Output tokens" value={summary.totals.outputSamples ? summary.totals.outputTokens ?? 0 : "Unknown"} />
+        <Metric label="Cost" value={summary.totals.costSamples === 0 ? "Unknown" : `$${summary.totals.totalCost.toFixed(3)}`} />
+        <Metric label="Review blockers" value={summary.totals.reviewBlockers} />
+        <Metric label="Regressions" value={summary.totals.regressionSamples ? summary.totals.regressions : "Unknown"} />
+        <Metric label="Avg end to end" value={summary.totals.endToEndSamples && summary.totals.totalEndToEndMs != null
+          ? `${Math.round(summary.totals.totalEndToEndMs / summary.totals.endToEndSamples)}ms` : "Unknown"} />
         <Metric label="Avg latency" value={summary.totals.avgLatencyMs === null ? "-" : `${summary.totals.avgLatencyMs}ms`} />
         <Metric label="Skipped lines" value={summary.skippedLines} tone={summary.skippedLines ? "warn" : undefined} />
       </div>
@@ -713,6 +733,17 @@ function Telemetry({
         onSortChange={onSortChange}
         emptyState={<EmptyState title="No telemetry records." />}
       />
+      {summary.byCohort && Object.keys(summary.byCohort).length > 0 && (
+        <details className="mt-4 text-sm">
+          <summary>Results by role, task, engine, model, strategy, source and policy</summary>
+          {Object.entries(summary.byCohort).map(([key, bucket]) => (
+            <div className="py-2 break-all" key={key}>
+              <div className="font-mono text-xs">{key}</div>
+              {bucket.count} turns · {bucket.conclusive}/{bucket.eligible} checked · {bucket.verified} passed · {bucket.rework} rework
+            </div>
+          ))}
+        </details>
+      )}
     </Section>
   )
 }

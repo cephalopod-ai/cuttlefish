@@ -12,6 +12,8 @@ export const DUAL_LANE_STATE_DIR = path.join(TMP_DIR, "orchestration-dual-lane")
 export type DualLaneState = "selection_required" | "selected" | "failed";
 
 export interface DualLaneManifest {
+  contractId?: string;
+  finalVerification?: import("./contracts/verification.js").Verification;
   taskId: string;
   coordinatorId: string;
   state: DualLaneState;
@@ -69,6 +71,7 @@ export interface DualLaneComparisonReport {
   generatedAt: string;
   laneSummaries: Array<{
     laneId: "openai" | "anthropic";
+    checks?: import("./contracts/checks.js").CheckObservation[];
     changedFiles: string[];
     addedLines: number;
     removedLines: number;

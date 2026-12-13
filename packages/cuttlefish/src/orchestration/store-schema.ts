@@ -7,7 +7,7 @@ import { writeRecoveryManifest } from "./store-recovery.js";
 import { DEFAULT_LEASE_DURATION_MS, type TelemetryEvent } from "./types.js";
 import { setMeta } from "./store-utils.js";
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 export const NEXT_SEQ_META_KEY = "scheduler_next_seq";
 export const QUEUE_PAUSE_META_KEY = "queue_pause";
 export const SCHEMA_VERSION_META_KEY = "schema_version";
@@ -204,6 +204,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_run_contracts_task_rev ON run_contracts (t
 CREATE INDEX IF NOT EXISTS idx_run_contracts_phase ON run_contracts (phase, updated_at);
 CREATE INDEX IF NOT EXISTS idx_run_contracts_projection_pending ON run_contracts (projection_pending, updated_at);
 CREATE INDEX IF NOT EXISTS idx_run_contracts_run ON run_contracts (run_id);
+
+-- Separate from task_json so losing a contract reference cannot downgrade a job.
+CREATE TABLE IF NOT EXISTS live_contract_bindings (
+  task_id TEXT NOT NULL, coordinator_id TEXT NOT NULL,
+  contract_id TEXT NOT NULL REFERENCES run_contracts(contract_id),
+  payload_sha256 TEXT NOT NULL,
+  PRIMARY KEY(task_id, coordinator_id)
+);
 
 CREATE TABLE IF NOT EXISTS run_stages (
   stage_id TEXT PRIMARY KEY,

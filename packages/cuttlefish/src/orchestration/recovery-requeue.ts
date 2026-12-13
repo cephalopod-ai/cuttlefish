@@ -68,6 +68,10 @@ export function requeueRecoveredContinuation(opts: {
     if (rows.length === 0) return { ok: false, reason: "continuation_not_found", message: `no recovered continuation for ${opts.taskId}` };
     const nowIso = (opts.now?.() ?? new Date()).toISOString();
     const continuation = rowToContinuation(rows[0], nowIso);
+    if (continuation.task.contractId || (hasTable(db, "live_contract_bindings")
+      && db.prepare("SELECT 1 FROM live_contract_bindings WHERE task_id=? AND coordinator_id=?").get(opts.taskId, opts.coordinatorId))) {
+      throw Error("Cannot transfer contract authority from quarantine. Submit a fresh reviewed contract.");
+    }
     const holds = stageRecoveredHolds(db, continuation.taskId, continuation.coordinatorId, nowIso);
     const request = buildContinuationRequest(continuation, opts.config);
     const queueItem: QueueItem = {

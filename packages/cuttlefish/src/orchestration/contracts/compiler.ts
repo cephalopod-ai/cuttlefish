@@ -76,6 +76,14 @@ export function compileStageGraph(contract: RunContractV1): StageGraphV1 {
     includedKeys.add(gate.id);
   }
 
+  // A gate is a barrier on outgoing dependencies, not a parallel leaf.
+  for (const gate of contract.humanGates) {
+    for (const stage of included) {
+      if (stage.dependsOn.includes(gate.afterStage) && !contract.humanGates.some(g => g.id === stage.id)) {
+        stage.dependsOn.push(gate.id);
+      }
+    }
+  }
   assertDependenciesResolve(included);
   assertAcyclic(included);
   assertSuccessCriteriaReferenceRequiredStages(contract, included);

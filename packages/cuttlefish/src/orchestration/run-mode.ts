@@ -1,3 +1,10 @@
+import { registerHandoff } from "../sessions/handoff.js";
+import { explore, explorationHint } from "./exploration.js";
+import { reviewInstructions } from "./contracts/gates.js";
+import { patchDigest } from "./lane-selection.js";
+import { parseAdmission } from "./contracts/admission.js";
+import type { ContractAttempt } from "./contracts/attempt.js";
+import type { Verification } from "./contracts/verification.js";
 import { saveImplementationPatch } from "./artifacts.js";
 import { z } from "zod";
 import { createSession, getSession, insertMessage, updateSession } from "../sessions/registry.js";
@@ -75,11 +82,11 @@ export interface RunAllocatedOrchestrationTaskOptions {
   reviewPolicy: ReviewPolicySummary;
 }
 
-export type OrchestrationRunTaskResult =
+export type OrchestrationRunTaskResult = { verification?: Verification; execution?: string; human?: string } & (
   | { ok: false; state: "blocked_resource"; mode: LiveRunMode; queueItem: QueueItem; reviewPolicy: ReviewPolicySummary }
   | { ok: false; state: "failed"; mode: LiveRunMode; allocation: Allocation; sessions: OrchestrationRunSession[]; reviewPolicy: ReviewPolicySummary; errorSummary: string }
   | { ok: true; state: "completed"; mode: LiveRunMode; allocation: Allocation; sessions: OrchestrationRunSession[]; reviewPolicy: ReviewPolicySummary }
-  | import("./dual-lane.js").DualLaneRunResult;
+  | import("./dual-lane.js").DualLaneRunResult);
 
 export interface OrchestrationRunSession {
   sessionId: string;
@@ -108,6 +115,9 @@ export type OrchestrationLeaseWorkspace =
   | { mode: "review_bundle"; cwd: string; bundle: ReviewBundleHandle; worktreePath?: string };
 
 interface CapturedCompletion {
+  input?: number;
+  output?: number;
+  resolvedModel?: string;
   cost?: number;
   durationMs?: number;
   error?: unknown;
@@ -124,12 +134,15 @@ export async function runOrchestrationTask(opts: RunOrchestrationTaskOptions): P
   const runtime = opts.context.orchestration?.runtime;
   if (!runtime) throw new Error("orchestration runtime is not enabled");
 
-  const parsed = liveRunTaskSchema.parse(opts.task);
+  const admission = parseAdmission(opts.task, opts.mode, runtime.config);
+  const parsed = liveRunTaskSchema.parse(admission?.payload ?? opts.task);
   const mode = opts.mode ?? liveRunModeSchema.parse(parsed.mode);
   const task = normalizeTaskPayload(parsed, opts.context);
   if (mode === "dual_lane") {
     const { runDualLaneTask } = await import("./dual-lane.js");
-    return runDualLaneTask({ context: opts.context, task });
+    const result = await runDualLaneTask({ context: opts.context, task, admission });
+    return { verification: { status: admission ? "incomplete" : "unverified" },
+      human: result.ok ? "pending" : "unknown", execution: result.ok ? "completed" : result.state, ...result };
   }
   const brief = buildCoordinatorTaskBrief({
     taskId: task.taskId,
@@ -142,9 +155,9 @@ export async function runOrchestrationTask(opts: RunOrchestrationTaskOptions): P
     leaseDurationMs: task.leaseDurationMs,
     mode: mode as CoordinatorMode,
   }, runtime.config);
-  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(brief.request, { mode, task });
+  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(brief.request, { mode, task, admission });
   if (!allocationResult.ok) {
-    return { ok: false, state: "blocked_resource", mode, queueItem: allocationResult.queueItem, reviewPolicy: allocationResult.reviewPolicy };
+    return { ok: false, state: "blocked_resource", execution: "queued", human: "unknown", verification: { status: admission ? "incomplete" : "unverified" }, mode, queueItem: allocationResult.queueItem, reviewPolicy: allocationResult.reviewPolicy };
   }
 
   const allocationId = allocationResult.allocation.allocationId;
@@ -183,6 +196,8 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
   const runtime = opts.context.orchestration?.runtime;
   if (!runtime) throw new Error("orchestration runtime is not enabled");
 
+  let attempt: ContractAttempt | undefined;
+  let verification: Verification = { status: "unverified" };
   let runId: string;
   try {
     const owner = runtime.getLiveContinuation(opts.task.taskId, opts.task.coordinatorId);
@@ -207,6 +222,8 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
   const reviewBundles: ReviewBundleHandle[] = [];
 
   try {
+    attempt = runtime.getStore().contracts.start(opts.task, opts.mode, opts.allocation.allocationId, runId);
+    if (attempt && opts.allocation.leases.length !== (attempt.bound.contract.review ? 2 : 1)) throw Error("Invalid contract allocation");
     const baseCwd = resolveTaskBaseCwd(opts.task.cwd, opts.context.getConfig());
     const roleDefinitions = new Map(runtime.config.roles.map((role) => [role.id, role]));
     const reviewPolicyByRole = new Map(opts.reviewPolicy.explanations.map((explanation) => [explanation.role, explanation]));
@@ -215,6 +232,7 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
       const worker = requireWorker(runtime.listWorkers(), lease.workerId);
       const role = roleDefinitions.get(lease.role);
       let implementation: ImplementationWorkspace | undefined;
+      let started = false;
       try {
         const workspace = prepareLeaseWorkspace({
           baseCwd,
@@ -230,15 +248,28 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           implementation = implementationWorkspace = workspace;
           if (workspace.mode === "shared") workspace.base = beginWorkspaceReview(workspace.cwd, opts.context.getConfig());
         }
+        if (attempt && (lease.role !== opts.task.requiredRoles?.[sessions.length]
+          || !opts.task.allowedWorkerIds?.includes(worker.id)
+          || (sessions.length && workspace.mode !== "review_bundle"))) throw Error("Unexpected contract allocation");
+        if (attempt && sessions.length === 0) {
+          if (workspace.mode !== "implementation_worktree" || !opts.task.allowedWorkerIds?.includes(worker.id)) {
+            throw Error("Verification requires an authorized isolated workspace");
+          }
+          attempt.prepare(workspace.handle, runtime.config);
+        }
         if (workspace.mode === "implementation_worktree") retainWorktreeOutput(workspace.handle, runId);
+        started = true;
         const session = await runOrchestrationLeaseTurn({
           context: opts.context,
           mode: opts.mode,
+          contract: attempt?.bound,
           lease,
           worker,
           workspace,
           reviewPolicy: reviewPolicyByRole.get(lease.role),
-          prompt: promptForRole(opts.task.prompt, lease.role, role),
+          prompt: promptForRole(opts.task.prompt, lease.role, role)
+            + (attempt && workspace.mode === "review_bundle" && implementationWorkspace?.frozenPatch
+              ? "\n" + reviewInstructions(patchDigest(implementationWorkspace.frozenPatch)) : ""),
           title: opts.task.title,
           model: opts.task.model,
           effortLevel: opts.task.effortLevel,
@@ -259,12 +290,26 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           }
         }
         sessions.push(session);
+        if (attempt && implementationWorkspace?.mode === "implementation_worktree" && sessions.length === opts.allocation.leases.length
+          && !orchestrationSessionFailed(session)) {
+          verification = await attempt.validate(runtime.config, implementationWorkspace.handle, implementationWorkspace.frozenPatch!,
+            sessions[0].patchPath!, sessions[0], sessions[1]);
+          if (verification.status !== "passed" && verification.status !== "unverified") {
+            const failed = verification.checks?.find(check => check.status !== "passed");
+            const errorSummary = "Validation " + verification.status + " · Patch retained · "
+              + (verification.reason ?? (failed ? failed.id + ": " + failed.diagnostic : "Evidence incomplete"));
+            finalizeOrchestrationRunFailed(runId, errorSummary);
+            return { ok: false, state: "failed", mode: opts.mode, allocation: opts.allocation, sessions,
+              reviewPolicy: opts.reviewPolicy, errorSummary, execution: "completed", verification, human: verification.human ?? "unknown" };
+          }
+        }
         if (orchestrationSessionFailed(session)) {
+          attempt?.interrupt();
           const errorSummary = `${lease.role} failed: ${session.error ?? session.status}`;
           finalizeOrchestrationRunFailed(runId, errorSummary);
           return {
             ok: false,
-            state: "failed",
+            state: "failed", execution: "failed", human: "unknown", verification: { status: attempt ? "incomplete" : "unverified" },
             mode: opts.mode,
             allocation: opts.allocation,
             sessions,
@@ -275,7 +320,7 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
       } catch (err) {
         // A thrown adapter may already have produced work, even without a
         // completion receipt. Do not discard the only recoverable copy.
-        if (implementation?.mode === "implementation_worktree" && implementation.frozenPatch === undefined) {
+        if (started && implementation?.mode === "implementation_worktree" && implementation.frozenPatch === undefined) {
           const handle = implementation.handle;
           laneWorktrees.delete(handle.lane);
           logger.warn(`Retained interrupted implementation at ${handle.path}`);
@@ -287,11 +332,16 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
       }
     }
   } catch (err) {
+    try { attempt?.interrupt(); } catch (lost) { logger.warn("Contract claim lost: " + String(lost)); }
     // Setup and dispatch exceptions are terminal failures too, even when no
     // role session was created to report an error result.
     finalizeOrchestrationRunFailed(runId, err instanceof Error ? err.message : String(err));
     throw err;
   } finally {
+    if (attempt) {
+      try { runtime.getStore().contracts.projectPending(); }
+      catch (error) { logger.warn("Contract projection deferred: " + String(error)); }
+    }
     for (const bundle of reviewBundles) {
       try {
         cleanupReviewBundle(bundle);
@@ -313,10 +363,10 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
     }
   }
 
-  finalizeOrchestrationRunCompleted(runId);
+  if (!attempt) finalizeOrchestrationRunCompleted(runId);
   return {
     ok: true,
-    state: "completed",
+    state: "completed", execution: "completed", verification, human: verification.human ?? "unknown",
     mode: opts.mode,
     allocation: opts.allocation,
     sessions,
@@ -329,6 +379,7 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
  * session settled cleanly, sent a completion event and still held a valid lease.
  */
 export async function runOrchestrationLeaseTurn(opts: {
+  contract?: import("./contracts/store.js").BoundContract;
   context: ApiContext;
   mode: LiveRunMode;
   lease: Lease;
@@ -354,6 +405,11 @@ export async function runOrchestrationLeaseTurn(opts: {
   const engine = resolveWorkerEngine(opts.context, opts.worker);
   if (!engine) throw new Error(`engine for worker provider ${opts.worker.provider} is not available`);
 
+  const hint = opts.workspace.mode === "implementation_worktree"
+    ? explorationHint(opts.workspace.cwd, opts.prompt, runtime.config.roles.find(r => r.id === opts.lease.role),
+        engine.executionCapabilities?.readOnly === true && opts.worker.tools.includes("filesystem"))
+    : "";
+  const prompt = opts.prompt + hint;
   const sessionKey = `orchestration:${opts.lease.taskId}:${opts.lease.role}:${opts.lease.leaseId}`;
   const transportMeta = toLeaseTransportMeta({
     leaseId: opts.lease.leaseId,
@@ -389,22 +445,33 @@ export async function runOrchestrationLeaseTurn(opts: {
     effortLevel: opts.effortLevel,
     cwd: opts.workspace.cwd,
     title: opts.title ?? `${opts.lease.taskId} ${opts.lease.role}`,
-    prompt: opts.prompt,
+    prompt,
   });
 
-  insertMessage(session.id, "user", opts.prompt);
+  insertMessage(session.id, "user", prompt);
   updateSession(session.id, { status: "running", lastActivity: new Date().toISOString(), lastError: null });
 
+  const clearHandoff = registerHandoff(session.id, () => {
+    const workspace = opts.workspace;
+    if (workspace.mode !== "implementation_worktree" || !opts.contract
+      || !runtime.validateLeaseForWorker(opts.worker.id, opts.lease.leaseId, opts.lease.taskId, opts.lease.coordinatorId).ok) return;
+    const scope = hint && runtime.config.roles.find(r => r.id === opts.lease.role)?.exploration;
+    const source = opts.contract.digest;
+    const patch = patchDigest(patchWorktree(workspace.handle));
+    const ranges = scope ? explore(workspace.cwd, opts.prompt, scope).slice(0, 5)
+      .map(({ file, start, end, revision }) => ({ file, start, end, revision: source, fileHash: revision })) : [];
+    return { source, patch, ranges, checks: [], expires: Date.now() + 30000 };
+  });
   let completion: CapturedCompletion | undefined;
   const telemetryContext = contextWithCompletionCapture(opts.context, session.id, (payload) => {
-    completion = payload;
+    if (!completion || payload.error) completion = payload;
   });
   let dispatchError: unknown;
   let outcomeError: string | null = null;
 
   try {
     const dispatch = opts.dispatch ?? (await resolveDefaultWebSessionDispatcher());
-    await dispatch(session, opts.prompt, engine, opts.context.getConfig(), telemetryContext);
+    await dispatch(session, prompt, engine, opts.context.getConfig(), telemetryContext);
     const settled = getSession(session.id);
     const receipt = completion as CapturedCompletion | undefined;
     if (!settled || settled.executionBoundary?.cancelled || settled.status !== "idle"
@@ -415,6 +482,7 @@ export async function runOrchestrationLeaseTurn(opts: {
     dispatchError = err;
     throw err;
   } finally {
+    clearHandoff();
     try {
       runtime.releaseLease(opts.lease.leaseId, opts.lease.coordinatorId);
     } catch (err) {
@@ -429,10 +497,13 @@ export async function runOrchestrationLeaseTurn(opts: {
       model: completed?.model ?? opts.model ?? null,
       mode: opts.mode,
       source: "orchestration",
+      taskClass: opts.contract?.contract.taskClass,
+      strategy: hint ? "exploration" : opts.mode,
       status: completed?.status ?? "interrupted",
       error: completed?.lastError ?? outcomeError ?? completion?.error ?? dispatchError ?? null,
       completion,
-      tokens: completed?.lastContextTokens ?? null,
+      contextTokens: completed?.lastContextTokens ?? null,
+      effectiveEngine: completed?.engine ?? opts.worker.provider,
     }));
   }
 
@@ -468,7 +539,11 @@ function contextWithCompletionCapture(
       if (event === "session:completed" && payload && typeof payload === "object" && !Array.isArray(payload)) {
         const record = payload as Record<string, unknown>;
         if (record.sessionId === sessionId) {
+          const usage = record.tokenUsage as { inputTokens?: number; outputTokens?: number } | undefined;
           capture({
+            input: usage?.inputTokens,
+            output: usage?.outputTokens,
+            resolvedModel: typeof record.resolvedModel === "string" ? record.resolvedModel : undefined,
             cost: typeof record.cost === "number" ? record.cost : undefined,
             durationMs: typeof record.durationMs === "number" ? record.durationMs : undefined,
             error: record.preempted ? "Role preempted" : record.error,
@@ -491,7 +566,10 @@ function buildRunTelemetry(opts: {
   status: string;
   error: unknown;
   completion?: CapturedCompletion;
-  tokens: number | null;
+  contextTokens: number | null;
+  effectiveEngine: string;
+  taskClass?: string;
+  strategy: string;
 }): OrchestrationRunTelemetryRecord {
   const counts = workspaceTelemetryCounts(opts.workspace);
   return {
@@ -508,7 +586,15 @@ function buildRunTelemetry(opts: {
     source: opts.source,
     cost: finiteNumber(opts.completion?.cost),
     latency_ms: finiteNumber(opts.completion?.durationMs),
-    tokens: opts.tokens,
+    context_tokens: opts.contextTokens,
+    effective_engine: opts.effectiveEngine,
+    strategy: opts.strategy,
+    task_class: opts.taskClass ?? null,
+    resolved_model: opts.completion?.resolvedModel ?? null,
+    input_tokens: finiteNumber(opts.completion?.input),
+    output_tokens: finiteNumber(opts.completion?.output),
+    tokens: opts.completion?.input != null && opts.completion.output != null
+      ? finiteNumber(opts.completion.input + opts.completion.output) : null,
     files_changed: counts?.filesChanged ?? null,
     tests_added: counts?.testsAdded ?? null,
     tests_passed: null,

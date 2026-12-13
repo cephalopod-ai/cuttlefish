@@ -154,6 +154,8 @@ export class OrchestrationRuntime {
         : DEFAULT_MAX_WORKTREES,
     };
     this.pruneRetainedFiles();
+    this.store.contracts.recoverAppliedChecks();
+    this.store.contracts.projectPending();
     this.recoverStaleDispatchingContinuations();
     if (opts.startReaper !== false) this.startReaper();
   }
@@ -183,7 +185,7 @@ export class OrchestrationRuntime {
     return this.scheduler.requestAllocation(request);
   }
 
-  async requestAllocationWithLiveHeadroom(request: AllocationRequest, live?: { task: LiveRunTaskPayload; mode: LiveRunMode }): Promise<AllocationResult> {
+  async requestAllocationWithLiveHeadroom(request: AllocationRequest, live?: { task: LiveRunTaskPayload; mode: LiveRunMode; admission?: import("./contracts/admission.js").Admission }): Promise<AllocationResult> {
     if (this.closing) throw new Error("orchestration runtime is closing");
     // No durable lease exists yet; keep refresh from closing this store while
     // the provider headroom check yields to another request or config reload.
@@ -196,6 +198,7 @@ export class OrchestrationRuntime {
         if (current?.state === "queued" || current?.state === "dispatching") {
           throw new ActiveTaskError(`Task ${request.taskId}/${request.coordinatorId} is already active (${current.state})`);
         }
+        if (live) this.store.contracts.bind(live.task, live.admission);
         const result = this.scheduler.requestAllocation(request, { allowedWorkerIds });
         if (live) {
           const { task, mode } = live;
@@ -518,6 +521,7 @@ export class OrchestrationRuntime {
         expectedAllocationId: current.allocationId ?? null,
       });
       if (!queued) return;
+      this.store.contracts.retry(queued, this.config);
       const admission = this.scheduler.requestAllocation(buildContinuationRequest(queued, this.config), {
         allowedWorkerIds: paused || !this.resumeQueuedRunHandler ? new Set() : allowed,
       });
@@ -559,6 +563,7 @@ export class OrchestrationRuntime {
         .filter((lease) => lease.state === "running")
         .map((lease) => lease.taskId),
     );
+    for (const row of this.store.listLiveContinuations(["dispatching"])) activeTaskIds.add(row.taskId);
     for (const taskId of listProtectedDualLaneTaskIds()) activeTaskIds.add(taskId);
     return reapOrphanedWorktrees(this.worktrees.root, activeTaskIds);
   }
@@ -578,6 +583,10 @@ export class OrchestrationRuntime {
     const wait = this.waitForResumeDispatches(timeoutMs);
     if (wait) await wait;
     for (const continuation of this.store.listLiveContinuations(["dispatching"])) {
+      if (this.store.contracts.recover(continuation)) {
+        this.markLiveContinuationCompleted(continuation.taskId, continuation.coordinatorId, continuation.allocationId);
+        continue;
+      }
       interruptOrchestrationRun(continuation.runId, reason);
       this.markLiveContinuationFailed(continuation.taskId, continuation.coordinatorId, reason, continuation.allocationId);
     }
@@ -648,6 +657,7 @@ export class OrchestrationRuntime {
     }
     this.warnIfHeadDriftedSinceEnqueue(claimed);
     try {
+      this.store.contracts.load(claimed.task, claimed.mode);
       await this.resumeQueuedRunHandler({
         continuation: claimed,
         allocation,
@@ -720,15 +730,20 @@ export class OrchestrationRuntime {
       if (!staleByClock && !staleByGeneration) continue;
       const error = `Recovered stale dispatching continuation after runtime restart`;
       logger.warn(`Orchestration ${error}: ${continuation.taskId}/${continuation.coordinatorId}`);
-      recoverOrchestrationRun(continuation, DEFAULT_MAX_LIVE_CONTINUATION_RETRIES, error);
-      this.markLiveContinuationFailed(continuation.taskId, continuation.coordinatorId, error, continuation.allocationId);
+      if (this.store.contracts.recover(continuation)) {
+        this.markLiveContinuationCompleted(continuation.taskId, continuation.coordinatorId, continuation.allocationId);
+      } else {
+        recoverOrchestrationRun(continuation, DEFAULT_MAX_LIVE_CONTINUATION_RETRIES, error);
+        this.markLiveContinuationFailed(continuation.taskId, continuation.coordinatorId, error, continuation.allocationId);
+      }
       const allocation = continuation.allocationId
         ? this.scheduler.listAllocations().find((candidate) => candidate.allocationId === continuation.allocationId)
         : undefined;
       if (allocation) this.releaseAllocationLeases(allocation, { retryQueued: false });
     }
     const liveBlockedRunIds = new Set(
-      this.store.listLiveContinuations(["queued"])
+      this.store.listLiveContinuations(["queued", "dispatching"])
+        .filter(c => c.state === "queued" || c.task.contractId)
         .map((c) => c.runId)
         .filter((id): id is string => id !== undefined),
     );

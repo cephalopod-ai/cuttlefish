@@ -1,3 +1,6 @@
+import { canonicalizeRunContract } from "../contracts/canonicalize.js";
+import { runContractV1Schema } from "../contracts/schema.js";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -48,6 +51,189 @@ afterEach(() => {
 });
 
 describe("runOrchestrationTask", () => {
+  it.each([41, 42])("verifies the frozen function returning %i independently of worker success", async value => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    // An import-free WebAssembly module exporting answer() -> i32.
+    const implementation = Buffer.from("0061736d010000000105016000017f03020100070a0106616e7377657200000a0601040041" + value.toString(16) + "0b", "hex");
+    const engine = new RecordingEngine({ implementation });
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    const step = { id: "answer", argv: ["wasm-i32", "implemented.txt", "answer", "42"],
+      timeoutMs: 2000, environment: "minimal", network: "require_denied" };
+    const task = { schemaVersion: "1", mode: "single_worker", taskId: "answer", coordinatorId: "coord", cwd: repo,
+      routing: { requiredRoles: ["seniorImplementer"] }, prompt: "Fix the function", sourceDriftPolicy: "block",
+      completionPolicy: "evidence_required", validation: { steps: [step] },
+      successCriteria: [{ id: "correct", statement: "returns 42", evidence: [{ kind: "validation_step", stepId: "answer" }] }] };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      const result = await runOrchestrationTask({ context: makeContext(runtime, engine), task });
+      expect(result).toMatchObject({ ok: value === 42, execution: "completed",
+        verification: { status: value === 42 ? "passed" : "failed", patch: expect.stringMatching(/^[a-f0-9]{64}$/),
+          checks: [{ id: "answer", exit: value === 42 ? 0 : 1 }] } });
+      if (!("sessions" in result)) throw Error("Missing worker");
+      expect(result.sessions[0].status).toBe("idle");
+      execFileSync("git", ["apply", result.sessions[0].patchPath!], { cwd: repo });
+      expect(fs.readFileSync(path.join(repo, "implemented.txt"))).toEqual(implementation);
+      const [row] = runtime.listLiveContinuations();
+      const contracts = runtime.getStore().contracts;
+      expect(contracts.outcomes().get(result.sessions[0].sessionId)?.status).toBe(value === 42 ? "passed" : "failed");
+      expect(contracts.describe(row).verification.status).toBe(value === 42 ? "passed" : "failed");
+      expect(() => contracts.load({ ...row.task, contractId: undefined }, row.mode)).toThrow(/binding/);
+      expect(() => contracts.load({ ...row.task, prompt: "changed" }, row.mode)).toThrow(/binding/);
+      fs.appendFileSync(result.sessions[0].patchPath!, "corruption");
+      expect(contracts.describe(row).verification.status).toBe("stale");
+    } finally {
+      vi.unstubAllEnvs();
+      runtime.close();
+    }
+  }, 20000);
+
+  it.each([false, true])("restores a queued contract after restart, untracked drift=%s", async drift => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const { bindOrchestrationRuntimeHandlers } = await import("../../gateway/server/orchestration.js");
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    fs.writeFileSync(path.join(repo, "seed"), "dirty");
+    const task = checkedFileTask(repo);
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    const options = { config: reviewWorktreeConfig(), dbPath: path.join(tmpHome, "queue.db"), startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 };
+    const engine = new RecordingEngine();
+    let runtime = new OrchestrationRuntime(options);
+    try {
+      const busy = runtime.requestAllocation({ taskId: "busy", coordinatorId: "coord",
+        requiredRoles: ["seniorImplementer"], optionalRoles: [], priority: "normal", leaseDurationMs: 60_000 });
+      if (!busy.ok) throw Error("Expected busy worker");
+      const result = await runOrchestrationTask({ context: makeContext(runtime, engine), task });
+      expect(result.state).toBe("blocked_resource");
+      const id = runtime.listLiveContinuations()[0].task.contractId;
+      expect(id).toBeTruthy();
+      runtime.close();
+      if (drift) fs.writeFileSync(path.join(repo, "seed"), "changed");
+      runtime = new OrchestrationRuntime(options);
+      bindOrchestrationRuntimeHandlers(runtime, makeContext(runtime, engine));
+      runtime.releaseLease(busy.allocation.leases[0].leaseId, "coord");
+      await waitFor(() => ["failed","completed"].includes(runtime.listLiveContinuations()[0].state), 12000);
+      const [row] = runtime.listLiveContinuations();
+      expect(row.task.contractId).toBe(id);
+      expect(row.state, row.lastError).toBe(drift ? "failed" : "completed");
+      expect(engine.run).toHaveBeenCalledTimes(drift ? 0 : 1);
+      expect(runtime.getStore().contracts.describe(row).verification.status).toBe(drift ? "incomplete" : "passed");
+    } finally { vi.unstubAllEnvs(); runtime.close(); }
+  }, 20000);
+
+  it("retains the only edited copy when artifact export fails", async () => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const task = checkedFileTask(repo);
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    const engine = new RecordingEngine();
+    const save = vi.spyOn(await import("../artifacts.js"), "saveImplementationPatch")
+      .mockImplementationOnce(() => { throw Error("fixture disk full"); });
+    try {
+      vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+      await expect(runOrchestrationTask({ context: makeContext(runtime, engine), task })).rejects.toThrow(/Retained.*disk full/);
+      runtime.reapWorktrees();
+      expect(fs.readFileSync(path.join(engine.cwds[0], "implemented.txt"), "utf8")).toBe("implemented\n");
+      expect(runtime.getStore().contracts.describe(runtime.listLiveContinuations()[0]).verification.status).toBe("incomplete");
+    } finally { save.mockRestore(); vi.unstubAllEnvs(); runtime.close(); }
+  }, 20000);
+
+  it("retries the same task with fresh evidence and rejects a replayed failing receipt", async () => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const { bindOrchestrationRuntimeHandlers } = await import("../../gateway/server/orchestration.js");
+    const Database = (await import("better-sqlite3")).default;
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const task = checkedFileTask(repo);
+    const dbPath = path.join(tmpHome, "retry.db");
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath, startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    const db = new Database(dbPath);
+    try {
+      await expect(runOrchestrationTask({ context: makeContext(runtime, new RecordingEngine()), task })).rejects.toThrow(/authorization/);
+      expect(runtime.listLeases()).toHaveLength(0);
+      vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+      const first = await runOrchestrationTask({ context: makeContext(runtime, new RecordingEngine({ implementation: Buffer.from("wrong") })), task });
+      expect(first).toMatchObject({ ok: false, verification: { status: "failed" } });
+      const oldId = runtime.listLiveContinuations()[0].task.contractId;
+      bindOrchestrationRuntimeHandlers(runtime, makeContext(runtime, new RecordingEngine()));
+      expect(await runtime.retryFailedLiveContinuation(task.taskId, task.coordinatorId)).toMatchObject({ ok: true });
+      await waitFor(() => runtime.listLiveContinuations()[0].state === "completed", 12000);
+      const [row] = runtime.listLiveContinuations();
+      const describe = () => runtime.getStore().contracts.describe(row).verification;
+      expect(row.task.contractId).not.toBe(oldId);
+      expect(describe()).toMatchObject({ revision: 2, status: "passed" });
+      db.prepare(`UPDATE run_evidence SET (metadata_json,content_sha256)=(SELECT metadata_json,content_sha256
+        FROM run_evidence WHERE stage_id=?) WHERE stage_id=?`).run(oldId + "/validate", row.task.contractId + "/validate");
+      expect(describe().status).toBe("stale");
+      db.prepare("DELETE FROM live_contract_bindings").run();
+      expect(describe().status).toBe("stale");
+    } finally { db.close(); vi.unstubAllEnvs(); runtime.close(); }
+  }, 25000);
+
+  it.each(["critical", "low"])("gates validation on a patch-bound independent review with a %s finding", async severity => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const task = { ...checkedFileTask(repo), mode: "single_worker_with_review",
+      routing: { requiredRoles: ["seniorImplementer", "independentReviewer"] },
+      review: { required: true, maxRevisionPasses: 0, independence: "different_family_required", blockingSeverities: ["critical"] } };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    try {
+      const engine = new RecordingEngine({ severity });
+      const result = await runOrchestrationTask({ context: makeContext(runtime, engine), task });
+      expect(engine.reviewerSawPatchDiff).toBe(true);
+      expect(engine.reviewerSawImplementationFile).toBe(false);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: severity === "low",
+        verification: { status: severity === "low" ? "passed" : "failed" } });
+      if (severity === "critical") expect(result.verification?.checks).toBeUndefined();
+    } finally { vi.unstubAllEnvs(); runtime.close(); }
+  }, 20000);
+
+  it.each(["approve", "reject", "defer", "revise", "shutdown"])("binds a human decision to one pending patch, %s", async choice => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    const task = { schemaVersion: "1", mode: "single_worker", taskId: "human", coordinatorId: "coord", cwd: repo,
+      routing: { requiredRoles: ["seniorImplementer"] }, prompt: "Implement", sourceDriftPolicy: "block",
+      completionPolicy: "human_acceptance", humanGates: [{ id: "accept", reason: "review", afterStage: "implement", allowedDecisions: ["approve", "defer", "reject", "revise"] }] };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      const pending = runOrchestrationTask({ context: makeContext(runtime, new RecordingEngine()), task });
+      const contracts = runtime.getStore().contracts;
+      const view = () => {
+        const [row] = runtime.listLiveContinuations();
+        if (!row) return;
+        const data = contracts.describe(row);
+        return "gate" in data && data.gate ? { contractId: row.task.contractId, evidence: data.gate.evidence, decision: choice } : undefined;
+      };
+      await waitFor(() => !!view(), 12000);
+      if (choice === "shutdown") {
+        const late = { ...view(), decision: "approve" };
+        const interrupted = expect(pending).rejects.toThrow(/owner|claim/);
+        await runtime.prepareForShutdown();
+        expect(contracts.decide(late)).toBe(false);
+        await interrupted;
+        expect(runtime.listLiveContinuations()[0].state).toBe("failed");
+        return;
+      }
+      expect(contracts.decide({ ...view(), evidence: "stale" })).toBe(false);
+      expect(contracts.decide(view())).toBe(true);
+      expect(contracts.decide(view())).toBe(false);
+      expect(await pending).toMatchObject({ ok: choice === "approve", human: choice,
+        verification: { status: choice === "approve" ? "unverified" : "incomplete" } });
+    } finally { runtime.close(); vi.unstubAllEnvs(); }
+  }, 20000);
+
   it("runs five low-risk single-worker tasks and releases every lease", async () => {
     const { runOrchestrationTask, OrchestrationRuntime, getSession } = await loadModules();
     const engine = new RecordingEngine();
@@ -66,7 +252,7 @@ describe("runOrchestrationTask", () => {
           leaseDurationMs: 60_000,
         },
       });
-      expect(result.ok).toBe(true);
+      expect(result).toMatchObject({ ok: true, verification: { status: "unverified" } });
       if (!result.ok) return;
       expect(result.sessions[0]).toMatchObject({ role: "seniorImplementer", status: "idle", error: null });
       expect(getSession(result.sessions[0].sessionId)?.transportMeta).toMatchObject({
@@ -330,7 +516,7 @@ describe("runOrchestrationTask", () => {
       source: "orchestration",
       cost: 0.001,
       latency_ms: 123,
-      tokens: 456,
+      tokens: null, context_tokens: 456,
       disposition: "completed",
     });
     expect(fs.readFileSync(ORCHESTRATION_TELEMETRY_LOG, "utf-8")).not.toContain("Implement telemetry-covered task");
@@ -658,7 +844,16 @@ async function loadModules() {
   };
 }
 
+function checkedFileTask(cwd: string) {
+  return { schemaVersion: "1", mode: "single_worker", taskId: "check-file", coordinatorId: "coord", cwd,
+    routing: { requiredRoles: ["seniorImplementer"] }, prompt: "Fix the file", sourceDriftPolicy: "block",
+    completionPolicy: "evidence_required", validation: { steps: [{ id: "contents", argv: ["sha256", "implemented.txt",
+      createHash("sha256").update("implemented\n").digest("hex")], timeoutMs: 2000, environment: "minimal", network: "require_denied" }] },
+    successCriteria: [{ id: "correct", statement: "matches", evidence: [{ kind: "validation_step", stepId: "contents" }] }] };
+}
+
 class RecordingEngine implements Engine {
+  private severity?: string;
   name = "mock";
   executionCapabilities: { readOnly: boolean };
   prompts: string[] = [];
@@ -671,9 +866,10 @@ class RecordingEngine implements Engine {
   private readonly throwOnPromptSubstring?: string;
   private readonly implementation: string | Buffer;
 
-  constructor(opts: { blockRuns?: number; throwOnPromptSubstring?: string; readOnly?: boolean; implementation?: Buffer } = {}) {
+  constructor(opts: { severity?: string; blockRuns?: number; throwOnPromptSubstring?: string; readOnly?: boolean; implementation?: Buffer } = {}) {
     // This inert adapter consumes the restriction; it is not native sandbox evidence.
     this.executionCapabilities = { readOnly: opts.readOnly ?? true };
+    this.severity = opts.severity;
     this.remainingBlocks = opts.blockRuns ?? 0;
     this.throwOnPromptSubstring = opts.throwOnPromptSubstring;
     this.implementation = opts.implementation ?? "implemented\n";
@@ -705,8 +901,10 @@ class RecordingEngine implements Engine {
     } else {
       fs.writeFileSync(path.join(opts.cwd, "implemented.txt"), this.implementation);
     }
-    opts.onStream?.({ type: "text", content: "mock complete" });
-    return { sessionId: opts.sessionId ?? "mock-session", result: "mock complete", cost: 0.001, durationMs: 123, contextTokens: 456 };
+    const patch = /patch set to ([a-f0-9]{64})/.exec(opts.prompt)?.[1];
+    const result = this.severity && patch ? JSON.stringify({ patch, verdict: "approve", findings: [this.severity] }) : "mock complete";
+    opts.onStream?.({ type: "text", content: result });
+    return { sessionId: opts.sessionId ?? "mock-session", result, cost: 0.001, durationMs: 123, contextTokens: 456 };
   });
 }
 

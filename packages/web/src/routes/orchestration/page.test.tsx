@@ -127,7 +127,7 @@ describe("OrchestrationPage", () => {
   it("shows retry only for failed continuations and runs the retry action", async () => {
     loadMock.mockResolvedValue(sampleData({
       continuations: [
-        { taskId: "failed-task", coordinatorId: "coord", mode: "single_worker", state: "failed", retryCount: 1, updatedAt: "2026-06-24T10:00:00.000Z", lastError: "engine failed" },
+        { taskId: "failed-task", coordinatorId: "coord", mode: "single_worker", state: "failed", retryCount: 1, updatedAt: "2026-06-24T10:00:00.000Z", execution: "completed", verification: { status: "failed" }, lastError: "engine failed" },
         { taskId: "queued-task", coordinatorId: "coord", mode: "single_worker", state: "queued", retryCount: 0, updatedAt: "2026-06-24T10:00:00.000Z" },
       ],
     }))
@@ -137,6 +137,7 @@ describe("OrchestrationPage", () => {
     activateTab("Continuations")
 
     const retryButtons = await screen.findAllByRole("button", { name: "Retry" })
+    expect(screen.getByText(/Execution completed · Verification failed/)).toBeTruthy()
     expect(retryButtons).toHaveLength(2)
     expect((retryButtons[0] as HTMLButtonElement).disabled).toBe(false)
     expect((retryButtons[1] as HTMLButtonElement).disabled).toBe(true)

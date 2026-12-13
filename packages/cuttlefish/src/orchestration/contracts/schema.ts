@@ -107,6 +107,7 @@ const routingSchema = z.object({
 
 export const runContractV1Schema = z.object({
   schemaVersion: z.literal(CONTRACT_SCHEMA_VERSION),
+  taskClass: z.enum(["repair", "feature", "refactor", "test", "documentation", "other"]).optional(),
   taskId: idSchema,
   coordinatorId: idSchema,
   mode: z.enum(LIVE_RUN_MODES),

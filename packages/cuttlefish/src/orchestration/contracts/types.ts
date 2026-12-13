@@ -199,6 +199,7 @@ export const CONTRACT_PHASES = [
   "comparing",
   "applying",
   "validating",
+  "accepted_by_human",
   "superseded",
   "cancelled",
   "passed",
@@ -208,6 +209,7 @@ export const CONTRACT_PHASES = [
 export type ContractPhase = typeof CONTRACT_PHASES[number];
 
 export const TERMINAL_CONTRACT_PHASES: ReadonlySet<ContractPhase> = new Set([
+  "accepted_by_human",
   "superseded",
   "cancelled",
   "passed",
@@ -215,7 +217,7 @@ export const TERMINAL_CONTRACT_PHASES: ReadonlySet<ContractPhase> = new Set([
   "dead_lettered",
 ]);
 
-export type ContractOutcome = "passed" | "failed" | "cancelled" | "dead_lettered" | "superseded";
+export type ContractOutcome = "accepted_by_human" | "passed" | "failed" | "cancelled" | "dead_lettered" | "superseded";
 
 export const ATTEMPT_STATES = [
   "pending",

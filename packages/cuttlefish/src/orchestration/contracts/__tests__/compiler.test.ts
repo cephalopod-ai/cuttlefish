@@ -32,6 +32,14 @@ describe("compileStageGraph — all five modes", () => {
 });
 
 describe("compileStageGraph — conditional stage inclusion", () => {
+  it("holds validation behind every approval on its input", () => {
+    const graph = compileStageGraph(contractFor("single_worker", {
+      humanGates: ["first", "second"].map(id => ({ id, afterStage: "implement", reason: "review", allowedDecisions: ["approve"] })),
+      validation: { steps: [{ id: "t", argv: ["true"], timeoutMs: 1000, environment: "minimal", network: "inherit" }] },
+    }));
+    expect(graph.stages.find(s => s.id === "validate")?.dependsOn).toEqual(expect.arrayContaining(["first", "second"]));
+  });
+
   it("omits the validate stage when no validation is declared", () => {
     const graph = compileStageGraph(contractFor("single_worker"));
     expect(graph.stages.find((s) => s.kind === "validate")).toBeUndefined();

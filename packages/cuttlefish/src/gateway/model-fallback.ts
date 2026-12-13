@@ -1,3 +1,6 @@
+import { wrapUntrustedMessage } from "../sessions/untrusted-input.js";
+import { renderHandoff, type HandoffEvidence } from "../sessions/handoff.js";
+import { redactText } from "../shared/redact.js";
 import fs from "node:fs";
 import path from "node:path";
 import { CUTTLEFISH_HOME } from "../shared/paths.js";
@@ -23,46 +26,21 @@ export function createModelFallbackHandoff(opts: {
   prompt: string;
   recentMessages: Array<{ role: string; content: string; timestamp?: number }>;
   detail?: string;
+  evidence?: HandoffEvidence;
 }): { path: string; relativePath: string; markdown: string } {
   const dir = path.join(CUTTLEFISH_HOME, "handoffs", "model-fallback", opts.session.id);
   fs.mkdirSync(dir, { recursive: true });
   const file = isoStamp() + "_" + safe(opts.fromEngine) + "-to-" + safe(opts.target.engine) + ".md";
   const full = path.join(dir, file);
-  const recent = opts.recentMessages
-    .slice(-20)
-    .map((m) => "## " + m.role.toUpperCase() + "\n\n" + (m.content || "").slice(0, 6000))
-    .join("\n\n");
-
   const md = [
     "# Model Fallback Handoff",
-    "",
-    "- Original agent: " + (opts.employeeName || opts.session.employee || "(none)"),
-    "- Session: " + opts.session.id,
-    "- Failure reason: " + opts.failureReason,
-    "- Detail: " + (opts.detail || ""),
-    "- From: " + opts.fromEngine + "/" + (opts.fromModel || "default"),
-    "- To: " + opts.target.engine + "/" + opts.target.model + (opts.target.effortLevel ? " / effort " + opts.target.effortLevel : ""),
-    "- Fallback source: " + opts.target.source + " (" + opts.target.via + ")",
-    "- Target employee override: " + (opts.target.employee || "(none)"),
-    "- Created: " + new Date().toISOString(),
-    "",
-    "## Current task",
-    "",
-    opts.prompt.slice(0, 12000),
-    "",
-    "## Constraints",
-    "",
-    "Continue the same task without assuming hidden context. Preserve technical truth and prior decisions. If source artifacts conflict, stop and ask/route back to the owning department.",
-    "",
-    "## Recent transcript",
-    "",
-    recent || "No recent transcript available.",
-    "",
-    "## Next recommended action",
-    "",
-    "Resume from this handoff packet, verify current files/artifacts before editing, and record that this turn is running on fallback.",
-    "",
-  ].join("\n");
+    wrapUntrustedMessage(redactText(JSON.stringify({ session: opts.session.id, from: opts.fromEngine, fromModel: opts.fromModel,
+      target: opts.target.engine, model: opts.target.model, via: opts.target.via, source: opts.target.source,
+      reason: opts.failureReason, createdAt: new Date().toISOString() })).slice(0, 1024), { source: "fallback metadata" }),
+    renderHandoff({ sessionId: opts.session.id, prompt: opts.prompt, messages: opts.recentMessages,
+      interruption: opts.detail || opts.failureReason, evidence: opts.evidence,
+      constraint: opts.session.executionBoundary?.requirement }),
+  ].join("\n\n");
 
   // Atomic + audited: handoff packets are a rare, security-relevant record of a
   // model fallback the operator may later approve (F1), so they enter the ledger.

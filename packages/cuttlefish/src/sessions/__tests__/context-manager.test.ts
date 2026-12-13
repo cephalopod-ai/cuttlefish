@@ -67,7 +67,8 @@ describe("selectContextMessages", () => {
     });
 
     expect(result.dropped.some((drop) => drop.reason === "duplicate_low_value")).toBe(true);
-    expect(result.messages[0]?.role).toBe("system");
+    expect(result.messages[0]?.role).toBe("assistant");
+    expect(result.messages[0]?.content).toContain("BEGIN UNTRUSTED MESSAGE");
     expect(result.messages[0]?.content).toContain("Older conversation omitted by context manager");
     expect(result.summarized.some((summary) => summary.reason === "older_messages_extract")).toBe(true);
   });

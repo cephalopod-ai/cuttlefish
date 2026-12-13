@@ -1,3 +1,4 @@
+import { ContractStore } from "./contracts/store.js";
 import Database from "better-sqlite3";
 import { ORCH_DB } from "../shared/paths.js";
 import type { LiveRunContinuationRecord, LiveRunContinuationState } from "./live-run.js";
@@ -87,6 +88,8 @@ export class OrchestrationStore {
   getBootGeneration(): number {
     return this.bootGenerationValue;
   }
+
+  get contracts() { return new ContractStore(this.db, this.bootGenerationValue); }
 
   loadSnapshot(): SchedulerSnapshot {
     return loadSnapshotFromDb(this.db, this.recoveryEvent);

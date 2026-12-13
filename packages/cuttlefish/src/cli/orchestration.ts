@@ -3,6 +3,7 @@ import * as yaml from "js-yaml";
 import { formatZodError } from "../orchestration/schemas.js";
 import { loadAllocationRequest, loadOrchestrationConfig, loadSimulationScenario } from "../orchestration/config.js";
 import { loadCoordinatorTaskBrief, planCoordinatorAllocation } from "../orchestration/coordinator.js";
+import { readPatchOutcomes } from "../orchestration/contracts/metrics.js";
 import { liveRunModeSchema } from "../orchestration/run-mode.js";
 import { readOrchestrationSnapshot } from "../orchestration/store-observe.js";
 import { MatrixScheduler } from "../orchestration/scheduler.js";
@@ -203,7 +204,7 @@ function formatContinuations(continuations: Array<Record<string, unknown>>): str
       String(continuation.mode ?? "").padEnd(25),
       String(continuation.state ?? "").padEnd(12),
       String(continuation.retryCount ?? 0).padEnd(8),
-      String(continuation.updatedAt ?? ""),
+      String(continuation.updatedAt ?? ""), ...verificationLines(continuation),
     ].join(" "));
   }
   return lines.join("\n");
@@ -217,6 +218,16 @@ function formatRecoveryNotices(notices: OrchestrationRecoveryNotice[]): string {
   }
   lines.push("Inspect manifestPath from --json output for operator guidance.");
   return lines.join("\n");
+}
+
+function verificationLines(result: any): string[] {
+  const evidence = result?.verification;
+  const lines = [`Execution ${result?.execution ?? "unknown"} · Verification ${evidence?.status ?? "unverified"} · Human ${result?.human ?? "unknown"}`];
+  if (evidence?.patch) lines.push("Patch " + evidence.patch);
+  if (evidence?.reason) lines.push(evidence.reason);
+  for (const check of evidence?.checks ?? []) lines.push(`${check.id} · ${check.status} · ${check.diagnostic}`);
+  for (const session of result?.sessions ?? []) if (session.patchPath) lines.push("Retained " + session.patchPath);
+  return lines;
 }
 
 function formatRunResult(result: any): string {
@@ -254,6 +265,9 @@ function formatRunResult(result: any): string {
     for (const lane of lanes) {
       lines.push(`- ${lane.id}: ${lane.workerId ?? "(unallocated)"} ${lane.state}${lane.worktreePath ? ` (${lane.worktreePath})` : ""}`);
     }
+    for (const lane of result?.comparisonReport?.laneSummaries ?? []) {
+      for (const check of lane.checks ?? []) lines.push(`${lane.laneId} · ${check.id} · ${check.status} · ${check.diagnostic}`);
+    }
     const differences = Array.isArray(result?.comparisonReport?.majorDifferences)
       ? result.comparisonReport.majorDifferences
       : [];
@@ -263,7 +277,7 @@ function formatRunResult(result: any): string {
   }
   const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
   const lines = [
-    `Orchestration run ${result?.state ?? "completed"}`,
+    `Orchestration run ${result?.state ?? "unknown"}`,
     `Mode: ${result?.mode ?? "(unknown)"}`,
     `Allocation: ${result?.allocation?.allocationId ?? "(unknown)"}`,
   ];
@@ -309,6 +323,7 @@ function formatDualLaneApplyResult(result: any): string {
     `Dual-lane task ${result.taskId ?? "(unknown)"} applied ${result.selectedLane ?? "(unknown)"}`,
     `Base cwd: ${result.baseCwd ?? "(unknown)"}`,
     `Patch artifact: ${result.patchPath ?? "(unknown)"}`,
+    ...verificationLines(result),
   ].join("\n");
 }
 
@@ -342,13 +357,16 @@ function formatTelemetrySummary(summary: OrchestrationTelemetrySummary): string 
   const lines = [
     `Telemetry records: ${summary.totals.count}`,
     `Skipped corrupt lines: ${summary.skippedLines}`,
-    `Total cost: $${summary.totals.totalCost.toFixed(4)}`,
-    `Average latency: ${summary.totals.avgLatencyMs ?? 0}ms`,
-    `Total tokens: ${summary.totals.totalTokens}`,
+    `Reported cost ${summary.totals.costSamples ? "$" + summary.totals.totalCost.toFixed(4) : "unknown"} (${summary.totals.costSamples} samples)`,
+    `Verification coverage ${summary.totals.conclusive}/${summary.totals.eligible} · Verified ${summary.totals.verified} · Unknown ${summary.totals.unknown}`,
+    `First-pass resolution ${summary.totals.firstResolved}/${summary.totals.firstSubmitted} · Rework ${summary.totals.rework}`,
+    `Average latency ${summary.totals.avgLatencyMs ?? "unknown"} (ms)`,
+    `Input tokens ${summary.totals.inputSamples ? summary.totals.inputTokens : "unknown"} · Output tokens ${summary.totals.outputSamples ? summary.totals.outputTokens : "unknown"}`,
+    `Review blockers ${summary.totals.reviewBlockers} · Regressions ${summary.totals.regressionSamples ? summary.totals.regressions : "unknown"}`,
     "By provider:",
   ];
   for (const [provider, bucket] of Object.entries(summary.byProvider).sort(([a], [b]) => a.localeCompare(b))) {
-    lines.push(`- ${provider}: ${bucket.count} run(s), score ${bucket.score}, cost $${bucket.totalCost.toFixed(4)}`);
+    lines.push(`- ${provider}: ${bucket.count} run(s), score ${bucket.score}, cost ${bucket.costSamples ? "$" + bucket.totalCost.toFixed(4) : "unknown"}`);
   }
   lines.push("By family:");
   for (const [family, bucket] of Object.entries(summary.byFamily).sort(([a], [b]) => a.localeCompare(b))) {
@@ -470,7 +488,7 @@ export async function runSchedulerSimulate(scenarioFile: string, opts: ConfigDir
 
 export async function runSchedulerStats(opts: SchedulerStatsOptions): Promise<void> {
   const read = readOrchestrationTelemetry(opts.path);
-  const summary = summarizeOrchestrationTelemetry(read);
+  const summary = summarizeOrchestrationTelemetry(read, opts.path ? undefined : readPatchOutcomes(ORCH_DB));
   print(opts.json ? summary : formatTelemetrySummary(summary), opts.json);
 }
 
@@ -486,10 +504,13 @@ export async function runOrchestrationRun(opts: OrchestrationRunOptions): Promis
     throw new Error(String((body as { error?: unknown }).error ?? "orchestration run blocked"));
   }
   if (!res.ok && res.status !== 409) {
+    if ((body as { state?: string })?.state === "failed") {
+      print(opts.json ? body : [formatRunResult(body), ...verificationLines(body)].join("\n"), opts.json);
+    }
     const detail = body && typeof body === "object" && "detail" in body ? `: ${(body as { detail?: unknown }).detail}` : "";
     throw new Error(`orchestration run failed (${res.status})${detail}`);
   }
-  print(opts.json ? body : formatRunResult(body), opts.json);
+  print(opts.json ? body : [formatRunResult(body), ...verificationLines(body)].join("\n"), opts.json);
 }
 
 export async function runContinuationsList(opts: { json?: boolean }): Promise<void> {
@@ -560,6 +581,8 @@ export async function runDualLaneApply(opts: DualLaneSelectOptions): Promise<voi
     throw new Error(`dual-lane apply failed (${res.status})${detail}`);
   }
   print(opts.json ? body : formatDualLaneApplyResult(body), opts.json);
+  const verification = (body as { verification?: { status?: string } })?.verification;
+  if (verification && verification.status !== "passed") throw Error("Patch applied. Final verification did not pass. Inspect the retained patch.");
 }
 
 export async function runHoldsList(opts: { json?: boolean }): Promise<void> {

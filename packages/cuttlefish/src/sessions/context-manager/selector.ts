@@ -1,3 +1,5 @@
+import { wrapUntrustedMessage } from "../untrusted-input.js";
+import { redactText } from "../../shared/redact.js";
 import { createHash } from "node:crypto";
 import type {
   ContextDropRecord,
@@ -115,9 +117,10 @@ function truncateLongLowValueMessages(
 ): ContextManagedHistoryMessage[] {
   return messages.map((message, index) => {
     if (required.has(index) || !isLowValue(message) || message.content.length <= LONG_LOW_VALUE_CHARS) return message;
-    const content = `${message.content.slice(0, TRUNCATED_LOW_VALUE_CHARS).trimEnd()}\n\n[truncated by context manager]`;
+    const content = `${redactText(message.content).slice(0, TRUNCATED_LOW_VALUE_CHARS).trimEnd()}\n\n[truncated by context manager]`;
     summarized.push({ reason: "long_tool_output_truncated", originalMessages: 1, summaryChars: content.length });
-    return { ...message, content };
+    return { ...message, role: message.role === "system" ? "assistant" : message.role,
+      content: wrapUntrustedMessage(content, { source: "truncated history" }) };
   });
 }
 
@@ -143,7 +146,7 @@ function buildExtractiveSummary(omitted: ContextManagedHistoryMessage[]): Contex
   }, {});
   const roleText = Object.entries(roleCounts).map(([role, count]) => `${role}: ${count}`).join(", ");
   const excerpts = omitted.slice(0, 4).map((message) => {
-    const oneLine = message.content.replace(/\s+/g, " ").trim().slice(0, SUMMARY_EXCERPT_CHARS);
+    const oneLine = redactText(message.content).replace(/\s+/g, " ").trim().slice(0, SUMMARY_EXCERPT_CHARS);
     return `- ${message.role}: ${oneLine}`;
   });
   const content = [
@@ -153,8 +156,8 @@ function buildExtractiveSummary(omitted: ContextManagedHistoryMessage[]): Contex
     ...excerpts,
   ].join("\n").slice(0, SUMMARY_MAX_CHARS);
   return {
-    role: "system",
-    content,
+    role: "assistant",
+    content: wrapUntrustedMessage(content, { source: "history" }),
     timestamp: Math.min(...omitted.map((message) => message.timestamp ?? Date.now())) - 1,
   };
 }
@@ -166,7 +169,7 @@ function slotUsage(systemPrompt: string, messages: ContextManagedHistoryMessage[
   let summarizedToolResults = 0;
   for (const message of messages) {
     const tokens = estimateTokens(message.content);
-    if (message.role === "system" && message.content.startsWith("Older conversation omitted")) {
+    if (message.role === "assistant" && message.content.includes("Older conversation omitted by context manager.")) {
       olderConversationSummary += tokens;
     } else if (message.content.includes("[truncated by context manager]")) {
       summarizedToolResults += tokens;
@@ -191,5 +194,5 @@ function isLowValue(message: ContextManagedHistoryMessage): boolean {
 }
 
 function signature(message: ContextManagedHistoryMessage): string {
-  return createHash("sha256").update(message.role).update("\0").update(message.content.trim()).digest("hex");
+  return createHash("sha256").update(message.role).update(message.toolCall ?? "").update("\0").update(message.content.trim()).digest("hex");
 }

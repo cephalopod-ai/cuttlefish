@@ -132,6 +132,12 @@ describe("undeclared roles keep the historical heuristics", () => {
 });
 
 describe("roles.yaml parsing of the kind field", () => {
+  it("opts into bounded read-only exploration by role", () => {
+    const [role] = parseRoles({ roles: { implementer: { requiredCapabilities: ["coding"],
+      exploration: { files: ["src/service.ts"] } } } });
+    expect(role.exploration).toMatchObject({ results: 8, tokens: 1500 });
+  });
+
   it("parses declared kinds, including an explicitly empty list", () => {
     const roles = parseRoles({
       roles: {
