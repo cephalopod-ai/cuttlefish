@@ -8,6 +8,14 @@ import { safeWriteFile } from "../shared/safe-write.js";
 import type { EngineFailureReason, EngineHistoryMessage, Session } from "../shared/types.js";
 import type { ModelFallbackCandidate } from "../shared/model-fallback.js";
 
+// Only this legacy continuation needs the original transcript. A queued
+// handoff can contain older document formats without a Markdown heading.
+export const fallbackWithoutHandoff = "Continue this conversation and respond to the last USER message after an operator-approved model fallback.";
+
+export function isQueuedHandoff(queueItemId: string | undefined, prompt: string) {
+  return queueItemId?.startsWith("fallback:") && prompt !== fallbackWithoutHandoff;
+}
+
 function safe(s: string): string {
   return s.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "fallback";
 }

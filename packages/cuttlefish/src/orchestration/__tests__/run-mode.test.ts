@@ -261,9 +261,20 @@ describe("runOrchestrationTask", () => {
           const Database = (await import("better-sqlite3")).default;
           const db = new Database(dbPath);
           try {
-            db.prepare("UPDATE run_evidence SET retention_expires_at='2000-01-01'").run();
+            for (const expiry of ["2000-01-01", "invalid"]) {
+              db.prepare("UPDATE run_evidence SET retention_expires_at=?").run(expiry);
+              expect.soft(contracts.decide(approval)).toBe(false);
+            }
+            db.prepare("UPDATE run_evidence SET retention_expires_at=NULL, superseded_by_revision=2").run();
             expect.soft(contracts.decide(approval)).toBe(false);
-            db.prepare("UPDATE run_evidence SET retention_expires_at=NULL").run();
+            db.prepare("UPDATE run_evidence SET superseded_by_revision=NULL, schema_version='2'").run();
+            expect.soft(contracts.decide(approval)).toBe(false);
+            db.prepare("UPDATE run_evidence SET schema_version='1', retention_expires_at='2099-01-01T00:00:00Z'").run();
+            const file = db.prepare("SELECT json_extract(metadata_json,'$.path') FROM run_evidence").pluck().get() as string;
+            const original = fs.readFileSync(file);
+            fs.appendFileSync(file, "changed");
+            expect.soft(contracts.decide(approval)).toBe(false);
+            fs.writeFileSync(file, original);
             expect.soft(contracts.decide(approval)).toBe(true);
             db.prepare("DELETE FROM run_evidence").run();
           } finally { db.close(); }

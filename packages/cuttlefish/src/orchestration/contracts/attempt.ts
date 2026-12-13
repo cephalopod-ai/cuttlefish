@@ -11,7 +11,7 @@ import { patchDigest } from "../lane-selection.js";
 import type { OrchestrationConfig } from "../types.js";
 import { authorize, captureSource, payloadHash } from "./admission.js";
 import { checkPatch, policy } from "./checks.js";
-import { readVerification, type Receipt } from "./verification.js";
+import { readVerification, retainedPatchIntact, type Receipt } from "./verification.js";
 import type { BoundContract } from "./store.js";
 import { canTransitionContractPhase, type ContractPhase } from "./state-machine.js";
 
@@ -126,7 +126,7 @@ export class ContractAttempt {
       const choice = decision?.state === "resolved" ? decision.decision ?? "expired" : "expired";
       authorize(contract);
       const matches = choice === "approve" && decision?.evidence === canonicalSha256(receipt) && decision.patch === receipt.patch
-        && fs.readFileSync(file).equals(patch) && patchWorktree(handle).equals(patch)
+        && retainedPatchIntact(receipt) && patchWorktree(handle).equals(patch)
         && captureSource(contract, config).digest === digest && !this.drift;
       const humanOnly = contract.completionPolicy === "human_acceptance";
       const approved = this.db.transaction(() => {

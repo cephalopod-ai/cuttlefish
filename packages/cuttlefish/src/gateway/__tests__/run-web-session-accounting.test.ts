@@ -83,6 +83,48 @@ describe("web-session turn accounting (PT-SC-04)", () => {
     expect(reg.getSession(session.id)).toMatchObject({ totalCost: 0.25, totalTurns: 2, status: "idle" });
   });
 
+  it.each(["automatic", "approved", "legacy"])("uses the reviewed history for a %s synthetic fallback", async mode => {
+    const { reg, runWebSession } = await setup();
+    const { buildOllamaPrompt } = await import("../../engines/ollama.js");
+    const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:handoff", prompt: "finish" });
+    reg.insertMessage(session.id, "assistant", "earlier work API_KEY=private-value");
+    reg.insertMessage(session.id, "user", "finish");
+    const source = fakeEngine(async () => ({ result: "", sessionId: "source", error: "rate limit", rateLimit: { status: "rejected" } }));
+    let delivered = "";
+    const target = fakeEngine(async turn => {
+      delivered = buildOllamaPrompt(turn, turn.historyMessages ?? reg.getMessages(session.id));
+      return { sessionId: "fallback", result: "done" };
+    }, { name: "ollama" });
+    const engines = new Map([["claude", source], ["ollama", target]]);
+    const config = {
+      gateway: { host: "127.0.0.1", port: 8888 },
+      engines: { default: "claude", claude: { model: "opus" }, ollama: { model: "local" } },
+      modelFallback: { globalChain: [{ engine: "ollama", model: "local" }] },
+    } as unknown as CuttlefishConfig;
+    const context = { getConfig: () => config, emit: vi.fn(), connectors: new Map(),
+      sessionManager: { getEngine: (name: string) => engines.get(name), getEngines: () => engines, getQueue: () => new SessionQueue() } } as any;
+    if (mode === "automatic") {
+      await runWebSession(session, "finish", source, config, context);
+      expect(delivered).toContain("Model Fallback Handoff");
+    } else {
+      const { createApproval } = await import("../approvals.js");
+      const { approveOrdinaryApproval } = await import("../approval-decisions.js");
+      if (mode === "approved") fs.writeFileSync(path.join(home, "handoff.md"), "earlier work (reviewed)");
+      const approval = createApproval({ sessionId: session.id, type: "fallback",
+        payload: { to: { engine: "ollama", model: "local" }, handoffPath: "handoff.md" } });
+      const approved = approveOrdinaryApproval(approval, { actor: "operator" }, context);
+      const item = reg.getQueueItem("fallback:" + approval.id)!;
+      await runWebSession(approved.session!, item.prompt, target, config, context, undefined, undefined, { queueItemId: item.id });
+      if (mode === "legacy") {
+        expect(delivered).toContain("User:\nfinish");
+        return;
+      }
+      expect(delivered).toContain("earlier work (reviewed)");
+    }
+    expect(delivered).toContain("earlier work");
+    expect(delivered).not.toContain("private-value");
+  });
+
   it("uses the same exactly-once rule for fallback and retry completions", async () => {
     const { reg, recordSuccessfulWebSessionTurn } = await setup();
     const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:accounting-recovery", prompt: "x" });

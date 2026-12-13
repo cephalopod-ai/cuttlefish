@@ -90,8 +90,18 @@ describe("dual-lane orchestration", () => {
         expect(selectDualLaneWinner(opts)).toMatchObject({ ok: false, message: expect.stringContaining("interrupted cleanup") });
       } finally { cleanup.mockRestore(); }
       expect(manifest().cleanupPending).toBe(true);
+      // A partially restored manifest must not reopen direct application
+      // of the other lane while both worktrees still exist.
+      const { writeDualLaneManifest } = await import("../dual-lane-state.js");
+      const selected = manifest();
+      writeDualLaneManifest({ ...selected, state: "selection_required", cleanupPending: false });
+      expect(await applyAndValidateWinner({ ...opts, winnerLane: "anthropic" })).toMatchObject({ ok: false });
+      expect(fs.existsSync(path.join(repo, "anthropic.txt"))).toBe(false);
+      writeDualLaneManifest(selected);
       expect(selectDualLaneWinner(opts)).toMatchObject({ ok: true });
       expect(db.prepare("SELECT count(*) FROM run_gate_decisions").pluck().get()).toBe(1);
+      expect(await applyAndValidateWinner({ ...opts, winnerLane: "anthropic" }))
+        .toMatchObject({ ok: false, reason: "invalid_lane" });
 
       db.prepare("UPDATE run_gate_decisions SET state='expired'").run();
       expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: false });
@@ -109,6 +119,10 @@ describe("dual-lane orchestration", () => {
       expect(runtime.hasActiveWork()).toBe(false);
       expect(opts.store.contracts.handoff(result.sessions[0].sessionId)?.checks[0]?.status).toBe("passed");
       expect(opts.store.contracts.handoff(result.sessions[1].sessionId)).toBeUndefined();
+      db.prepare("UPDATE run_evidence SET retention_expires_at='invalid' WHERE kind='selection'").run();
+      expect(opts.store.contracts.describe(runtime.listLiveContinuations()[0]).verification.status).toBe("stale");
+      expect(opts.store.contracts.handoff(result.sessions[0].sessionId)).toBeUndefined();
+      db.prepare("UPDATE run_evidence SET retention_expires_at=NULL").run();
       if (!outcome.ok) throw Error("Missing applied patch");
       expect(outcome.patchPath).toContain(manifest().contractId);
       expect(opts.store.listArtifactRecords(task.taskId, "patch_apply")).toMatchObject([{ lane: "openai" }]);

@@ -143,9 +143,11 @@ and validation criteria. While the request waits, inspect
 authenticated admin `POST /api/orchestration/gates/decide` with the row's
 `verification.contractId`, `gate.evidence` and an allowed decision as
 `{"contractId":"…","evidence":"…","decision":"approve"}`. The gate waits up
-to five minutes. The host checks the implementation receipt at decision time
-and again before accepting the approval. Only approval releases downstream checks. Human-only
-approval leaves tests unverified. Reject, revise, defer and expiry stop
+to five minutes. The host checks the current implementation receipt and
+retained patch bytes before recording approval and again before using it.
+Expired, unreadable or superseded evidence blocks approval. Only approval
+releases downstream checks. Human-only approval leaves tests unverified.
+Reject, revise, defer and expiry stop
 the attempt. Submit a new reviewed task for changed work.
 
 For review mode, require an implementer then a reviewer in routing and set
@@ -161,9 +163,10 @@ Inspect the retained output and retry with the intended provider.
 Both dual lanes receive the same advisory checks. Inspect both results and
 use the existing `dual-lane select` then `dual-lane apply` commands.
 Selection alone does not apply changes. If cleanup was interrupted, repeat
-selection of the same winner to finish it. Application requires a current
-selection decision and both retained lane patches. It runs fresh checks on
-the resulting state. An applied patch can fail validation and remains in
+selection of the same winner to finish it. Application requires a selected
+manifest, a current decision for the requested winner and both retained
+lane patches. It runs fresh checks on the resulting state. An applied patch
+can fail validation and remains in
 the checkout for operator review. Inspect the recorded patch, base and
 pending-apply marker before any retry. Never repeat an uncertain apply.
 Use a different task ID while a decision remains pending.
@@ -184,7 +187,11 @@ Provider changes use bounded, redacted handoffs. Prior claims are untrusted,
 unavailable evidence stays unknown and approvals never transfer. Fresh ranges
 are available only for eligible live turns. Final checks belong to the
 implementation session that produced the evaluated patch. Connector retries
-reuse the screened prompt. Native resume remains engine-owned.
+reuse the screened prompt. Ollama, Kilo and Aider build their own transcripts.
+They omit the raw current connector message and use a supplied fallback
+handoff without adding a second copy of session history. A legacy approval
+without a handoff still uses the session transcript. Native resume remains
+engine-owned.
 Synthetic-history savings are estimates. For an optional host-side lexical
 search, add `exploration: { files: [src/example.ts], results: 8, tokens: 1500 }`
 to an implementation role in `roles.yaml`. Use up to 32 explicit regular

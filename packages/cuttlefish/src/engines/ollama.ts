@@ -72,18 +72,20 @@ export function buildOllamaPrompt(
   history?: Pick<EngineHistoryMessage, "role" | "content" | "partial">[],
 ): string {
   const lines: string[] = [];
+  const prompt = opts.prompt.trim();
   const transcript = (history ?? [])
     .filter((msg) => !msg.partial)
     .map((msg) => {
       const content = msg.content.trim();
       return {
         role: promptRole(msg.role),
+        current: msg.role === "user" && content === prompt,
         content: msg.role === "user" && content && isUntrustedSource(opts.source)
           ? wrapUntrustedMessage(content, { source: opts.source })
           : content,
       };
     })
-    .filter((msg): msg is { role: "User" | "Assistant" | "System"; content: string } => Boolean(msg.role && msg.content));
+    .filter(msg => msg.role && msg.content);
 
   if (opts.systemPrompt?.trim()) {
     lines.push("System instructions:");
@@ -95,12 +97,12 @@ export function buildOllamaPrompt(
     for (const msg of transcript) {
       lines.push(`${msg.role}:\n${msg.content}`);
     }
-  } else if (opts.prompt.trim()) {
-    lines.push(`User:\n${opts.prompt.trim()}`);
   }
 
-  if (transcript.length === 0 || transcript[transcript.length - 1]?.role !== "User") {
-    if (opts.prompt.trim()) lines.push(`User:\n${opts.prompt.trim()}`);
+  // A screened turn may have been deliberately omitted from history.
+  // Only an identical final user message already represents this prompt.
+  if (!transcript.at(-1)?.current && prompt) {
+    lines.push(`User:\n${prompt}`);
   }
 
   if (opts.attachments?.length) {

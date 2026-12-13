@@ -4,7 +4,7 @@ import { canonicalSha256 } from "../../shared/canonical-json.js";
 import { getMessages } from "../../sessions/registry.js";
 import type { OrchestrationRunSession } from "../run-mode.js";
 import type { HumanGateV1, ReviewPolicyV1 } from "./schema.js";
-import type { Receipt } from "./verification.js";
+import { currentHostEvidence, retainedPatchIntact, type Receipt } from "./verification.js";
 
 const reviewSchema = z.object({
   patch: z.string(),
@@ -57,14 +57,18 @@ export function decideGate(db: Database.Database, input: unknown, boot: number) 
     if (!gate || gate.state !== "pending" || gate.evidence !== evidence) return false;
     const age = Date.now() - Date.parse(gate.createdAt);
     if (!Number.isFinite(age) || age < 0 || age >= gateLifetime) return false;
-    const receipt = db.prepare(`SELECT metadata_json FROM run_evidence
-      WHERE contract_id=? AND stage_id=? AND content_sha256=? AND origin='host'
-        AND superseded_at IS NULL AND (retention_expires_at IS NULL OR retention_expires_at>?)`)
+    const receipt = db.prepare(`SELECT e.metadata_json FROM run_evidence e
+      JOIN run_stages s USING(contract_id,stage_id)
+      JOIN run_attempts a USING(stage_id,attempt_id)
+      WHERE e.contract_id=? AND e.stage_id=? AND e.content_sha256=? AND e.evidence_id=a.attempt_id
+        AND a.attempt_number=s.attempt_count AND a.state='succeeded' AND s.state='succeeded'
+        AND ${currentHostEvidence}`)
       .pluck().get(contractId, contractId + "/implement", evidence, new Date().toISOString());
     if (typeof receipt !== "string") return false;
     try {
       const implementation: Receipt = JSON.parse(receipt);
       if (canonicalSha256(implementation) !== evidence || implementation.patch !== gate.patch) return false;
+      if (choice === "approve" && !retainedPatchIntact(implementation)) return false;
     } catch { return false; }
     return !!db.prepare(`UPDATE run_gate_decisions SET decision=?,state='resolved',actor_kind='operator',resolved_at=?
       WHERE contract_id=? AND state='pending' AND evidence_manifest_sha256=? AND EXISTS (

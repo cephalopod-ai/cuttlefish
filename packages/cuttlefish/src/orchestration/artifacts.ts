@@ -120,6 +120,11 @@ function applyWinner(opts: Parameters<typeof applyDualLaneWinner>[0], validation
   try {
     const bound = laneBinding(manifest, opts.store);
     if (bound && !validationBound) throw Error("Versioned application requires final validation");
+    // V1 always requires explicit selection. Never let a restored manifest
+    // send a different requested lane through the legacy direct-apply path.
+    if (bound && (manifest.state !== "selected" || !manifest.selectedLane)) {
+      throw Error("Select the requested winner before applying");
+    }
     if (bound) opts.store!.contracts.lanes(bound).verify(manifest, "apply");
   } catch (error) {
     return { ok: false, reason: "invalid_state", message: String(error) };

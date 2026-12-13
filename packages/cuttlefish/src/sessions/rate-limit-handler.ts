@@ -22,7 +22,8 @@
  */
 
 import { renderHandoff } from "./handoff.js";
-import type { Employee, Engine, EngineResult, CuttlefishConfig, JsonObject, Session, StreamDelta } from "../shared/types.js";
+import { isContextManagedHistoryEngine } from "./context-manager/policy.js";
+import type { Employee, Engine, EngineHistoryMessage, EngineResult, CuttlefishConfig, JsonObject, Session, StreamDelta } from "../shared/types.js";
 import { isHumanCheckpointPaused } from "./human-checkpoint-state.js";
 import { logger } from "../shared/logger.js";
 import { resolveEffort } from "../shared/effort.js";
@@ -158,6 +159,8 @@ export interface RateLimitHandlerOpts {
   prompt: string;
   /** Screened engine input and the raw message to omit from replay history. */
   preparedPrompt?: string;
+  /** Reuse the original history selection on same-engine retries. */
+  historyMessages?: EngineHistoryMessage[];
   inboundMessageId?: string;
   systemPrompt?: string;
   /** Engine config used by the original turn (bin + model + …). */
@@ -259,7 +262,10 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
           employee,
           effortLevelsForModel(config, fallbackName, fallbackConfig.model),
         );
-        const fallbackResume = typeof engineSessions[fallbackName] === "string" ? (engineSessions[fallbackName] as string) : undefined;
+        // A synthetic session ID carries no provider context. Give these
+        // engines the bounded handoff as their only transcript.
+        const synthetic = isContextManagedHistoryEngine(fallbackName);
+        const fallbackResume = !synthetic && typeof engineSessions[fallbackName] === "string" ? (engineSessions[fallbackName] as string) : undefined;
         const fallbackPrompt = fallbackResume ? preparedPrompt : renderHandoff({
           sessionId: session.id, prompt: preparedPrompt,
           messages: getMessages(session.id).filter(message => message.id !== opts.inboundMessageId),
@@ -277,6 +283,8 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
             sessionToken ? { CUTTLEFISH_SESSION_TOKEN: sessionToken } : {},
             () => fallbackEngine.run({
             prompt: fallbackPrompt,
+            source: session.source,
+            ...(synthetic ? { historyMessages: [] } : {}),
             resumeSessionId: fallbackResume,
             systemPrompt,
             cwd: resolveSessionWorkspace(session),
@@ -390,6 +398,7 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
         sessionToken ? { CUTTLEFISH_SESSION_TOKEN: sessionToken } : {},
         () => engine.run({
         prompt: preparedPrompt,
+        ...(opts.historyMessages ? { historyMessages: opts.historyMessages } : {}),
         resumeSessionId: currentSession.engineSessionId ?? undefined,
         systemPrompt,
         cwd: resolveSessionWorkspace(currentSession),

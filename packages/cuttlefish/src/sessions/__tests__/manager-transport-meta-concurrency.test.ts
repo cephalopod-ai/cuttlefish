@@ -9,6 +9,11 @@ import type {
 
 withStaticTempCuttlefishHome("cuttlefish-manager-meta-race-");
 
+vi.mock("../../shared/resolve-bin.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../shared/resolve-bin.js")>(),
+  isInstalled: () => true,
+}));
+
 const reg = await import("../registry.js");
 const { SessionManager } = await import("../manager.js");
 
@@ -19,22 +24,24 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe("SessionManager transport metadata concurrency", () => {
-  it("preserves an interleaved writer while untrusted screening is awaited", async () => {
+  it.each(["off", "on"])("preserves an interleaved writer and screened prompt with context manager %s", async mode => {
     reg.initDb();
     const session = reg.createSession({
-      engine: "fixture",
+      engine: "ollama",
       source: "slack",
       sourceRef: "race-source",
-      sessionKey: "race-session",
+      sessionKey: "race-session-" + mode,
       transportMeta: { existing: "kept" },
     });
 
+    const { buildOllamaPrompt } = await import("../../engines/ollama.js");
+    let delivered = "";
     const engine: Engine = {
-      name: "fixture",
-      run: vi.fn().mockResolvedValue({
-        sessionId: "engine-session",
-        result: "done",
-      }),
+      name: "ollama",
+      async run(turn) {
+        delivered = buildOllamaPrompt(turn, turn.historyMessages ?? reg.getMessages(session.id));
+        return { sessionId: "engine-session", result: "done" };
+      },
     };
     const connector = {
       name: "fixture",
@@ -48,10 +55,10 @@ describe("SessionManager transport metadata concurrency", () => {
     } as unknown as Connector;
     const manager = new SessionManager({
       gateway: { port: 8888, host: "127.0.0.1" },
-      engines: { default: "fixture" },
+      engines: { default: "ollama", ollama: { model: "local" } },
       connectors: {},
       mcp: {},
-      contextManager: { mode: "off" },
+      context: { managerMode: mode },
     } as any, new Map([[engine.name, engine]]));
 
     const gateEntered = deferred();
@@ -105,6 +112,8 @@ describe("SessionManager transport metadata concurrency", () => {
     releaseGate.resolve();
     await run;
 
+    expect(delivered).toContain("screened prompt");
+    expect(delivered).not.toContain("external text");
     expect(reg.getSession(session.id)?.transportMeta).toMatchObject({
       existing: "kept",
       incoming: "kept",
