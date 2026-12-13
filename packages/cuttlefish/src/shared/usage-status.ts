@@ -47,6 +47,8 @@ export interface UsageStatus {
   /** Epoch seconds when the binding window resets, if known. */
   resetsAt?: number;
   source: "live" | "recorded" | "estimate" | "none";
+  /** Preserve the adapter's snapshot freshness for telemetry and advisory comparisons. */
+  stale?: boolean;
   /** True when the provider exposes no authoritative quota endpoint and Cuttlefish is using local accounting. */
   estimated?: boolean;
 }
@@ -134,6 +136,7 @@ export function getRecordedReset(engine: string, fallbackWindowMins: number, now
 // ── status from inputs (pure) ────────────────────────────────────────────────
 export interface SnapshotLike {
   available?: boolean;
+  stale?: boolean;
   status?: string;
   windows?: Array<{ usedPercent?: number; resetsAt?: number }>;
 }
@@ -152,9 +155,10 @@ export function statusFromInputs(
       const rem = 100 - w.usedPercent;
       if (rem < worst) { worst = rem; bindingReset = w.resetsAt; }
     }
-    if (worst <= 0) return { engine, state: "exhausted", remainingPercent: Math.max(0, worst), resetsAt: bindingReset ?? recordedReset, source: "live" };
-    if (worst <= lowPercent) return { engine, state: "low", remainingPercent: worst, resetsAt: bindingReset, source: "live" };
-    return { engine, state: "ok", remainingPercent: worst, source: "live" };
+    const observed = { engine, source: "live" as const, ...(snapshot?.stale ? { stale: true } : {}) };
+    if (worst <= 0) return { ...observed, state: "exhausted", remainingPercent: Math.max(0, worst), resetsAt: bindingReset ?? recordedReset };
+    if (worst <= lowPercent) return { ...observed, state: "low", remainingPercent: worst, resetsAt: bindingReset };
+    return { ...observed, state: "ok", remainingPercent: worst };
   }
   // No usable live snapshot — fall back to the recorded "rate-limited until" clock.
   if (recordedReset !== undefined) return { engine, state: "exhausted", resetsAt: recordedReset, source: "recorded" };

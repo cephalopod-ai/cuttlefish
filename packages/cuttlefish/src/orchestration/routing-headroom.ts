@@ -21,6 +21,7 @@ export interface EngineHeadroomOptions {
 
 export interface HeadroomFilterResult {
   allowed: Worker[];
+  observed?: Map<string, UsageStatus>;
   rejected: Array<{ worker: Worker; headroom: EngineHeadroomResult }>;
 }
 
@@ -59,11 +60,13 @@ export async function filterWorkersWithHeadroom(
   opts: EngineHeadroomOptions = {},
 ): Promise<HeadroomFilterResult> {
   const allowed: Worker[] = [];
+  const observed = new Map<string, UsageStatus>();
   const rejected: HeadroomFilterResult["rejected"] = [];
   for (const worker of workers) {
     const headroom = await engineHasHeadroom(worker, config, opts);
+    if (headroom.status) observed.set(worker.id, headroom.status);
     if (headroom.ok) allowed.push(worker);
     else rejected.push({ worker, headroom });
   }
-  return { allowed, rejected };
+  return { allowed, rejected, observed };
 }

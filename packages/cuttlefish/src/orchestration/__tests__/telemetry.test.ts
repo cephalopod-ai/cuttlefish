@@ -110,6 +110,64 @@ describe("orchestration telemetry", () => {
     expect(read.records[0].worker_id).toBe("new-worker");
   });
 
+  it("reports partial log reads even when the cutoff coincides with a record boundary", () => {
+    const logPath = path.join(tmpDir, "tail.jsonl");
+    const line = JSON.stringify(record());
+    fs.writeFileSync(logPath, line + "\n" + line);
+    for (const opts of [{ maxBytes: Buffer.byteLength(line) }, { maxRecords: 1 }]) {
+      const read = readOrchestrationTelemetry(logPath, opts);
+      expect(read.records).toHaveLength(1);
+      expect(summarizeOrchestrationTelemetry(read)).toMatchObject({ tasks: null, logTruncated: true });
+    }
+  });
+
+  it("keeps context occupancy and subscription estimates out of measured totals", () => {
+    const logPath = path.join(tmpDir, "resources.jsonl");
+    appendOrchestrationTelemetry(record({ tokens: null, context_tokens: 9320, estimated_cost: 10,
+      subscription_utilization: 73.2, subscription_headroom: 26.8, usage_partial: true }), { logPath });
+    appendOrchestrationTelemetry(record({ session_id: "crossed", provider_transitions: 1, provider_path: ["mock", "other"],
+      effective_engine: "other", input_tokens: 95, cached_input_tokens: 19, output_tokens: 20, reasoning_tokens: 5,
+      tokens: 115, agent_turns: 3, tool_calls: 4, auxiliary_calls: 1, local_compute_ms: 574,
+      cost: 1, rate_limit_events: 1, rate_limit_reset_at: "2026-12-03T00:00:00Z" }), { logPath });
+    appendOrchestrationTelemetry(record({ session_id: "orphan", disposition: "discarded", cost: 12 }), { logPath });
+    const summary = summarizeOrchestrationTelemetry(readOrchestrationTelemetry(logPath));
+    expect(summary.totals).toMatchObject({ count: 2, peakContextTokens: 9320, contextSamples: 1, avgTokens: 115,
+      inputTokens: 95, cachedInputTokens: 19, outputTokens: 20, reasoningTokens: 5, agentTurns: 3, toolCalls: 4,
+      auxiliaryCalls: 1, localComputeMs: 574, latestSubscriptionUtilization: 73.2, latestSubscriptionHeadroom: 26.8,
+      avgCost: 1, costSamples: 1, estimatedCost: 10, estimateSamples: 1, usagePartial: 1, rateLimitEvents: 1,
+      latestResetAt: "2026-12-03T00:00:00Z", providerTransitions: 1 });
+    expect(summary.byProvider.mixed.totalCost).toBe(1);
+    expect(summary.byProvider.mock.avgCost).toBeNull();
+    expect(summary.byProvider.other).toBeUndefined();
+  });
+
+  it("retains reported charges and estimates separately on a subscription round trip", () => {
+    const logPath = path.join(tmpDir, "roundtrip.jsonl");
+    appendOrchestrationTelemetry(record({ provider: "claude", effective_engine: "claude",
+      provider_path: ["claude", "mock", "claude"], provider_transitions: 2, cost: 0.5, estimated_cost: 3 }), { logPath });
+    const read = readOrchestrationTelemetry(logPath);
+    expect(read.records[0]).toMatchObject({ cost: 0.5, estimated_cost: 3 });
+    expect(summarizeOrchestrationTelemetry(read).byProvider.mixed).toMatchObject({ totalCost: 0.5, estimatedCost: 3 });
+  });
+
+  it("normalizes historical board context and subscription equivalents, rejects negative observations", () => {
+    const logPath = path.join(tmpDir, "mixed.jsonl");
+    const rows = [
+      record({ provider: "claude", cost: 2, tokens: 32000, coordinator_id: "ticket-dispatch:manual" }),
+      record({ provider: "mock", effective_engine: "codex", cost: 4, tokens: 500, worker_id: "other" }),
+      record({ cost: -1 }), record({ tokens: -1 }), record({ tool_calls: -99 }),
+      record({ cost: 1, tokens: 300, coordinator_id: "ticket-dispatch:manual", input_tokens: 200,
+        output_tokens: 100, context_tokens: 1700, session_id: "modern" }),
+    ];
+    fs.writeFileSync(logPath, rows.map(row => JSON.stringify(row)).join("\n"));
+    const read = readOrchestrationTelemetry(logPath);
+    expect(read.skippedLines).toBe(3);
+    expect(summarizeOrchestrationTelemetry(read).totals).toMatchObject({
+      count: 3, totalCost: 1, costSamples: 1, estimatedCost: 6, estimateSamples: 2,
+      totalTokens: 800, tokenSamples: 2, peakContextTokens: 32000, contextSamples: 2,
+    });
+  });
+
   it("prunes telemetry by age and record count while dropping corrupt lines", () => {
     const logPath = path.join(tmpDir, "retained-runs.jsonl");
     fs.writeFileSync(logPath, [

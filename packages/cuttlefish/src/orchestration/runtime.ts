@@ -119,6 +119,7 @@ export class OrchestrationRuntime {
   private readonly worktrees: WorktreeOptions;
   private readonly cuttlefishConfig?: CuttlefishConfig;
   private readonly headroomFilter: HeadroomFilter;
+  private shadowHeadroom?: { at: number; result: HeadroomFilterResult };
   private readonly staleDispatchingContinuationMs: number;
   private expiredLeaseHandler?: ExpiredLeaseHandler;
   private lastExpiredLeaseHandling: ExpiredLeaseHandlingResult[] = [];
@@ -351,16 +352,51 @@ export class OrchestrationRuntime {
   }
 
   markLiveContinuationFailed(taskId: string, coordinatorId: string, error: string, allocationId?: string): void {
-    this.store.markLiveContinuationState(taskId, coordinatorId, "failed", {
+    const failed = this.store.markLiveContinuationState(taskId, coordinatorId, "failed", {
       allocationId: allocationId ?? null,
       lastError: error,
       expectedCurrentState: "dispatching",
       expectedAllocationId: allocationId ?? null,
     });
+    if (failed?.task.contractId && failed.mode === "single_worker_with_review" && this.resumeQueuedRunHandler && !this.closing) {
+      const revision = this.scheduleRevision(failed);
+      this.resumeDispatches.add(revision);
+      void revision.finally(() => this.resumeDispatches.delete(revision));
+    }
+  }
+
+  private async scheduleRevision(row: LiveRunContinuationRecord) {
+    try {
+      if (!this.store.contracts.canRevise(row)) return;
+      const result = await this.retryFailedLiveContinuation(row.taskId, row.coordinatorId, row.task.contractId);
+      logger.info(`Review revision for ${row.task.contractId} · ${result.ok ? result.state : result.reason}`);
+    } catch (error) {
+      logger.warn(`Review revision withheld for ${row.task.contractId} · ${String(error)}`);
+    }
   }
 
   listWorkers() {
     return this.config.workers.map((worker) => ({ ...worker }));
+  }
+
+  subscriptionHeadroom(workerId: string) {
+    const snapshot = this.shadowHeadroom;
+    if (!snapshot || Date.now() - snapshot.at > 60_000 || snapshot.at > Date.now()) return null;
+    const status = snapshot.result.observed?.get(workerId);
+    const remaining = status?.remainingPercent;
+    return status?.source === "live" && !status.stale && !status.estimated && remaining != null && remaining >= 0 && remaining <= 100
+      ? remaining : null;
+  }
+
+  /** Reuse the admission observation. Shadow routing must not probe a provider or expire a hold. */
+  shadowCandidates(leaseId: string, allowedWorkerIds?: string[]) {
+    const snapshot = this.shadowHeadroom;
+    if (!snapshot || Date.now() - snapshot.at > 60_000 || snapshot.at > Date.now()) return [];
+    const held = new Set(this.store.listHolds().flatMap(h => h.workerIds));
+    const allowed = new Set(snapshot.result.allowed.map(w => w.id)
+      .filter(id => !held.has(id) && (!allowedWorkerIds || allowedWorkerIds.includes(id))));
+    return this.scheduler.qualifiedAlternatives(leaseId, allowed)
+      .map(worker => ({ worker, status: snapshot.result.observed?.get(worker.id) }));
   }
 
   listLeases() {
@@ -483,7 +519,7 @@ export class OrchestrationRuntime {
     return hold;
   }
 
-  async retryFailedLiveContinuation(taskId: string, coordinatorId: string): Promise<RetryLiveContinuationResult> {
+  async retryFailedLiveContinuation(taskId: string, coordinatorId: string, revises?: string): Promise<RetryLiveContinuationResult> {
     const current = this.store.getLiveContinuation(taskId, coordinatorId);
     if (!current) {
       return {
@@ -515,13 +551,14 @@ export class OrchestrationRuntime {
     let queued: LiveRunContinuationRecord | undefined;
     const result = this.store.transactionImmediate(() => {
       const latest = this.getLiveContinuation(taskId, coordinatorId);
-      if (latest?.updatedAt !== current.updatedAt || latest.retryCount !== current.retryCount) return;
+      if (latest?.updatedAt !== current.updatedAt || latest.retryCount !== current.retryCount
+        || latest.task.contractId !== current.task.contractId || (revises && latest.task.contractId !== revises)) return;
       queued = this.store.markLiveContinuationState(taskId, coordinatorId, "queued", {
         allocationId: null, lastError: null, expectedCurrentState: "failed",
         expectedAllocationId: current.allocationId ?? null,
       });
       if (!queued) return;
-      this.store.contracts.retry(queued, this.config);
+      this.store.contracts.retry(queued, this.config, revises);
       const admission = this.scheduler.requestAllocation(buildContinuationRequest(queued, this.config), {
         allowedWorkerIds: paused || !this.resumeQueuedRunHandler ? new Set() : allowed,
       });
@@ -769,13 +806,16 @@ export class OrchestrationRuntime {
   }
 
   private async resolveLiveHeadroomWorkerIds(): Promise<Set<string> | undefined> {
+    this.shadowHeadroom = undefined;
     const heldWorkerIds = this.activeHeldWorkerIds();
     if (!this.cuttlefishConfig) {
       if (heldWorkerIds.size === 0) return undefined;
       return new Set(this.config.workers.map((worker) => worker.id).filter((workerId) => !heldWorkerIds.has(workerId)));
     }
     try {
+      const at = Date.now();
       const result = await this.headroomFilter(this.config.workers, this.cuttlefishConfig);
+      this.shadowHeadroom = { at, result };
       if (result.rejected.length > 0) {
         logger.debug(
           `Orchestration headroom filtered ${result.rejected.length} worker(s): ${

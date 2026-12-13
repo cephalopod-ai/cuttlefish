@@ -1,4 +1,4 @@
-import { laneBinding, validateAppliedLane } from "./contracts/lanes.js";
+import { laneBinding, validateAppliedLane, type LaneDecisions } from "./contracts/lanes.js";
 import { safeWriteFile } from "../shared/safe-write.js";
 import { archiveLosingLane, commitSelection, patchDigest, verifiedPatch, verifyLaneArchive } from "./lane-selection.js";
 import { randomUUID } from "node:crypto";
@@ -40,10 +40,17 @@ export type DualLaneApplyResult =
   | { ok: true; taskId: string; selectedLane: "openai" | "anthropic"; baseCwd: string; patchPath: string; attemptId: string };
 
 export async function applyAndValidateWinner(opts: Parameters<typeof applyDualLaneWinner>[0] & { store: OrchestrationStore }) {
-  const applied = applyWinner(opts, true);
-  if (!applied.ok) return applied;
-  const verification = await validateAppliedLane(opts.store, opts.taskId, opts.coordinatorId, applied.patchPath);
-  return verification ? { ...applied, verification, human: applied.selectedLane, execution: "applied" } : applied;
+  const application: { owner?: LaneDecisions } = {};
+  try {
+    const applied = applyWinner(opts, application);
+    if (!applied.ok || !application.owner) return applied;
+    const verification = await validateAppliedLane(opts.store, opts.taskId, opts.coordinatorId, applied.patchPath, application.owner);
+    return { ...applied, verification, human: applied.selectedLane, execution: "applied" };
+  } catch (error) {
+    try { application.owner?.interrupt(); }
+    catch (lost) { logger.warn("Lane interruption deferred to boot recovery: " + String(lost)); }
+    throw error;
+  }
 }
 
 /** Store the prompt shared by both lanes. */
@@ -109,23 +116,26 @@ export function applyDualLaneWinner(opts: {
   winnerLane: string;
   store?: OrchestrationStore;
 }): DualLaneApplyResult {
-  return applyWinner(opts, false);
+  return applyWinner(opts);
 }
 
-function applyWinner(opts: Parameters<typeof applyDualLaneWinner>[0], validationBound: boolean): DualLaneApplyResult {
+function applyWinner(opts: Parameters<typeof applyDualLaneWinner>[0], application?: { owner?: LaneDecisions }): DualLaneApplyResult {
   const selectedLane = parseLane(opts.winnerLane);
   if (!selectedLane) return { ok: false, reason: "invalid_lane", message: `invalid dual-lane winner: ${opts.winnerLane}` };
   const manifest = readDualLaneManifest(opts.taskId, opts.coordinatorId);
   if (!manifest) return { ok: false, reason: "not_found", message: `no dual-lane run found for task ${opts.taskId}` };
   try {
     const bound = laneBinding(manifest, opts.store);
-    if (bound && !validationBound) throw Error("Versioned application requires final validation");
+    if (bound && !application) throw Error("Versioned application requires final validation");
     // V1 always requires explicit selection. Never let a restored manifest
     // send a different requested lane through the legacy direct-apply path.
     if (bound && (manifest.state !== "selected" || !manifest.selectedLane)) {
       throw Error("Select the requested winner before applying");
     }
-    if (bound) opts.store!.contracts.lanes(bound).verify(manifest, "apply");
+    if (bound && application) {
+      application.owner = opts.store!.contracts.lanes(bound);
+      application.owner.verify(manifest, "apply");
+    }
   } catch (error) {
     return { ok: false, reason: "invalid_state", message: String(error) };
   }
@@ -197,16 +207,19 @@ function applyWinner(opts: Parameters<typeof applyDualLaneWinner>[0], validation
     // attempt happened rather than silent inconsistency. Cleared once the
     // outcome (applied/failed) has been durably recorded below.
     const attemptId = `apply_${randomUUID()}`;
+    application?.owner?.claimApply(manifest, attemptId);
     const withPendingApply = updateDualLaneManifest({
       ...manifest,
       pendingApply: { attemptId, lane: selectedLane, startedAt: new Date().toISOString(), patchPath: patchRecord.path,
         patchDigest: patchDigest(patch), baseRevision: winner.worktree.baseRevision },
     });
+    application?.owner?.heartbeat("apply");
     try {
       applyPatchToGitWorkspace(manifest.baseCwd, patch);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       recordPatchAttempt(opts.store, opts.taskId, selectedLane, "failed", manifest.baseCwd, patchRecord.path, message, attemptId);
+      application?.owner?.record(withPendingApply, "apply", patchRecord.path, [], "Application failed");
       updateDualLaneManifest({ ...withPendingApply, pendingApply: null });
       return { ok: false, reason: "conflict", message: `winner patch conflicts or cannot apply: ${message}` };
     }

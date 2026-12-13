@@ -120,9 +120,55 @@ describe("web-session turn accounting (PT-SC-04)", () => {
         return;
       }
       expect(delivered).toContain("earlier work (reviewed)");
+      expect(delivered).toContain("historical only");
+      expect(delivered).toContain("Prior approvals do not transfer");
     }
     expect(delivered).toContain("earlier work");
     expect(delivered).not.toContain("private-value");
+  });
+
+  it("keeps the latest reported tool error and objective across repeated provider switches", async () => {
+    const { reg, runWebSession } = await setup();
+    const { registerHandoff } = await import("../../sessions/handoff.js");
+    const prompt = "fix the failing arithmetic test";
+    const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:tool-failure", prompt });
+    let patch = "original";
+    const release = registerHandoff(session.id, () => ({ patch, source: "repo", expires: Date.now() + 10000, checks: [] }));
+    const limited = { result: "", sessionId: "source", error: "rate limit", rateLimit: { status: "rejected" as const } };
+    const source = fakeEngine(async turn => {
+      turn.onStream?.({ type: "tool_result", content: "first (exit 1): old error" });
+      patch = "edited";
+      turn.onStream?.({ type: "tool_result", content: "Edited: src/math.ts" });
+      turn.onStream?.({ type: "tool_use", toolName: "command_execution", content: "check" });
+      turn.onStream?.({ type: "tool_result", content: "check --token sensitive (exit 1): FAIL math.ts:27 API_KEY=hidden" });
+      turn.onStream?.({ type: "tool_result", content: "lookup (exit 0): unrelated success" });
+      return limited;
+    });
+    const prompts: string[] = [];
+    const second = fakeEngine(async turn => { prompts.push(turn.prompt); return limited; }, { name: "codex" });
+    const target = fakeEngine(async turn => { prompts.push(turn.prompt); return { result: "done", sessionId: "target" }; }, { name: "ollama" });
+    const engines = new Map([["claude", source], ["codex", second], ["ollama", target]]);
+    const config = {
+      gateway: { host: "127.0.0.1", port: 8888 },
+      engines: { default: "claude", claude: { model: "opus" }, codex: { model: "gpt" }, ollama: { model: "local" } },
+      modelFallback: { globalChain: [{ engine: "codex", model: "gpt" }, { engine: "ollama", model: "local" }] },
+    } as unknown as CuttlefishConfig;
+    const context = { getConfig: () => config, emit: vi.fn(), connectors: new Map(),
+      sessionManager: { getEngine: (name: string) => engines.get(name), getEngines: () => engines, getQueue: () => new SessionQueue() } } as any;
+    try {
+      await runWebSession(session, prompt, source, config, context);
+      expect(prompts).toHaveLength(2);
+      for (const received of prompts) {
+        expect(received.match(/Model Fallback Handoff/g)).toHaveLength(1);
+        expect(received).toContain(prompt);
+        expect(received).toContain('"patch":"edited"');
+        expect(received).toContain('"observed":"unknown"');
+        expect(received).toContain("unverified worker tool result");
+        expect(received).toContain("FAIL math.ts:27");
+        expect(received).toContain("Reproduce the reported command failure");
+        expect(received).not.toMatch(/sensitive|hidden|old error|unrelated success/);
+      }
+    } finally { release(); }
   });
 
   it("uses the same exactly-once rule for fallback and retry completions", async () => {

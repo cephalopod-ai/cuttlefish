@@ -204,6 +204,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_run_contracts_task_rev ON run_contracts (t
 CREATE INDEX IF NOT EXISTS idx_run_contracts_phase ON run_contracts (phase, updated_at);
 CREATE INDEX IF NOT EXISTS idx_run_contracts_projection_pending ON run_contracts (projection_pending, updated_at);
 CREATE INDEX IF NOT EXISTS idx_run_contracts_run ON run_contracts (run_id);
+CREATE INDEX IF NOT EXISTS idx_run_contracts_admission ON run_contracts (created_at);
+CREATE INDEX IF NOT EXISTS idx_run_contracts_eligibility ON run_contracts (task_sha256, revision);
 
 -- Separate from task_json so losing a contract reference cannot downgrade a job.
 CREATE TABLE IF NOT EXISTS live_contract_bindings (

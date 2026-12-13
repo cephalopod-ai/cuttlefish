@@ -1,6 +1,6 @@
 import { wrapUntrustedMessage } from "../untrusted-input.js";
 import { redactText } from "../../shared/redact.js";
-import { createHash } from "node:crypto";
+import { historyGroups, omission, reference } from "./history.js";
 import type {
   ContextDropRecord,
   ContextManagedHistoryMessage,
@@ -20,6 +20,7 @@ export interface SelectContextMessagesResult {
   messages: ContextManagedHistoryMessage[];
   estimatedTokensBefore: number;
   estimatedTokensAfter: number;
+  estimatedOverflowTokens: number;
   slots: ContextSlotUsage[];
   dropped: ContextDropRecord[];
   summarized: ContextSummaryRecord[];
@@ -34,130 +35,108 @@ export function selectContextMessages(input: SelectContextMessagesInput): Select
   const dropped: ContextDropRecord[] = [];
   const summarized: ContextSummaryRecord[] = [];
   const baseTokens = estimateTokens(input.systemPrompt) + estimateTokens(input.prompt);
-  const nonPartial = input.historyMessages.filter((message) => {
-    if (!message.partial) return true;
-    dropped.push({ reason: "partial_message", role: message.role, chars: message.content.length });
-    return false;
-  });
-  const estimatedTokensBefore = baseTokens + estimateMessageTokens(nonPartial);
-  let required = requiredMessageIndexes(nonPartial, input.prompt);
-
-  let candidates = nonPartial;
-  if (estimatedTokensBefore > input.availableInputTokens) {
-    candidates = dropDuplicateLowValueMessages(candidates, required, dropped);
-    required = requiredMessageIndexes(candidates, input.prompt);
-    candidates = truncateLongLowValueMessages(candidates, required, summarized);
-  }
-
-  const selectedIndexes = selectNewestWithinBudget(candidates, required, input.availableInputTokens - baseTokens);
-  const omitted = candidates.filter((_, index) => !selectedIndexes.has(index));
-  for (const message of omitted) {
-    dropped.push({ reason: "over_budget", role: message.role, chars: message.content.length });
-  }
-
-  const selected = candidates.filter((_, index) => selectedIndexes.has(index));
-  if (omitted.length > 0) {
-    const summary = buildExtractiveSummary(omitted);
-    if (summary) {
-      selected.unshift(summary);
-      summarized.push({ reason: "older_messages_extract", originalMessages: omitted.length, summaryChars: summary.content.length });
+  const history = input.historyMessages;
+  const estimatedTokensBefore = baseTokens + estimateMessageTokens(history.filter(m => !m.partial));
+  const reduce = estimatedTokensBefore > input.availableInputTokens;
+  const groups = historyGroups(history, dropped, reduce);
+  const indexes = groups.flat().sort((a, b) => a - b);
+  const latest = (predicate: (message: ContextManagedHistoryMessage) => boolean) => {
+    for (let i = indexes.length - 1; i >= 0; i--) {
+      if (predicate(history[indexes[i]])) return indexes[i];
+    }
+  };
+  const objective = latest(m => m.role === "user" && m.content.trim() === input.prompt.trim()) ?? latest(m => m.role === "user");
+  const assistant = latest(m => m.role === "assistant");
+  const diagnostic = reduce ? latest(m => isLowValue(m) && DIAGNOSTIC.test(m.content)) : undefined;
+  const pinned = new Set([objective, assistant, diagnostic]);
+  const candidates = history.slice();
+  if (reduce) {
+    const objectiveTokens = objective === undefined ? 0 : estimateTokens(history[objective].content);
+    const pinnedRows = groups.filter(group => group.some(i => pinned.has(i))).flat().filter(i => i !== objective);
+    const charsPerRow = Math.floor((input.availableInputTokens - baseTokens - objectiveTokens) * 4 / Math.max(1, pinnedRows.length));
+    // Reserve space for the data boundary and reference. If the protected
+    // objective and minimum diagnostic still overflow, report the estimate.
+    const pinnedLimit = Math.max(80, Math.min(TRUNCATED_LOW_VALUE_CHARS, charsPerRow - 256));
+    for (const i of indexes) {
+      const m = history[i];
+      const protectedRow = pinnedRows.includes(i);
+      if (i === objective || !isLowValue(m) || m.content.length <= (protectedRow ? Math.min(charsPerRow, LONG_LOW_VALUE_CHARS) : LONG_LOW_VALUE_CHARS)) continue;
+      if (protectedRow && m.content.length <= pinnedLimit + 256) continue;
+      const text = redactText(m.content);
+      const limit = protectedRow ? pinnedLimit : TRUNCATED_LOW_VALUE_CHARS;
+      const excerpt = i === diagnostic ? diagnosticExcerpt(text, limit) : text.slice(0, limit);
+      const ref = reference(m);
+      const content = wrapUntrustedMessage(`${excerpt}\n\n[truncated by context manager] [source ${ref}]`, { source: "truncated history" });
+      summarized.push({ reason: "long_tool_output_truncated", originalMessages: 1, summaryChars: content.length, refs: [ref] });
+      candidates[i] = { ...m, role: m.role === "system" ? "assistant" : m.role, content };
     }
   }
 
+  const selectedIndexes = new Set<number>();
+  let used = baseTokens;
+  for (const required of [true, false]) {
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const group = groups[i];
+      if (group.some(index => pinned.has(index)) !== required) continue;
+      const tokens = group.reduce((sum, index) => sum + estimateTokens(candidates[index].content), 0);
+      if (required || used + tokens <= input.availableInputTokens) {
+        for (const index of group) selectedIndexes.add(index);
+        used += tokens;
+      }
+    }
+  }
+
+  const omitted = indexes.filter(i => !selectedIndexes.has(i)).map(i => history[i]);
+  for (const message of omitted) dropped.push(omission(message, "over_budget"));
+  const selected = candidates.filter((_, index) => selectedIndexes.has(index));
+  const summary = buildExtractiveSummary(omitted, input.availableInputTokens - used);
+  if (summary) {
+    selected.unshift(summary);
+    summarized.push({ reason: "older_messages_extract", originalMessages: omitted.length,
+      summaryChars: summary.content.length, refs: omitted.slice(-4).map(reference) });
+  }
   const estimatedTokensAfter = baseTokens + estimateMessageTokens(selected);
   const slots = slotUsage(input.systemPrompt, selected);
-  return { messages: selected, estimatedTokensBefore, estimatedTokensAfter, slots, dropped, summarized };
+  const estimatedOverflowTokens = Math.max(0, estimatedTokensAfter - input.availableInputTokens);
+  return { messages: selected, estimatedTokensBefore, estimatedTokensAfter, estimatedOverflowTokens, slots, dropped, summarized };
 }
 
-function requiredMessageIndexes(messages: ContextManagedHistoryMessage[], prompt: string): Set<number> {
-  const required = new Set<number>();
-  const latestUserWithPrompt = lastIndexOf(messages, (message) => message.role === "user" && message.content.trim() === prompt.trim());
-  const latestUser = latestUserWithPrompt >= 0 ? latestUserWithPrompt : lastIndexOf(messages, (message) => message.role === "user");
-  if (latestUser >= 0) required.add(latestUser);
-  const latestAssistant = lastIndexOf(messages, (message) => message.role === "assistant");
-  if (latestAssistant >= 0) required.add(latestAssistant);
-  return required;
+// Tool text is never proof of validation. Keep the last actionable lines
+// even when a diagnostic occurs after thousands of characters of progress.
+const DIAGNOSTIC = /\b(?:error|failed|failure|fail|exception|unresolved|blocked)\b/i;
+function diagnosticExcerpt(text: string, limit: number) {
+  const lines = text.split("\n");
+  let index = lines.length - 1;
+  while (index >= 0 && !DIAGNOSTIC.test(lines[index])) index--;
+  if (index < 0) return text.slice(-limit);
+  const start = Math.max(0, lines[index].search(DIAGNOSTIC) - Math.min(128, Math.floor(limit / 4)));
+  return lines.slice(index, index + 8).join("\n").slice(start, start + limit);
 }
 
-function lastIndexOf<T>(items: T[], predicate: (item: T) => boolean): number {
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (predicate(items[i])) return i;
-  }
-  return -1;
-}
-
-function dropDuplicateLowValueMessages(
-  messages: ContextManagedHistoryMessage[],
-  required: Set<number>,
-  dropped: ContextDropRecord[],
-): ContextManagedHistoryMessage[] {
-  const seen = new Set<string>();
-  const keep = new Set<number>();
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (!isLowValue(message)) {
-      keep.add(i);
-      continue;
-    }
-    const sig = signature(message);
-    if (seen.has(sig) && !required.has(i)) {
-      dropped.push({ reason: "duplicate_low_value", role: message.role, chars: message.content.length });
-      continue;
-    }
-    seen.add(sig);
-    keep.add(i);
-  }
-  return messages.filter((_, index) => keep.has(index));
-}
-
-function truncateLongLowValueMessages(
-  messages: ContextManagedHistoryMessage[],
-  required: Set<number>,
-  summarized: ContextSummaryRecord[],
-): ContextManagedHistoryMessage[] {
-  return messages.map((message, index) => {
-    if (required.has(index) || !isLowValue(message) || message.content.length <= LONG_LOW_VALUE_CHARS) return message;
-    const content = `${redactText(message.content).slice(0, TRUNCATED_LOW_VALUE_CHARS).trimEnd()}\n\n[truncated by context manager]`;
-    summarized.push({ reason: "long_tool_output_truncated", originalMessages: 1, summaryChars: content.length });
-    return { ...message, role: message.role === "system" ? "assistant" : message.role,
-      content: wrapUntrustedMessage(content, { source: "truncated history" }) };
-  });
-}
-
-function selectNewestWithinBudget(messages: ContextManagedHistoryMessage[], required: Set<number>, availableHistoryTokens: number): Set<number> {
-  const selected = new Set<number>(required);
-  let used = [...selected].reduce((sum, index) => sum + estimateTokens(messages[index]?.content), 0);
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (selected.has(i)) continue;
-    const tokens = estimateTokens(messages[i].content);
-    if (used + tokens <= availableHistoryTokens) {
-      selected.add(i);
-      used += tokens;
-    }
-  }
-  return selected;
-}
-
-function buildExtractiveSummary(omitted: ContextManagedHistoryMessage[]): ContextManagedHistoryMessage | null {
-  if (omitted.length === 0) return null;
+function buildExtractiveSummary(omitted: ContextManagedHistoryMessage[], remainingTokens: number): ContextManagedHistoryMessage | null {
+  const title = "Older conversation omitted by context manager.";
+  const available = Math.min(SUMMARY_MAX_CHARS, 4 * remainingTokens - wrapUntrustedMessage("", { source: "history" }).length);
+  if (omitted.length === 0 || available < title.length) return null;
   const roleCounts = omitted.reduce<Record<string, number>>((acc, message) => {
     acc[message.role] = (acc[message.role] ?? 0) + 1;
     return acc;
   }, {});
   const roleText = Object.entries(roleCounts).map(([role, count]) => `${role}: ${count}`).join(", ");
-  const excerpts = omitted.slice(0, 4).map((message) => {
+  const excerpts = omitted.slice(-4).map((message) => {
     const oneLine = redactText(message.content).replace(/\s+/g, " ").trim().slice(0, SUMMARY_EXCERPT_CHARS);
-    return `- ${message.role}: ${oneLine}`;
+    return `- ${message.role} [source ${reference(message)}]: ${oneLine}`;
   });
   const content = [
-    "Older conversation omitted by context manager.",
+    title,
     `Omitted messages: ${omitted.length} (${roleText}).`,
     "Extractive excerpts:",
     ...excerpts,
-  ].join("\n").slice(0, SUMMARY_MAX_CHARS);
+  ].join("\n").slice(0, available);
+  const wrapped = wrapUntrustedMessage(content, { source: "history" });
+  if (estimateTokens(wrapped) > remainingTokens) return null;
   return {
     role: "assistant",
-    content: wrapUntrustedMessage(content, { source: "history" }),
+    content: wrapped,
     timestamp: Math.min(...omitted.map((message) => message.timestamp ?? Date.now())) - 1,
   };
 }
@@ -190,9 +169,6 @@ function slotUsage(systemPrompt: string, messages: ContextManagedHistoryMessage[
 }
 
 function isLowValue(message: ContextManagedHistoryMessage): boolean {
-  return message.role === "assistant" || message.role === "notification" || Boolean(message.toolCall);
-}
-
-function signature(message: ContextManagedHistoryMessage): string {
-  return createHash("sha256").update(message.role).update(message.toolCall ?? "").update("\0").update(message.content.trim()).digest("hex");
+  return message.role === "assistant" || message.role === "notification" || message.role === "tool"
+    || message.role === "tool_result" || message.role === "tool_request" || Boolean(message.toolCall);
 }

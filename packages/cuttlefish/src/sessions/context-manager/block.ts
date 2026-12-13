@@ -19,6 +19,7 @@ export type ContextStrategy =
 
 export type ContextDropReason =
   | "partial_message"
+  | "incomplete_tool_pair"
   | "duplicate_low_value"
   | "over_budget";
 
@@ -26,7 +27,12 @@ export type ContextSummaryReason =
   | "older_messages_extract"
   | "long_tool_output_truncated";
 
-export type ContextManagedHistoryMessage = EngineHistoryMessage;
+export type ContextManagedHistoryMessage = EngineHistoryMessage & {
+  id?: string;
+  toolId?: string;
+  blocks?: unknown[];
+  media?: unknown[];
+};
 
 export interface ContextSlotUsage {
   slot: ContextSlot;
@@ -37,12 +43,14 @@ export interface ContextDropRecord {
   reason: ContextDropReason;
   role: string;
   chars: number;
+  ref: string;
 }
 
 export interface ContextSummaryRecord {
   reason: ContextSummaryReason;
   originalMessages: number;
   summaryChars: number;
+  refs: string[];
 }
 
 export interface ContextPacketMetadata {
@@ -52,6 +60,7 @@ export interface ContextPacketMetadata {
   strategy: ContextStrategy;
   estimatedTokensBefore: number;
   estimatedTokensAfter: number;
+  estimatedOverflowTokens?: number;
   projectedSavingsTokens?: number;
   contextLimit: number;
   reservedResponseTokens: number;

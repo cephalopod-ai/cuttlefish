@@ -30,6 +30,7 @@ import { resolveEffort } from "../shared/effort.js";
 import { effortLevelsForModel, engineAvailable, isKnownEngine } from "../shared/models.js";
 import { computeNextRetryDelayMs, computeRateLimitDeadlineMs, detectRateLimit } from "../shared/rateLimit.js";
 import { recordEngineRateLimit } from "../shared/usage-status.js";
+import { observedRun, type TurnObserver } from "../orchestration/provenance.js";
 import { runWithEngineEnvironment } from "../shared/engine-env.js";
 import { getSession, getMessages, updateSession, patchSessionTransportMeta } from "./registry.js";
 import { resolveSessionWorkspace } from "./session-workspace.js";
@@ -153,6 +154,7 @@ export interface RateLimitHandlerHooks {
 }
 
 export interface RateLimitHandlerOpts {
+  observeEngineTurn?: TurnObserver;
   dispatchAuthorization?: DispatchAuthorization;
   session: Session;
   /** Original payload used to verify dispatch authorization. */
@@ -281,7 +283,7 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
           if (denial) throw new Error(denial);
           fallbackResult = await runWithEngineEnvironment(
             sessionToken ? { CUTTLEFISH_SESSION_TOKEN: sessionToken } : {},
-            () => fallbackEngine.run({
+            () => observedRun(opts.observeEngineTurn, fallbackName, "rate_limit", fallbackEngine, {
             prompt: fallbackPrompt,
             source: session.source,
             ...(synthetic ? { historyMessages: [] } : {}),
@@ -396,7 +398,7 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
 
       const retryResult = await runWithEngineEnvironment(
         sessionToken ? { CUTTLEFISH_SESSION_TOKEN: sessionToken } : {},
-        () => engine.run({
+        () => observedRun(opts.observeEngineTurn, sourceEngine, "rate_limit_retry", engine, {
         prompt: preparedPrompt,
         ...(opts.historyMessages ? { historyMessages: opts.historyMessages } : {}),
         resumeSessionId: currentSession.engineSessionId ?? undefined,

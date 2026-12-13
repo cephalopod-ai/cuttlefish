@@ -89,9 +89,24 @@ export interface AllocationSummary {
   createdAt?: string
 }
 
+export interface ValidationCheck {
+  id: string
+  diagnostic: string
+  status: string
+  disposition?: string
+  profile?: string
+  profileRevision?: string
+  tests?: { discovered: number; executed: number; passed: number; failed: number; skipped: number; incomplete: number }
+  file?: string
+  line?: number
+  testId?: string
+  comparison?: string
+  baseline?: { status: string }
+}
+
 export interface ContinuationSummary {
   execution?: string
-  verification?: { status: string; patch?: string; reason?: string; checks?: Array<{ id: string; diagnostic: string; status: string }> }
+  verification?: { status: string; patch?: string; reason?: string; checks?: ValidationCheck[] }
   human?: string
   taskId: string
   coordinatorId: string
@@ -103,7 +118,93 @@ export interface ContinuationSummary {
   lastError?: string | null
 }
 
+export interface TaskPage {
+  cutoff: string
+  limit: number
+  offset: number
+}
+
+export interface TaskMetrics {
+  page: TaskPage & { nextOffset: number | null; partial: boolean; budgetLimited: boolean }
+  eligible: number
+  started: number
+  submitted: number
+  noPatch: number
+  blocked: number
+  cancelled: number
+  firstResolved: number
+  firstAttemptResolved: number
+  eventualResolved: number
+  patches: number
+  conclusive: number
+  verified: number
+  revisions: number
+  retryProviderChanges?: number | null
+  retryProviderComparisons?: number
+  reworked: number
+  recovered: number
+  recoveryAttempts: number
+  pendingSelection: number
+  candidateConclusive: number
+  candidateVerified: number
+  candidatePatches: number
+  selected: number
+  stale: number
+  missingEvidence: number
+  expiredEvidence: number
+  incompleteTasks: number
+  reviewSamples: number
+  measuredCost: number | null
+  reviewerFindings: number | null
+  humanInterventions: number
+  regressed: number
+  regressionSamples: number
+  costSamples: number
+  joinedTurns: number
+  expectedTurns: number
+  initiationRate: number | null
+  submissionRate: number | null
+  firstPassResolution: number | null
+  firstSubmissionSuccess: number | null
+  coverage: number | null
+  passRate: number | null
+  eventualResolution: number | null
+  recoveryRate: number | null
+  regressionRate: number | null
+  humanInterventionRate: number | null
+  costPerVerifiedTask: number | null
+  avgTimeToPatchMs: number | null
+  avgTimeToVerifiedMs: number | null
+  validationMs: number | null
+}
+
 export interface TelemetryBucket {
+  cachedInputTokens?: number
+  cachedInputSamples?: number
+  reasoningTokens?: number
+  reasoningSamples?: number
+  agentTurns?: number
+  turnSamples?: number
+  toolCalls?: number
+  toolSamples?: number
+  rateLimitEvents?: number
+  rateLimitSamples?: number
+  peakContextTokens?: number | null
+  latestSubscriptionUtilization?: number | null
+  latestSubscriptionHeadroom?: number | null
+  latestResetAt?: string | null
+  auxiliaryCalls?: number
+  auxiliarySamples?: number
+  localComputeMs?: number
+  computeSamples?: number
+  providerTransitions?: number
+  transitionSamples?: number
+  usagePartial?: number
+  candidateConclusive?: number
+  candidateVerified?: number
+  selected?: number
+  estimatedCost?: number
+  estimateSamples?: number
   costSamples?: number
   regressionSamples?: number
   endToEndSamples?: number
@@ -140,6 +241,8 @@ export interface TelemetrySummaryResponse {
   maxBytes: number
   maxRecords: number
   summary: {
+    tasks?: TaskMetrics | null
+    logTruncated?: boolean
     totals: TelemetryBucket
     byCohort?: Record<string, TelemetryBucket>
     byProvider: Record<string, TelemetryBucket>
@@ -186,9 +289,10 @@ export interface DualLaneSummary {
   comparisonReport: {
     taskId: string
     generatedAt: string
+    checksSource?: "historical_comparison"
     laneSummaries: Array<{
       laneId: "openai" | "anthropic"
-      checks?: Array<{ id: string; diagnostic: string; status: string }>
+      checks?: ValidationCheck[]
       changedFiles: string[]
       addedLines: number
       removedLines: number
@@ -243,7 +347,10 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return res.json()
 }
 
-export async function loadOrchestrationDashboard(): Promise<OrchestrationDashboardData> {
+export async function loadOrchestrationDashboard(page?: TaskPage): Promise<OrchestrationDashboardData> {
+  const query = page ? "?" + new URLSearchParams({
+    cutoff: page.cutoff, offset: String(page.offset), limit: String(page.limit),
+  }) : ""
   const [
     status,
     workers,
@@ -263,7 +370,7 @@ export async function loadOrchestrationDashboard(): Promise<OrchestrationDashboa
     get<{ holds: HoldSummary[] }>("/api/orchestration/holds"),
     get<{ allocations: AllocationSummary[] }>("/api/orchestration/allocations"),
     get<{ continuations: ContinuationSummary[] }>("/api/orchestration/continuations"),
-    get<TelemetrySummaryResponse>("/api/orchestration/telemetry/summary"),
+    get<TelemetrySummaryResponse>("/api/orchestration/telemetry/summary" + query),
     get<{ worktrees: WorktreeSummary[] }>("/api/orchestration/worktrees"),
     get<{ manifests: DualLaneSummary[] }>("/api/orchestration/dual-lane"),
   ])

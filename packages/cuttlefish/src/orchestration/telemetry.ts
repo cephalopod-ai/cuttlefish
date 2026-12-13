@@ -1,8 +1,12 @@
-import type { PatchOutcome } from "./contracts/metrics.js";
+import { matchesTurn, measureTasks, type TaskMetrics } from "./contracts/task-metrics.js";
+import { isSubscriptionProvider } from "./provenance.js";
+import { parseShadowRecommendation, type ShadowRecommendation } from "./shadow-routing.js";
+import type { PatchOutcomes } from "./contracts/metrics.js";
 import fs from "node:fs";
 import path from "node:path";
 import { LOGS_DIR } from "../shared/paths.js";
 
+export const INTERACTIVE_TELEMETRY_LIMITS = { maxBytes: 1_000_000, maxRecords: 5_000 } as const;
 export const ORCHESTRATION_TELEMETRY_LOG = path.join(LOGS_DIR, "orchestration-telemetry.jsonl");
 
 export type OrchestrationTelemetryDisposition =
@@ -27,6 +31,24 @@ export interface OrchestrationRunTelemetryRecord {
   cost: number | null;
   latency_ms: number | null;
   tokens: number | null;
+  contract_id?: string | null;
+  run_id?: string | null;
+  model_revision?: string | null;
+  host?: string | null;
+  rate_limit_reset_at?: string | null;
+  cached_input_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  agent_turns?: number | null;
+  tool_calls?: number | null;
+  rate_limit_events?: number | null;
+  auxiliary_calls?: number | null;
+  provider_transitions?: number | null;
+  local_compute_ms?: number | null;
+  subscription_utilization?: number | null;
+  subscription_headroom?: number | null;
+  provider_path?: string[];
+  usage_partial?: boolean;
+  shadow_route?: ShadowRecommendation;
   context_tokens?: number | null;
   input_tokens?: number | null;
   output_tokens?: number | null;
@@ -46,6 +68,7 @@ export interface OrchestrationRunTelemetryRecord {
 }
 
 export interface TelemetryReadResult {
+  truncated?: boolean;
   records: OrchestrationRunTelemetryRecord[];
   skippedLines: number;
 }
@@ -75,6 +98,18 @@ export interface TelemetryPruneResult {
 }
 
 export interface TelemetryBucket {
+  cachedInputTokens: number; cachedInputSamples: number;
+  reasoningTokens: number; reasoningSamples: number;
+  agentTurns: number; turnSamples: number;
+  toolCalls: number; toolSamples: number;
+  rateLimitEvents: number; rateLimitSamples: number;
+  auxiliaryCalls: number; auxiliarySamples: number;
+  localComputeMs: number; computeSamples: number;
+  providerTransitions: number; transitionSamples: number;
+  firstSubmissionSuccess: number | null;
+  candidateConclusive: number; candidateVerified: number; selected: number;
+  contextSamples: number; peakContextTokens: number | null; usagePartial: number;
+  latestSubscriptionUtilization: number | null; latestSubscriptionHeadroom: number | null; latestResetAt: string | null;
   count: number;
   dispositions: Record<string, number>;
   totalCost: number;
@@ -99,6 +134,8 @@ export interface TelemetryBucket {
 }
 
 export interface OrchestrationTelemetrySummary {
+  tasks: TaskMetrics | null;
+  logTruncated: boolean;
   totals: TelemetryBucket;
   byProvider: Record<string, TelemetryBucket>;
   byFamily: Record<string, TelemetryBucket>;
@@ -141,9 +178,9 @@ export function readOrchestrationTelemetry(
   logPath = ORCHESTRATION_TELEMETRY_LOG,
   opts: TelemetryReadOptions = {},
 ): TelemetryReadResult {
-  let raw: string;
+  let raw: string, truncated: boolean;
   try {
-    raw = readTelemetryLog(logPath, opts);
+    ({ raw, truncated } = readTelemetryLog(logPath, opts));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return { records: [], skippedLines: 0 };
     throw err;
@@ -160,12 +197,14 @@ export function readOrchestrationTelemetry(
   }
   if (typeof opts.maxRecords === "number" && Number.isFinite(opts.maxRecords) && opts.maxRecords >= 0 && records.length > opts.maxRecords) {
     records.splice(0, records.length - Math.floor(opts.maxRecords));
+    truncated = true;
   }
-  return { records, skippedLines };
+  return { records, skippedLines, ...(truncated ? { truncated } : {}) };
 }
 
-export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outcomes?: Map<string, PatchOutcome>): OrchestrationTelemetrySummary {
+export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outcomes?: PatchOutcomes): OrchestrationTelemetrySummary {
   const summary: OrchestrationTelemetrySummary = {
+    tasks: null, logTruncated: !!read.truncated,
     totals: emptyBucket(),
     byProvider: {},
     byFamily: {},
@@ -180,16 +219,31 @@ export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outco
       record.lease_id, record.session_id, record.worker_id, record.role]) : String(index);
     if (record.disposition === "selected" || record.disposition === "discarded") {
       choices.set(key, record.disposition);
-      if (!turns.has(key)) turns.set(key, record);
-    } else turns.set(key, record);
+    } else {
+      const prior = turns.get(key);
+      // Host follow-up observations for a retained turn can amend regression
+      // metadata without replacing the original dispatch or its charges.
+      if (prior && record.regressions != null && record.contract_id && record.contract_id === prior.contract_id
+        && record.run_id && record.run_id === prior.run_id && Date.parse(record.timestamp) > Date.parse(prior.timestamp)) {
+        turns.set(key, { ...prior, regressions: record.regressions });
+      } else turns.set(key, record);
+    }
   }
+  if (outcomes?.cohort) summary.tasks = measureTasks(outcomes.cohort, turns.values());
+  const attributed = new Set<string>();
   for (const [key, record] of turns) {
-    const outcome = record.session_id ? outcomes?.get(record.session_id) : undefined;
-    const cohort = [record.role, record.task_class, record.effective_engine ?? record.provider,
-      record.resolved_model, record.strategy ?? record.mode, outcome?.repository, outcome?.policy]
+    const id = record.session_id;
+    const match = id ? outcomes?.get(id) : undefined;
+    const outcome = id && !attributed.has(id) && match && (!match.turn || matchesTurn(match.turn, record)) ? match : undefined;
+    if (outcome && id) attributed.add(id);
+    // Aggregate role charges spanning multiple engines cannot be assigned
+    // in full to either an initially requested or a final provider.
+    const provider = (record.provider_transitions ?? 0) > 0 ? "mixed" : record.effective_engine ?? record.provider;
+    const cohort = [record.role, record.task_class, provider,
+      record.resolved_model, record.model_revision, record.host, record.strategy ?? record.mode, outcome?.repository, outcome?.policy]
       .map(value => value && /^[a-zA-Z0-9_.:-]{1,96}$/.test(value) ? value : "unknown").join(" / ");
     const groups = [summary.totals];
-    for (const [group, name] of [[summary.byProvider, record.provider], [summary.byFamily, record.family],
+    for (const [group, name] of [[summary.byProvider, provider], [summary.byFamily, provider === record.provider ? record.family : "unknown"],
       [summary.byRole, record.role], [summary.byWorker, record.worker_id], [summary.byCohort, cohort]] as const) {
       const label = Object.hasOwn(group, name) || !(name in group) ? name : "unknown";
       groups.push(group[label] ??= emptyBucket());
@@ -198,7 +252,10 @@ export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outco
       addToBucket(bucket, record);
       const choice = choices.get(key);
       if (choice && choice !== record.disposition) bucket.dispositions[choice] = (bucket.dispositions[choice] ?? 0) + 1;
-      if (!outcome) continue;
+      if (!outcome || outcome.submitted === false) continue;
+      if (outcome.candidateStatus === "passed" || outcome.candidateStatus === "failed") bucket.candidateConclusive++;
+      if (outcome.candidateStatus === "passed") bucket.candidateVerified++;
+      if (outcome.selected) bucket.selected++;
       bucket.eligible++;
       if (outcome.status === "passed" || outcome.status === "failed") bucket.conclusive++;
       else bucket.unknown++;
@@ -206,8 +263,8 @@ export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outco
       if (outcome.blocker) bucket.reviewBlockers++;
       if (outcome.first ?? (outcome.revision === 1)) {
         bucket.firstSubmitted++;
-        if (outcome.status === "passed") bucket.firstResolved++;
-      } else if (outcome.revision > 1) bucket.rework++;
+        if (outcome.status === "passed" && !outcome.executionFailed) bucket.firstResolved++;
+      } else if (outcome.rework ?? (outcome.revision > 1)) bucket.rework++;
       if (outcome.latency !== null) {
         bucket.totalEndToEndMs += outcome.latency;
         bucket.endToEndSamples++;
@@ -215,6 +272,7 @@ export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outco
     }
   }
   finalizeBucket(summary.totals);
+  summary.totals.firstPassResolution = summary.tasks?.firstPassResolution ?? null;
   for (const group of [summary.byProvider, summary.byFamily, summary.byRole, summary.byWorker, summary.byCohort]) {
     for (const bucket of Object.values(group)) finalizeBucket(bucket);
   }
@@ -286,26 +344,58 @@ export function sanitizeTelemetryRecord(raw: unknown): OrchestrationRunTelemetry
   const value = raw as Record<string, unknown>;
   const disposition = stringField(value, "disposition") as OrchestrationTelemetryDisposition;
   if (!DISPOSITIONS.includes(disposition)) throw new Error(`invalid telemetry disposition: ${disposition}`);
+  const coordinator = stringField(value, "coordinator_id");
+  const provider = stringField(value, "provider");
+  const effective = nullableString(value, "effective_engine");
+  // Older board callbacks wrote context occupancy to tokens and subscription
+  // equivalents to cost. Normalize on reads (including retention rewrites).
+  const occupancy = coordinator.startsWith("ticket-dispatch:") && value.input_tokens == null && value.output_tokens == null;
+  // A mixed trace accounts for each segment separately. Normalizing it
+  // again would discard API charges when it returns to a subscription.
+  const split = (nullableInteger(value, "provider_transitions") ?? 0) > 0
+    && Array.isArray(value.provider_path) && value.provider_path.some(p => typeof p === "string" && !isSubscriptionProvider(p));
+  const subscription = !split && (isSubscriptionProvider(provider) || (!!effective && isSubscriptionProvider(effective)));
+  const cost = nullableNumber(value, "cost");
+  const tokens = nullableInteger(value, "tokens");
   return {
     task_id: stringField(value, "task_id"),
-    coordinator_id: stringField(value, "coordinator_id"),
+    coordinator_id: coordinator,
     session_id: nullableString(value, "session_id"),
     lease_id: nullableString(value, "lease_id"),
     worker_id: stringField(value, "worker_id"),
-    provider: stringField(value, "provider"),
+    provider,
     family: stringField(value, "family"),
     model: nullableString(value, "model"),
     role: stringField(value, "role"),
     mode: stringField(value, "mode"),
     source: stringField(value, "source"),
-    cost: nullableNumber(value, "cost"),
+    cost: subscription ? null : cost,
     latency_ms: nullableNumber(value, "latency_ms"),
-    tokens: nullableNumber(value, "tokens"),
-    estimated_cost: nullableNumber(value, "estimated_cost"),
-    context_tokens: nullableInteger(value, "context_tokens"),
+    tokens: occupancy ? null : tokens,
+    estimated_cost: nullableNumber(value, "estimated_cost") ?? (subscription ? cost : null),
+    contract_id: nullableString(value, "contract_id"),
+    run_id: nullableString(value, "run_id"),
+    model_revision: nullableString(value, "model_revision"),
+    host: nullableString(value, "host"),
+    rate_limit_reset_at: nullableString(value, "rate_limit_reset_at"),
+    cached_input_tokens: nullableInteger(value, "cached_input_tokens"),
+    reasoning_tokens: nullableInteger(value, "reasoning_tokens"),
+    agent_turns: nullableInteger(value, "agent_turns"),
+    tool_calls: nullableInteger(value, "tool_calls"),
+    rate_limit_events: nullableInteger(value, "rate_limit_events"),
+    auxiliary_calls: nullableInteger(value, "auxiliary_calls"),
+    provider_transitions: nullableInteger(value, "provider_transitions"),
+    local_compute_ms: nullableNumber(value, "local_compute_ms"),
+    subscription_utilization: percentage(value, "subscription_utilization"),
+    subscription_headroom: percentage(value, "subscription_headroom"),
+    provider_path: Array.isArray(value.provider_path) && value.provider_path.length <= 64
+      && value.provider_path.every(v => typeof v === "string" && /^[a-zA-Z0-9_.:-]{1,96}$/.test(v)) ? value.provider_path : undefined,
+    usage_partial: nullableBoolean(value, "usage_partial") ?? undefined,
+    shadow_route: parseShadowRecommendation(value.shadow_route),
+    context_tokens: nullableInteger(value, "context_tokens") ?? (occupancy ? tokens : null),
     input_tokens: nullableInteger(value, "input_tokens"),
     output_tokens: nullableInteger(value, "output_tokens"),
-    effective_engine: nullableString(value, "effective_engine"),
+    effective_engine: effective,
     resolved_model: nullableString(value, "resolved_model"),
     strategy: nullableString(value, "strategy"),
     task_class: nullableString(value, "task_class"),
@@ -321,6 +411,22 @@ export function sanitizeTelemetryRecord(raw: unknown): OrchestrationRunTelemetry
 }
 
 function addToBucket(bucket: TelemetryBucket, record: OrchestrationRunTelemetryRecord): void {
+  if (record.cached_input_tokens != null) { bucket.cachedInputSamples++; bucket.cachedInputTokens += record.cached_input_tokens; }
+  if (record.reasoning_tokens != null) { bucket.reasoningSamples++; bucket.reasoningTokens += record.reasoning_tokens; }
+  if (record.agent_turns != null) { bucket.turnSamples++; bucket.agentTurns += record.agent_turns; }
+  if (record.tool_calls != null) { bucket.toolSamples++; bucket.toolCalls += record.tool_calls; }
+  if (record.rate_limit_events != null) { bucket.rateLimitSamples++; bucket.rateLimitEvents += record.rate_limit_events; }
+  if (record.auxiliary_calls != null) { bucket.auxiliarySamples++; bucket.auxiliaryCalls += record.auxiliary_calls; }
+  if (record.local_compute_ms != null) { bucket.computeSamples++; bucket.localComputeMs += record.local_compute_ms; }
+  if (record.provider_transitions != null) { bucket.transitionSamples++; bucket.providerTransitions += record.provider_transitions; }
+  if (record.context_tokens != null) {
+    bucket.contextSamples++;
+    bucket.peakContextTokens = Math.max(bucket.peakContextTokens ?? 0, record.context_tokens);
+  }
+  if (record.usage_partial) bucket.usagePartial++;
+  if (record.subscription_utilization != null) bucket.latestSubscriptionUtilization = record.subscription_utilization;
+  if (record.subscription_headroom != null) bucket.latestSubscriptionHeadroom = record.subscription_headroom;
+  if (record.rate_limit_reset_at) bucket.latestResetAt = record.rate_limit_reset_at;
   bucket.count += 1;
   if (record.cost != null) bucket.costSamples++;
   if (record.latency_ms != null) bucket.latencySamples++;
@@ -344,7 +450,7 @@ function addToBucket(bucket: TelemetryBucket, record: OrchestrationRunTelemetryR
 function finalizeBucket(bucket: TelemetryBucket): void {
   bucket.coverage = bucket.eligible ? rounded(bucket.conclusive / bucket.eligible) : null;
   bucket.passRate = bucket.conclusive ? rounded(bucket.verified / bucket.conclusive) : null;
-  bucket.firstPassResolution = bucket.firstSubmitted ? rounded(bucket.firstResolved / bucket.firstSubmitted) : null;
+  bucket.firstSubmissionSuccess = bucket.firstSubmitted ? rounded(bucket.firstResolved / bucket.firstSubmitted) : null;
   bucket.avgCost = bucket.costSamples > 0 ? rounded(bucket.totalCost / bucket.costSamples) : null;
   bucket.avgLatencyMs = bucket.latencySamples > 0 ? rounded(bucket.totalLatencyMs / bucket.latencySamples) : null;
   bucket.avgTokens = bucket.tokenSamples > 0 ? rounded(bucket.totalTokens / bucket.tokenSamples) : null;
@@ -352,6 +458,17 @@ function finalizeBucket(bucket: TelemetryBucket): void {
 
 function emptyBucket(): TelemetryBucket {
   return {
+    cachedInputTokens: 0, cachedInputSamples: 0,
+    reasoningTokens: 0, reasoningSamples: 0,
+    agentTurns: 0, turnSamples: 0,
+    toolCalls: 0, toolSamples: 0,
+    rateLimitEvents: 0, rateLimitSamples: 0,
+    auxiliaryCalls: 0, auxiliarySamples: 0,
+    localComputeMs: 0, computeSamples: 0,
+    providerTransitions: 0, transitionSamples: 0,
+    firstSubmissionSuccess: null, candidateConclusive: 0, candidateVerified: 0, selected: 0,
+    contextSamples: 0, peakContextTokens: null, usagePartial: 0,
+    latestSubscriptionUtilization: null, latestSubscriptionHeadroom: null, latestResetAt: null,
     count: 0,
     dispositions: {},
     totalCost: 0,
@@ -420,20 +537,20 @@ function isTestPath(filePath: string): boolean {
   return /(^|\/)(__tests__|tests?)\//i.test(filePath) || /\.(test|spec)\.[cm]?[jt]sx?$/i.test(filePath);
 }
 
-function readTelemetryLog(logPath: string, opts: TelemetryReadOptions): string {
+function readTelemetryLog(logPath: string, opts: TelemetryReadOptions) {
   const maxBytes = typeof opts.maxBytes === "number" && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
     ? Math.floor(opts.maxBytes)
     : undefined;
-  if (!maxBytes) return fs.readFileSync(logPath, "utf-8");
+  if (!maxBytes) return { raw: fs.readFileSync(logPath, "utf-8"), truncated: false };
   const stat = fs.statSync(logPath);
-  if (stat.size <= maxBytes) return fs.readFileSync(logPath, "utf-8");
+  if (stat.size <= maxBytes) return { raw: fs.readFileSync(logPath, "utf-8"), truncated: false };
   const start = stat.size - maxBytes;
   const fd = fs.openSync(logPath, "r");
   try {
-    const buffer = Buffer.allocUnsafe(maxBytes);
-    const bytesRead = fs.readSync(fd, buffer, 0, maxBytes, start);
+    const buffer = Buffer.allocUnsafe(maxBytes + 1);
+    const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, start - 1);
     const raw = buffer.subarray(0, bytesRead).toString("utf-8");
-    return raw.replace(/^[^\n]*(?:\r?\n|$)/, "");
+    return { raw: raw.replace(/^[^\n]*(?:\r?\n|$)/, ""), truncated: true };
   } finally {
     fs.closeSync(fd);
   }
@@ -455,13 +572,19 @@ function nullableString(value: Record<string, unknown>, key: string): string | n
 function nullableNumber(value: Record<string, unknown>, key: string): number | null {
   const field = value[key];
   if (field === null || field === undefined) return null;
-  if (typeof field !== "number" || !Number.isFinite(field)) throw new Error(`telemetry ${key} must be a finite number or null`);
+  if (typeof field !== "number" || !Number.isFinite(field) || field < 0) throw new Error(`telemetry ${key} must be nonnegative and finite or null`);
+  return field;
+}
+
+function percentage(value: Record<string, unknown>, key: string) {
+  const field = nullableNumber(value, key);
+  if (field != null && (field < 0 || field > 100)) throw new Error("Invalid subscription percentage");
   return field;
 }
 
 function nullableInteger(value: Record<string, unknown>, key: string): number | null {
   const field = nullableNumber(value, key);
-  if (field !== null && !Number.isInteger(field)) throw new Error(`telemetry ${key} must be an integer or null`);
+  if (field !== null && !Number.isSafeInteger(field)) throw new Error(`telemetry ${key} must be an integer or null`);
   return field;
 }
 

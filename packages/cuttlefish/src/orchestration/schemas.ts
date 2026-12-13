@@ -19,6 +19,7 @@ const stringList = z.array(z.string().min(1)).default([]);
 const workerBodySchema = z.object({
   provider: z.string().min(1),
   family: z.string().min(1),
+  modelFamilies: z.record(z.string().min(1), z.string().min(1)).optional(),
   tier: z.string().min(1),
   capabilities: z.array(z.string().min(1)).min(1),
   tools: stringList,
@@ -28,6 +29,7 @@ const workerBodySchema = z.object({
 }).strict();
 
 const roleBodySchema = z.object({
+  toolPolicy: z.literal("read_only").optional(),
   exploration: z.object({
     files: z.array(z.string().min(1).max(512)).min(1).max(32),
     results: z.number().int().min(0).max(32).default(8),

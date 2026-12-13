@@ -4,6 +4,8 @@ import path from "node:path";
 import os from "node:os";
 import { canonicalSha256 } from "../../shared/canonical-json.js";
 import type { ValidationStepV1 } from "./schema.js";
+import { patchDigest } from "../lane-selection.js";
+import { decodeProfileOutput, parseProfile, profilePassed, type PreparedProvider, type ValidationResult } from "./validation-profiles.js";
 
 // Only a fixed program receives bytes on stdin. No imports, WASI, shell,
 // repository scripts, runtime flags or environment come from the candidate.
@@ -42,81 +44,199 @@ export const policy = { flags, origin: "operator", isolation: "node-permission",
 
 export function assertSupportedCheck(step: ValidationStepV1) {
   const [op, file, symbol, expected] = step.argv;
+  if (step.environment !== "minimal" || (step.cwdRelative && step.cwdRelative !== ".")
+    || (step.expectedExitCodes && step.expectedExitCodes.join() !== "0")) throw Error("Unsupported isolation policy");
+  if (op === "profile-v1") {
+    parseProfile(step);
+    return;
+  }
   const valid = op === "sha256" ? step.argv.length === 3 && /^[a-f0-9]{64}$/.test(symbol)
     : op === "wasm-i32" && step.argv.length === 4 && /^[a-zA-Z_]\w{0,80}$/.test(symbol)
       && /^-?\d{1,10}$/.test(expected) && Number(expected) === (Number(expected) | 0);
-  if (!valid || !file || !file.split("/").every(part => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(part))
-    || (step.cwdRelative && step.cwdRelative !== ".") || step.environment !== "minimal"
-    || (step.expectedExitCodes && step.expectedExitCodes.join() !== "0")) {
+  if (!valid || !file || !file.split("/").every(part => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(part))) {
     throw new Error("Unsupported check definition or isolation policy");
   }
 }
 
-export type CheckObservation = {
-  id: string; spec: string; exit: number | null; signal: string | null; startedAt: string;
-  durationMs: number; status: "passed" | "failed" | "incomplete"; diagnostic: string; signature: string;
+type Observation = ValidationResult & {
+  status: "passed" | "failed" | "incomplete";
+  signature: string;
+  startedAt: string; completedAt: string; durationMs: number;
 };
+
+export type CheckObservation = Observation & {
+  id: string; spec: string; head: string; patch: string;
+  profile: string; profileRevision: string; environment: string; command: string[];
+  baseline?: Observation;
+  comparison?: "resolved" | "introduced" | "unchanged" | "inconclusive" | "missing" | "clean";
+};
+
+function compare(before: Observation, after: Observation): CheckObservation["comparison"] {
+  if (before.status === "incomplete") return "missing";
+  if (after.status === "incomplete") return "inconclusive";
+  if (before.status === "passed") return after.status === "passed" ? "clean" : "introduced";
+  if (after.status === "passed") return "resolved";
+  return before.signature === after.signature ? "unchanged" : "inconclusive";
+}
+
+function signature(id: string, result: Partial<ValidationResult>) {
+  return canonicalSha256({ id, diagnostic: result.diagnostic, file: result.file, line: result.line, testId: result.testId,
+    failedTests: result.failedTests });
+}
+
+/** Bind new evidence to its exact checkout, implementation and provider.
+ * Old single-blob receipts retain their previous verification rules. */
+export function checkMatches(step: ValidationStepV1, result: CheckObservation, patch: string, head?: string) {
+  if (result.id !== step.id || result.spec !== canonicalSha256(step) || result.signature !== signature(step.id, result)) return false;
+  if (step.argv[0] !== "profile-v1" && !result.profileRevision && !result.disposition && !result.patch) return true;
+  if (result.patch !== patch || !result.head || (head && result.head !== head) || !Array.isArray(result.command)) return false;
+  if (step.argv[0] !== "profile-v1") return result.profileRevision === policy.program && result.profile === step.argv[0]
+    && result.environment === environment(policy.isolation) && canonicalSha256(result.command) === canonicalSha256(step.argv);
+  const { provider, profile, digest } = parseProfile(step);
+  const { baseline } = result;
+  if (profile.baseline !== !!baseline || (baseline && (baseline.signature !== signature(step.id, baseline)
+    || result.comparison !== compare(baseline, result) || (baseline.status === "passed" && !profilePassed(profile, baseline))))) return false;
+  return result.profileRevision === provider.revision && result.profile === provider.id
+    && result.environment === environment(provider.isolation)
+    && canonicalSha256(result.command) === canonicalSha256(["profile-v1", provider.id, digest])
+    && (result.status !== "passed" || profilePassed(profile, result));
+}
+
+function environment(isolation: string) {
+  return canonicalSha256({ isolation, runtime: process.version, platform: process.platform, arch: process.arch });
+}
+
+function incomplete(disposition: ValidationResult["disposition"], diagnostic: string, file?: string): ValidationResult {
+  return { disposition, diagnostic, file, exit: null, signal: null };
+}
+
+type Git = (args: string[], input?: Buffer) => Buffer;
+
+function readBlob(git: Git, file: string, base?: string) {
+  const listing = base ? git(["ls-tree", base, "--", file]) : git(["ls-files", "--stage", "--", file]);
+  const match = /^100(?:644|755) (?:blob )?([a-f0-9]+)(?: 0)?\t(.+)\n$/.exec(listing.toString());
+  if (!match || match[2] !== file) throw Error("Regular blob required");
+  return git(["cat-file", "blob", match[1]]);
+}
+
+async function observeStep(dir: string, git: Git, step: ValidationStepV1, signal: AbortSignal, timeout: number,
+  base?: string, prepared?: PreparedProvider): Promise<ValidationResult> {
+  const deadline = Date.now() + timeout;
+  if (signal.aborted) return incomplete("cancelled", "Cancelled or claim lost");
+  if (process.versions.node.split(".")[0] !== "24") return incomplete("unsupported", "Node 24 required");
+  if (step.argv[0] !== "profile-v1") {
+    const bytes = readBlob(git, step.argv[1], base);
+    const observed = await observe(dir, flags, checker, { argv: step.argv, data: bytes.toString("base64") }, deadline, signal);
+    if (observed.reason) return observed.reason;
+    const { exit, signal: termination, text } = observed;
+    const diagnostic = text.slice(0, 256);
+    return { exit, signal: termination, diagnostic, disposition: exit === 0 && diagnostic === "ok" ? "passed"
+      : exit === 1 && diagnostic ? "failed" : "incomplete" };
+  }
+  const { profile } = parseProfile(step);
+  if (!prepared) return incomplete("unsupported", "Qualified validation provider or isolation unavailable");
+  for (const input of profile.protectedFiles) {
+    try {
+      if (patchDigest(readBlob(git, input.path, base)) === input.sha256) continue;
+    } catch { /* Missing or oversized protected inputs also block execution. */ }
+    return incomplete("blocked", "Protected validation input changed or missing", input.path);
+  }
+  const files = [];
+  const fileHashes = new Map<string, string>();
+  let total = 0;
+  for (const file of profile.files) {
+    if (Date.now() >= deadline) return incomplete("timed_out", "Timeout");
+    const bytes = readBlob(git, file, base);
+    total += bytes.length;
+    if (total > 4 << 20) return incomplete("blocked", "Profile input exceeds 4 MiB", file);
+    fileHashes.set(file, patchDigest(bytes));
+    files.push({ path: file, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) });
+  }
+  const child = await observe(dir, prepared.flags, prepared.program, { profile, files, library: prepared.library }, deadline, signal);
+  if (child.reason) return child.reason;
+  try {
+    const result = decodeProfileOutput(child.text, profile, child.exit);
+    return { exit: child.exit, signal: child.signal, ...result, fileHash: result.file && fileHashes.get(result.file) };
+  } catch { return { ...incomplete("incomplete", "Invalid or incomplete validation response"), exit: child.exit, signal: child.signal }; }
+}
 
 // Reconstruct the patch in a private Git index. Read regular blobs only,
 // avoiding checkout filters, symlinks and even temporary execution of test code.
 export async function checkPatch(cwd: string, head: string, patch: Buffer, steps: ValidationStepV1[], signal: AbortSignal) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cf-validation-"));
-  const git = (args: string[], input?: Buffer) => execFileSync("git", args, {
+  const git: Git = (args, input) => execFileSync("git", ["-c", "core.hooksPath=" + os.devNull,
+    "-c", "core.fsmonitor=false", ...args], {
     cwd, env: { PATH: process.env.PATH, GIT_INDEX_FILE: path.join(dir, "index"), GIT_NO_REPLACE_OBJECTS: "1",
       GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull, GIT_NO_LAZY_FETCH: "1" },
     timeout: 10000, maxBuffer: 4 << 20, input, stdio: ["pipe", "pipe", "pipe"],
   });
   const results: CheckObservation[] = [];
   try {
-    if (signal.aborted) return results;
-    git(["read-tree", head]);
+    const frozen = git(["rev-parse", "--verify", "--end-of-options", head]).toString().trim();
+    const hash = patchDigest(patch);
+    git(["read-tree", frozen]);
     if (patch.length) git(["apply", "--cached", "--whitespace=nowarn", "-"], patch);
     for (const step of steps) {
       assertSupportedCheck(step);
+      const selected = step.argv[0] === "profile-v1" ? parseProfile(step) : undefined;
+      const temp = fs.mkdtempSync(path.join(dir, "step-"));
       const start = Date.now();
-      let exit: number | null = null;
-      let termination: string | null = null;
-      let diagnostic = "Validation unavailable";
-      try {
-        const file = step.argv[1];
-        const entry = git(["ls-files", "--stage", "--", file]).toString();
-        if (!/^100(644|755) [a-f0-9]+ 0\t/.test(entry)) throw Error();
-        const bytes = git(["cat-file", "blob", ":" + file]);
-        const observed = await observe(dir, step, bytes, signal);
-        exit = observed.exit;
-        termination = observed.signal;
-        diagnostic = observed.diagnostic;
-      } catch { diagnostic = "Regular check input missing, unreadable or over 4 MiB"; }
-      results.push({ id: step.id, spec: canonicalSha256(step), exit, signal: termination,
+      let runtime: PreparedProvider | undefined;
+      try { if (!signal.aborted) runtime = selected?.provider.prepare?.(temp); }
+      catch { /* Missing or modified toolchain always yields unsupported. */ }
+      const run = async (base?: string): Promise<Observation> => {
+        const started = Date.now();
+        let result: ValidationResult;
+        try {
+          result = await observeStep(temp, git, step, signal, step.timeoutMs - (started - start), base, runtime);
+        } catch {
+          result = incomplete("incomplete", "Regular check input missing, unreadable or over 4 MiB");
+        }
+        return { ...result, signature: signature(step.id, result), startedAt: new Date(started).toISOString(),
+          durationMs: Date.now() - started, completedAt: new Date().toISOString(),
+          status: result.disposition === "passed" || result.disposition === "failed" ? result.disposition : "incomplete" };
+      };
+      const baseline = selected?.profile.baseline ? await run(frozen) : undefined;
+      const candidate = await run();
+      results.push({ ...candidate, id: step.id, spec: canonicalSha256(step), patch: hash, head: frozen,
         startedAt: new Date(start).toISOString(), durationMs: Date.now() - start,
-        status: exit === 0 && diagnostic === "ok" ? "passed" : exit === 1 && diagnostic !== "Validation unavailable" ? "failed" : "incomplete",
-        diagnostic, signature: canonicalSha256({ id: step.id, diagnostic }) });
+        profile: selected?.provider.id ?? step.argv[0], profileRevision: selected?.provider.revision ?? policy.program,
+        environment: environment(selected?.provider.isolation ?? policy.isolation),
+        command: selected ? ["profile-v1", selected.provider.id, selected.digest] : step.argv,
+        ...(baseline ? { baseline, comparison: compare(baseline, candidate) } : {}) });
+      fs.rmSync(temp, { recursive: true, force: true });
       if (signal.aborted) break;
     }
     return results;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-function observe(cwd: string, step: ValidationStepV1, bytes: Buffer, signal: AbortSignal) {
-  return new Promise<{ exit: number | null; signal: string | null; diagnostic: string }>(resolve => {
-    const unavailable = { exit: null, signal: null, diagnostic: "Validation unavailable" };
-    if (signal.aborted || process.versions.node.split(".")[0] !== "24") return resolve(unavailable);
-    const child = spawn(process.execPath, [...flags, "-e", checker],
+function observe(cwd: string, args: string[], program: string, input: object, deadline: number, signal: AbortSignal) {
+  return new Promise<{ exit: number | null; signal: string | null; text: string; reason?: ValidationResult }>(resolve => {
+    const remaining = deadline - Date.now();
+    const unavailable = incomplete("incomplete", "Validation unavailable");
+    if (remaining <= 0 || signal.aborted) return resolve({ exit: null, signal: null, text: "",
+      reason: signal.aborted ? incomplete("cancelled", "Cancelled or claim lost") : incomplete("timed_out", "Timeout") });
+    const child = spawn(process.execPath, [...args, "-e", program],
       { cwd, env: {}, stdio: ["pipe", "pipe", "ignore"], shell: false });
     let out = "";
-    let reason = "";
-    const stop = (why: string) => { reason ||= why; child.kill("SIGKILL"); };
-    const abort = () => stop("Cancelled or claim lost");
-    const timer = setTimeout(() => stop("Timeout"), step.timeoutMs);
+    let reason: ValidationResult | undefined;
+    const stop = (why: ValidationResult) => { reason ??= why; child.kill("SIGKILL"); };
+    const abort = () => stop(incomplete("cancelled", "Cancelled or claim lost"));
+    const timer = setTimeout(() => stop(incomplete("timed_out", "Timeout")), remaining);
     signal.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", chunk => { if (out.length < 256) out += String(chunk).slice(0, 256); });
-    child.on("error", () => { reason ||= unavailable.diagnostic; });
-    child.stdin.on("error", () => { reason ||= unavailable.diagnostic; });
+    child.stdout.on("data", chunk => {
+      if (out.length + chunk.length > 8192) stop(incomplete("incomplete", "Validation output exceeded limit"));
+      else out += chunk.toString();
+    });
+    child.on("error", () => { reason ??= unavailable; });
+    child.stdin.on("error", () => { reason ??= unavailable; });
     child.on("close", (exit, sig) => {
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
-      resolve({ exit, signal: sig, diagnostic: reason || out.trim().slice(0, 256) || unavailable.diagnostic });
+      if (!out.trim()) reason ??= unavailable;
+      resolve({ exit, signal: sig, text: out.trim(), reason: reason && { ...reason, exit, signal: sig } });
     });
-    child.stdin.end(JSON.stringify({ argv: step.argv, data: bytes.toString("base64") }));
+    child.stdin.end(JSON.stringify(input));
   });
 }

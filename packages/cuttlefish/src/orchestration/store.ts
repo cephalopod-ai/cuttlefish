@@ -143,7 +143,7 @@ export class OrchestrationStore {
   }
 
   stampContinuationRunId(taskId: string, coordinatorId: string, runId: string, allocationId?: string): void {
-    stampContinuationRunIdInDb(this.db, taskId, coordinatorId, runId, allocationId);
+    stampContinuationRunIdInDb(this.db, taskId, coordinatorId, runId, this.bootGenerationValue, allocationId);
   }
 
   claimQueuedLiveContinuation(
@@ -166,7 +166,15 @@ export class OrchestrationStore {
       expectedAllocationId?: string | null;
     } = {},
   ): LiveRunContinuationRecord | undefined {
-    return markLiveContinuationStateInDb(this.db, taskId, coordinatorId, state, opts);
+    const mark = () => markLiveContinuationStateInDb(this.db, taskId, coordinatorId, state, {
+      ...opts, generation: this.bootGenerationValue,
+    });
+    if (state !== "failed" || opts.expectedCurrentState !== "dispatching") return mark();
+    return this.transactionImmediate(() => {
+      const row = mark();
+      if (row?.task.contractId) this.contracts.cancelUnclaimed(row);
+      return row;
+    });
   }
 
   getQueuePauseState(): QueuePauseState {

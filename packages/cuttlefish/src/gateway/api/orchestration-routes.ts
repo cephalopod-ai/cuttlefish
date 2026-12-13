@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { readPatchOutcomes } from "../../orchestration/contracts/metrics.js";
+import { parseCohortOptions } from "../../orchestration/contracts/cohort-options.js";
 import { selectDualLaneWinner } from "../../orchestration/dual-lane.js";
 import { applyAndValidateWinner, listArtifactContents } from "../../orchestration/artifacts.js";
 import { listDualLaneManifests } from "../../orchestration/dual-lane-state.js";
@@ -15,7 +17,7 @@ import { requeueRecoveredContinuation } from "../../orchestration/recovery-reque
 import { listRecoveryNotices } from "../../orchestration/store-recovery.js";
 import { CUTTLEFISH_HOME, ORCH_DB, ORCH_RECOVERY_DIR } from "../../shared/paths.js";
 import { authenticateGatewayRequest } from "../auth.js";
-import { readOrchestrationTelemetry, summarizeOrchestrationTelemetry } from "../../orchestration/telemetry.js";
+import { INTERACTIVE_TELEMETRY_LIMITS, readOrchestrationTelemetry, summarizeOrchestrationTelemetry } from "../../orchestration/telemetry.js";
 import { listManagedWorktrees, resolveWorktreeOptions } from "../../orchestration/worktree.js";
 import { scanOrg } from "../org.js";
 import { readJsonBody } from "../http-helpers.js";
@@ -23,9 +25,6 @@ import type { ApiContext } from "./context.js";
 import { matchRoute } from "./match-route.js";
 import { json } from "./responses.js";
 import { stopOrchestrationLease } from "../orchestration-stop.js";
-
-const DASHBOARD_TELEMETRY_MAX_BYTES = 1_000_000;
-const DASHBOARD_TELEMETRY_MAX_RECORDS = 5_000;
 
 const ROUTES = new Set([
   "/api/orchestration/status",
@@ -320,7 +319,8 @@ export async function handleOrchestrationRoutes(
       json(res, { error: result.message }, result.reason === "not_found" ? 404 : 409);
       return true;
     }
-    json(res, result, result.state === "dispatching" ? 202 : 409);
+    // Paused and resource-blocked retries have already been durably queued.
+    json(res, result, 202);
     return true;
   }
   if (pathname === "/api/orchestration/recovery/requeue") {
@@ -408,15 +408,20 @@ export async function handleOrchestrationRoutes(
       return true;
     }
     if (pathname === "/api/orchestration/telemetry/summary") {
-      const read = readOrchestrationTelemetry(context.orchestration?.telemetryLogPath, {
-        maxBytes: DASHBOARD_TELEMETRY_MAX_BYTES,
-        maxRecords: DASHBOARD_TELEMETRY_MAX_RECORDS,
-      });
+      let page;
+      try {
+        page = parseCohortOptions(new URL(req?.url ?? "/", "http://localhost").searchParams, context.orchestration?.telemetryLogPath);
+      } catch (error) {
+        json(res, { error: error instanceof Error ? error.message : "Invalid task filters" }, 400);
+        return true;
+      }
+      const read = readOrchestrationTelemetry(context.orchestration?.telemetryLogPath, INTERACTIVE_TELEMETRY_LIMITS);
+      const outcomes = context.orchestration?.telemetryLogPath ? undefined
+        : runtime ? runtime.getStore().contracts.outcomes(page)
+        : readPatchOutcomes(context.orchestration?.dbPath ?? ORCH_DB, page);
       json(res, {
-        maxBytes: DASHBOARD_TELEMETRY_MAX_BYTES,
-        maxRecords: DASHBOARD_TELEMETRY_MAX_RECORDS,
-        summary: summarizeOrchestrationTelemetry(read,
-          context.orchestration?.telemetryLogPath ? undefined : runtime?.getStore?.().contracts?.outcomes()),
+        ...INTERACTIVE_TELEMETRY_LIMITS,
+        summary: summarizeOrchestrationTelemetry(read, outcomes),
       });
       return true;
     }
@@ -709,6 +714,8 @@ function summarizeDualLaneManifest(manifest: DualLaneManifestSummaryInput, runti
     comparisonReport: {
       taskId: manifest.comparisonReport.taskId,
       generatedAt: manifest.comparisonReport.generatedAt,
+      // Selection and apply recheck the receipts. This list only describes the saved comparison.
+      checksSource: "historical_comparison",
       laneSummaries: manifest.comparisonReport.laneSummaries.map((summary) => ({
         laneId: summary.laneId,
         checks: summary.checks,

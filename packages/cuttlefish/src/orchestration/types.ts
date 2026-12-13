@@ -15,6 +15,7 @@ export interface Worker {
   id: string;
   provider: ProviderLane;
   family: string;
+  modelFamilies?: Record<string, string>;
   tier: string;
   capabilities: Capability[];
   tools: string[];
@@ -34,6 +35,8 @@ export type RoleKind =
   | "qa";
 
 export interface RoleDefinition {
+  /** Optional downgrade to the gateway's adapter-enforced read-only boundary. */
+  toolPolicy?: "read_only";
   exploration?: { files: string[]; results: number; tokens: number };
   id: string;
   /** Authoritative when present — including an explicitly empty list, which

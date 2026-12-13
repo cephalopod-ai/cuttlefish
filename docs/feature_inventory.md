@@ -551,6 +551,8 @@ operational readiness for every standing scenario.
 
 ### Verified runs and handoffs
 
+- [Approved TypeScript profiles](orchestration/README.md#typescript-validation-profiles) check frozen projects under a pinned compiler. Review contracts support exact model-family mappings, bounded opt-in revision passes and patch-bound gates before or after validation.
+- Roles support optional scoped exploration and read-only tool policy. [Shadow routing](orchestration/README.md#outcome-metrics-and-shadow-routing) records recommendations only. [Offline comparisons](orchestration/experiments.md) and [portable workflow fixtures](orchestration/interop.md) run independently of providers.
 - [Versioned run contracts](orchestration/README.md#verified-runs) add opt-in single-worker checks, diff review and dual-lane comparison plus final validation to the live run endpoint and CLI. Legacy execution remains unverified.
 - Admin `POST /api/orchestration/gates/decide` resolves a pending decision against a specific evidence digest. Continuations, CLI output and the orchestration dashboard distinguish execution, verification and human decisions.
 - Fallback handoffs preserve bounded untrusted history and session-specific host evidence. Connector retries retain screened input. Ollama, Kilo and Aider use the supplied handoff without reloading the session transcript. Implementation roles can enable local read-only `exploration`.
@@ -582,7 +584,7 @@ operational readiness for every standing scenario.
 - `cuttlefish artifacts view --task-id <id> --coordinator-id <id> --kind diff|prompt|output [--json]` displays raw dual-lane artifacts for authenticated operators.
 - `cuttlefish continuations list [--json]` lists durable blocked/failed continuation records through the running gateway.
 - `cuttlefish continuations retry --task-id <id> --coordinator-id <id> [--json]` re-attempts a previously failed live continuation through the running gateway.
-- `cuttlefish scheduler stats [--path <file>] [--json]` summarizes append-only orchestration run telemetry by provider, family, role, worker, and disposition.
+- `cuttlefish scheduler stats [--path <file>] [--json] [--limit <n>] [--offset <n>] [--cutoff <utc>]` summarizes append-only orchestration run telemetry by provider, family, role, worker, and disposition.
 - `cuttlefish recovery notices [--json]` lists recent corrupt orchestration DB recovery manifests.
 - `cuttlefish recovery requeue --manifest <path> --task-id <id> --coordinator-id <id> --manager-name <name> [--json]` imports one parsed recovered continuation as queued and task-paused; it never dispatches automatically.
 - `scripts/orchestration-smoke.mjs` is an opt-in live-daemon smoke script; without `CUTTLEFISH_ORCHESTRATION_SMOKE=1`, it prints a skip message and exits 0.
@@ -890,13 +892,13 @@ operational readiness for every standing scenario.
 - `GET /api/orchestration/allocations` returns existing durable allocations.
 - `GET /api/orchestration/continuations` returns durable blocked/failed continuation records.
 - `GET /api/orchestration/telemetry/summary` returns bounded, summarized
-  telemetry without raw records.
+  telemetry without raw records. The default log joins a bounded page of eligible tasks and reports evidence coverage, verification, recovery and resource samples. Use `limit`, `offset` and `cutoff` to page. Custom CLI logs omit the join.
 - `GET /api/orchestration/worktrees` returns managed worktree metadata without
   diffs.
-- `GET /api/orchestration/dual-lane` returns sanitized dual-lane manifest summaries.
+- `GET /api/orchestration/dual-lane` returns sanitized dual-lane manifest summaries. Saved comparison checks are historical and separate from final applied validation.
 - `GET /api/orchestration/artifacts/:taskId/:kind?coordinatorId=<id>` returns bounded raw
   prompt, output, diff, or patch-apply artifact content for one run identity.
-- `POST /api/orchestration/continuations/retry` re-attempts a failed continuation through the live runtime.
+- `POST /api/orchestration/continuations/retry` re-attempts a failed continuation through the live runtime. An admitted retry returns HTTP 202, including paused and resource-blocked work. Inspect the returned state before assuming dispatch.
 - `POST /api/orchestration/queue/pause` persists a global queue pause with an optional reason.
 - `POST /api/orchestration/queue/resume` clears the global queue pause and retries queued work through live headroom.
 - `POST /api/orchestration/queue/pause-task` and `POST /api/orchestration/queue/resume-task` persist and clear one queued task pause keyed by `taskId + coordinatorId`.
