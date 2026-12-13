@@ -12,7 +12,7 @@ import { compileStageGraph } from "./compiler.js";
 import { canonicalizeRunContract, canonicalizeStageGraph, hashTaskIdentity } from "./canonicalize.js";
 import { runContractV1Schema, type RunContractV1 } from "./schema.js";
 import { ContractAttempt } from "./attempt.js";
-import { readVerification } from "./verification.js";
+import { currentHostEvidence, readVerification } from "./verification.js";
 
 export interface BoundContract {
   id: string; revision: number; contract: RunContractV1; digest: string;
@@ -109,7 +109,7 @@ export class ContractStore {
       AND (l.mode!='dual_lane' OR EXISTS (
         SELECT 1 FROM run_gate_decisions d WHERE d.contract_id=b.contract_id AND d.gate_type='selection'
           AND d.state='resolved' AND d.decision=json_extract(e.metadata_json,'$.lane')))
-      AND e.superseded_at IS NULL AND (e.retention_expires_at IS NULL OR e.retention_expires_at>?)
+      AND ${currentHostEvidence}
       ORDER BY e.created_at DESC LIMIT 1`).get(sessionId, new Date().toISOString()) as { task_json: string; mode: LiveRunMode } | undefined;
     if (!row) return;
     const bound = this.load(JSON.parse(row.task_json), row.mode);

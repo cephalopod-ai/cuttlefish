@@ -11,7 +11,7 @@ import { effortLevelsForModel, engineAvailable, isKnownEngine, engineUnavailable
 import { createApproval } from "./approvals.js";
 import { isAutonomousVerdictSession } from "./autonomous-mode.js";
 import { buildContext } from "../sessions/context.js";
-import { buildContextPacket, contextManagerMode, logContextPacketMetadata } from "../sessions/context-manager/index.js";
+import { buildContextPacket, contextManagerMode, isContextManagedHistoryEngine, logContextPacketMetadata } from "../sessions/context-manager/index.js";
 import { accumulateSessionCost, listChildSessions, getSession, updateSession, patchSessionTransportMeta, insertMessage, insertPartialMessage, updatePartialMessage, deletePartialMessages, finalizePartialMessages, getMessages } from "../sessions/registry.js";
 import { logger } from "../shared/logger.js";
 import { resolveSessionWorkspace } from "../sessions/session-workspace.js";
@@ -34,7 +34,7 @@ import { buildManagerDelegationTelemetry, resolveSupervisedNodes } from "../sess
 import { feedTalkText, flushTalkSpeech, discardTalkSpeech } from "../talk/tts-stream.js";
 import { isTalkMuted } from "../talk/mute-state.js";
 import { maybeEmitTalkGraph } from "../talk/graph.js";
-import { createModelFallbackHandoff } from "./model-fallback.js";
+import { createModelFallbackHandoff, isQueuedHandoff } from "./model-fallback.js";
 import { connectorReplyOptions, deliverConnectorReply } from "./connector-reply.js";
 import { isTurnSuperseded, clearSupersededTurnMeta } from "./session-turn-state.js";
 import { resultAlreadyInStreamedBlocks, shouldPreserveStreamedBlocks } from "./streamed-blocks.js";
@@ -106,6 +106,7 @@ export async function runWebSession(
   attachments?: string[],
   resourceContext?: string | null,
   dispatchAuthorization?: DispatchAuthorization,
+  historyMode: "session" | "handoff" = "session",
 ): Promise<void> {
   const runtime = context.orchestration?.runtime;
   dispatchAuthorization = { ...dispatchAuthorization, validateLease: runtime?.validateLeaseForWorker?.bind(runtime) ?? dispatchAuthorization?.validateLease };
@@ -426,7 +427,7 @@ export async function runWebSession(
         logger.info(`Skipping fallback continuation for missing session ${currentSession.id}`);
         return true;
       }
-      await runWebSession(continuationSession, fallbackPrompt, nextEngine, config, context, attachments, resourceContext);
+      await runWebSession(continuationSession, fallbackPrompt, nextEngine, config, context, attachments, resourceContext, undefined, "handoff");
       return true;
     };
 
@@ -501,6 +502,10 @@ export async function runWebSession(
           interruption: "Provider usage limit", evidence: runtime?.getStore?.().contracts?.handoff(currentSession.id) })
       : prompt;
     const promptToRun = resourceContext ? `${resourceContext}\n\n${basePromptToRun}` : basePromptToRun;
+    // Automatic and approved handoffs already contain redacted history.
+    // Keep session history for legacy approvals without a handoff document.
+    const handoffOnly = isContextManagedHistoryEngine(currentSession.engine)
+      && (historyMode === "handoff" || isQueuedHandoff(dispatchAuthorization.queueItemId, prompt));
     const contextPacketMode = contextManagerMode(config);
     const contextPacket = contextPacketMode === "off"
       ? null
@@ -510,8 +515,9 @@ export async function runWebSession(
           model: currentSession.model ?? engineConfig.model,
           systemPrompt,
           prompt: promptToRun,
-          historyMessages: getMessages(currentSession.id),
+          historyMessages: handoffOnly ? [] : getMessages(currentSession.id),
         });
+    const historyMessages = handoffOnly ? [] : contextPacket?.historyMessages;
     if (contextPacket) logContextPacketMetadata(contextPacket.metadata, currentSession.id);
 
     const turnStartedAt = Date.now();
@@ -588,7 +594,7 @@ export async function runWebSession(
               requiresMcp: currentSession.engine === "muse" && requiresResolvedMcp(config.mcp, employee),
               restrictToJudgeOnly: liveBeforeInvocation.executionBoundary?.requirement === "read_only" || isAutonomousVerdictSession(currentSession.transportMeta),
               attachments: attachments?.length ? attachments : undefined,
-              ...(contextPacket?.historyMessages ? { historyMessages: contextPacket.historyMessages } : {}),
+              ...(historyMessages ? { historyMessages } : {}),
               sessionId: currentSession.id,
               onNativeSessionReady: (nativeId) => {
                 const live = currentSessionAttempt(currentSession);
@@ -809,6 +815,8 @@ export async function runWebSession(
         dispatchAuthorization,
         session: currentSession,
         prompt,
+        preparedPrompt: promptToRun,
+        historyMessages,
         systemPrompt,
         engineConfig,
         effortLevel,

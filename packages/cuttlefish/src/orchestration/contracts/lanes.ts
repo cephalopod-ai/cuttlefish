@@ -10,7 +10,7 @@ import type { OrchestrationStore } from "../store.js";
 import type { BoundContract } from "./store.js";
 import { authorize } from "./admission.js";
 import { checkPatch, policy, type CheckObservation } from "./checks.js";
-import { readVerification, type Receipt } from "./verification.js";
+import { currentHostEvidence, readVerification, type Receipt } from "./verification.js";
 
 export function laneBinding(manifest: DualLaneManifest, store?: OrchestrationStore) {
   const bound = store?.contracts.current(manifest.taskId, manifest.coordinatorId);
@@ -49,9 +49,8 @@ export class LaneDecisions {
     const rows = this.db.prepare(`SELECT e.metadata_json,e.content_sha256 FROM run_evidence e
       JOIN run_stages s ON s.stage_id=e.stage_id AND s.contract_id=e.contract_id
       JOIN run_attempts a ON a.stage_id=s.stage_id AND a.attempt_id=e.attempt_id AND a.attempt_number=s.attempt_count
-      WHERE e.contract_id=? AND e.superseded_at IS NULL AND e.origin='host'
-        AND s.state='succeeded' AND a.state='succeeded'
-        AND (e.retention_expires_at IS NULL OR e.retention_expires_at>?)`)
+      WHERE e.contract_id=? AND s.state='succeeded' AND a.state='succeeded'
+        AND ${currentHostEvidence}`)
       .all(this.bound.id, new Date().toISOString()) as Array<{ metadata_json: string; content_sha256: string }>;
     const receipts = rows.map(row => {
       const receipt: Receipt = JSON.parse(row.metadata_json);

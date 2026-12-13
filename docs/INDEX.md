@@ -110,7 +110,7 @@ them, so a local report named here may be missing from your checkout.
 
 | Date | Pass | Outcome | Maintained reference |
 |---|---|---|---|
-| 2026-12-13 | Verified runs and handoffs | Commit review and local regression tests for approvals, lane recovery, validation and screened handoffs. Live providers unqualified | [Operator guide](orchestration/README.md#verified-runs) |
+| 2026-12-13 | Verified runs and handoffs | Commit review and follow-up repairs for approval evidence, lane selection and screened handoffs. Local regression tests only. Live providers unqualified | [Operator guide](orchestration/README.md#verified-runs) |
 | 2026-12-13 | Documentation, queue and comment review | One work queue, corrected release runbook, defects reproduced and recorded, `WT-ENC-001` and `WT-CONF-001` repaired | [TODO_LEDGER.md](TODO_LEDGER.md#confirmed-code-defects) |
 | 2026-12-12 | Workflow repair re-audit | 16 follow-up findings repaired | [Worktree recovery](orchestration/README.md#worktrees) |
 | 2026-12-12 | Workflow, data and orchestration audit | 35 findings repaired, partially validated | [Workflow and recovery](feature_inventory.md#workflow-and-recovery), [management assessments](management-decisions.md) |

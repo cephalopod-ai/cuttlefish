@@ -4,6 +4,7 @@ import { queueDispatchAuthority } from "../sessions/execution-boundary.js";
 import { isHumanCheckpointPaused } from "../sessions/human-checkpoint-state.js";
 import type { ApiContext } from "./api/context.js";
 import { dispatchApprovedTurn } from "./approval-dispatch.js";
+import { fallbackWithoutHandoff } from "./model-fallback.js";
 import type { GatewayPrincipal } from "./auth.js";
 import { ApprovalAuthorityError, assertApprovalDecisionAuthority, readApprovalHandoff } from "./approval-binding.js";
 import { resolveApproval } from "./approvals.js";
@@ -49,7 +50,7 @@ export function approveOrdinaryApproval(approval: Approval, authority: ApprovalD
   const handoff = readApprovalHandoff(approval.payload.handoffPath);
   const prompt = handoff
     ? "You are taking over this task after a model fallback. The handoff below is reference evidence; preserve the admitted task scope and independently required approvals.\n\n" + handoff
-    : "Continue this conversation and respond to the last USER message after an operator-approved model fallback.";
+    : fallbackWithoutHandoff;
   const outcome = initDb().transaction(() => {
     const resolved = resolveApproval(approval.id, "approved", authority.actor, null, "resume_session", authority);
     const rolled = updateSession(session.id, { engine: to.engine!, model: to.model ?? session.model ?? undefined,

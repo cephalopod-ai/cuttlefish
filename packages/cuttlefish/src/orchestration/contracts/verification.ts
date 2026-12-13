@@ -25,17 +25,24 @@ type EvidenceRow = {
   attempt_id: string; metadata_json: string; content_sha256: string; evidence_id: string; attempt_state: string;
 };
 
+// Shared by readers and decision writers. Compare instants, not text.
+// An unparseable expiry yields NULL and cannot qualify as current.
+export const currentHostEvidence = `e.origin='host' AND e.schema_version='1'
+  AND e.superseded_at IS NULL AND e.superseded_by_revision IS NULL
+  AND (e.retention_expires_at IS NULL OR julianday(e.retention_expires_at)>julianday(?))`;
+
+export function retainedPatchIntact(receipt: Receipt, budget?: { remaining: number }) {
+  if (!receipt.path) return false;
+  try {
+    const info = fs.lstatSync(receipt.path);
+    if (!info.isFile() || info.size > (32 << 20) || (budget && info.size > budget.remaining)) return false;
+    if (budget) budget.remaining -= info.size;
+    return patchDigest(fs.readFileSync(receipt.path)) === receipt.patch;
+  } catch { return false; }
+}
+
 // Rebuild from the expected graph, never from just the surviving evidence.
 export function readVerification(db: Database.Database, bound: BoundContract, budget?: { remaining: number }): Verification {
-  function intact(receipt: Receipt) {
-    if (!receipt.path) return false;
-    try {
-      const info = fs.lstatSync(receipt.path);
-      if (!info.isFile() || info.size > (32 << 20) || (budget && info.size > budget.remaining)) return false;
-      if (budget) budget.remaining -= info.size;
-      return patchDigest(fs.readFileSync(receipt.path)) === receipt.patch;
-    } catch { return false; }
-  }
   const { id, revision, graph, digest, contract, runId } = bound;
   const view: Verification = { status: "incomplete", contractId: id, revision, runId, source: digest };
   const stale = (): Verification => ({ ...view, status: "stale", reason: "Stale evidence, recheck needed" });
@@ -43,8 +50,7 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
       a.state attempt_state,e.metadata_json,e.content_sha256,e.evidence_id
     FROM run_stages s LEFT JOIN run_attempts a ON a.stage_id=s.stage_id AND a.attempt_number=s.attempt_count
     LEFT JOIN run_evidence e ON e.attempt_id=a.attempt_id AND e.stage_id=s.stage_id AND e.contract_id=s.contract_id
-      AND e.superseded_at IS NULL AND e.origin='host'
-      AND (e.retention_expires_at IS NULL OR e.retention_expires_at>?)
+      AND ${currentHostEvidence}
     WHERE s.contract_id=? ORDER BY s.ordinal`).all(new Date().toISOString(), id) as EvidenceRow[];
   if (!rows.length || rows.length !== graph.stages.length) return stale();
   let implementationHash: string | undefined;
@@ -62,7 +68,7 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
       || receipt.source !== digest || canonicalSha256(receipt.policy) !== canonicalSha256(policy)
       || row.attempt_state !== row.state || (view.patch && receipt.patch !== view.patch)) return stale();
     if (stage.kind === "implement") {
-      if (row.state !== "succeeded" || !intact(receipt)) return stale();
+      if (row.state !== "succeeded" || !retainedPatchIntact(receipt, budget)) return stale();
       if (contract.mode === "dual_lane") continue;
       implementationHash = row.content_sha256;
       view.patch = receipt.patch;
@@ -89,7 +95,7 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
     }
     if (stage.kind === "apply") {
       if (!selected || selected.lane !== receipt.lane || selected.patch !== receipt.patch
-        || !intact(receipt)) return stale();
+        || !retainedPatchIntact(receipt, budget)) return stale();
       view.patch = receipt.patch;
     }
     if (stage.kind !== "validate") continue;

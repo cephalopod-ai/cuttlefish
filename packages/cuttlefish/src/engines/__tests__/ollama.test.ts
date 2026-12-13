@@ -76,6 +76,12 @@ beforeEach(() => {
 });
 
 describe("buildOllamaPrompt", () => {
+  it("includes the current prompt once with empty history, an older user turn or a matching turn", () => {
+    for (const history of [[], [{ role: "user", content: "older" }], [{ role: "user", content: "current" }]]) {
+      expect(buildOllamaPrompt({ prompt: "current" }, history).match(/User:\ncurrent/g)).toHaveLength(1);
+    }
+  });
+
   it("serializes prior turns and appends latest-turn attachments", () => {
     const prompt = buildOllamaPrompt(
       {

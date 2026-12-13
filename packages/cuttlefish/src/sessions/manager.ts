@@ -24,7 +24,7 @@ import {
 import { notifyConnectorNotification, notifyParentSession, notifyRateLimited, notifyRateLimitResumed } from "./callbacks.js";
 import type { SessionNotificationSink } from "./notification-sink.js";
 import { buildContext } from "./context.js";
-import { buildContextPacket, contextManagerMode, logContextPacketMetadata } from "./context-manager/index.js";
+import { buildContextPacket, contextManagerMode, isContextManagedHistoryEngine, logContextPacketMetadata } from "./context-manager/index.js";
 import { SessionQueue } from "./queue.js";
 import { resolveSessionWorkspace } from "./session-workspace.js";
 import { logger } from "../shared/logger.js";
@@ -414,6 +414,11 @@ export class SessionManager {
         cliFlags: employee?.cliFlags,
       });
       const contextPacketMode = contextManagerMode(this.config);
+      // Synthetic engines reload the registry unless given explicit history.
+      // Exclude the original before selection so summaries cannot reinsert it.
+      const prior = isContextManagedHistoryEngine(session.engine) && isUntrustedSource(session.source)
+        ? getMessages(session.id).filter(message => message.id !== inboundMessageId)
+        : undefined;
       const contextPacket = contextPacketMode === "off"
         ? null
         : buildContextPacket({
@@ -422,8 +427,9 @@ export class SessionManager {
             model: session.model ?? engineConfig.model,
             systemPrompt,
             prompt: promptToRun,
-            historyMessages: getMessages(session.id),
+            historyMessages: prior ?? getMessages(session.id),
           });
+      const historyMessages = contextPacket?.historyMessages ?? prior;
       if (contextPacket) logContextPacketMetadata(contextPacket.metadata, session.id);
 
       const liveBeforeInvocation = getSession(session.id);
@@ -449,7 +455,7 @@ export class SessionManager {
         mcpConfigPath,
         requiresMcp: session.engine === "muse" && requiresResolvedMcp(this.config.mcp, employee),
         attachments: engineAttachments.length > 0 ? engineAttachments : undefined,
-        ...(contextPacket?.historyMessages ? { historyMessages: contextPacket.historyMessages } : {}),
+        ...(historyMessages ? { historyMessages } : {}),
         sessionId: session.id,
         onNativeSessionReady: (nativeId) => {
           const live = currentSessionAttempt(session);
@@ -512,6 +518,7 @@ export class SessionManager {
           session,
           prompt: msg.text,
           preparedPrompt: promptToRun,
+          historyMessages,
           inboundMessageId,
           systemPrompt,
           engineConfig,
