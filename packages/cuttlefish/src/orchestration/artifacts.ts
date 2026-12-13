@@ -1,3 +1,4 @@
+import { laneBinding, validateAppliedLane } from "./contracts/lanes.js";
 import { safeWriteFile } from "../shared/safe-write.js";
 import { archiveLosingLane, commitSelection, patchDigest, verifiedPatch, verifyLaneArchive } from "./lane-selection.js";
 import { randomUUID } from "node:crypto";
@@ -37,6 +38,13 @@ export interface ArtifactContent {
 export type DualLaneApplyResult =
   | { ok: false; reason: "not_found" | "invalid_state" | "invalid_lane" | "dirty_base" | "missing_worktree" | "empty_patch" | "conflict" | "apply_in_progress"; message: string }
   | { ok: true; taskId: string; selectedLane: "openai" | "anthropic"; baseCwd: string; patchPath: string; attemptId: string };
+
+export async function applyAndValidateWinner(opts: Parameters<typeof applyDualLaneWinner>[0] & { store: OrchestrationStore }) {
+  const applied = applyWinner(opts, true);
+  if (!applied.ok) return applied;
+  const verification = await validateAppliedLane(opts.store, opts.taskId, opts.coordinatorId, applied.patchPath);
+  return verification ? { ...applied, verification, human: applied.selectedLane, execution: "applied" } : applied;
+}
 
 /** Store the prompt shared by both lanes. */
 export function writeDualLanePromptArtifact(
@@ -101,10 +109,21 @@ export function applyDualLaneWinner(opts: {
   winnerLane: string;
   store?: OrchestrationStore;
 }): DualLaneApplyResult {
+  return applyWinner(opts, false);
+}
+
+function applyWinner(opts: Parameters<typeof applyDualLaneWinner>[0], validationBound: boolean): DualLaneApplyResult {
   const selectedLane = parseLane(opts.winnerLane);
   if (!selectedLane) return { ok: false, reason: "invalid_lane", message: `invalid dual-lane winner: ${opts.winnerLane}` };
   const manifest = readDualLaneManifest(opts.taskId, opts.coordinatorId);
   if (!manifest) return { ok: false, reason: "not_found", message: `no dual-lane run found for task ${opts.taskId}` };
+  try {
+    const bound = laneBinding(manifest, opts.store);
+    if (bound && !validationBound) throw Error("Versioned application requires final validation");
+    if (bound) opts.store!.contracts.lanes(bound).verify(manifest, "apply");
+  } catch (error) {
+    return { ok: false, reason: "invalid_state", message: String(error) };
+  }
   if (manifest.cleanupPending) return { ok: false, reason: "invalid_state", message: "Repeat selection of the recorded winner to finish archived lane cleanup" };
   if (manifest.pendingApply || manifest.appliedAttemptId) {
     return { ok: false, reason: "invalid_state", message: manifest.pendingApply

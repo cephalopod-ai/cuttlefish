@@ -1,3 +1,5 @@
+import { canonicalizeRunContract } from "../contracts/canonicalize.js";
+import { runContractV1Schema } from "../contracts/schema.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -29,6 +31,32 @@ afterEach(() => {
 });
 
 describe("dual-lane orchestration", () => {
+  it("compares equivalent checks and separately validates after selection and apply", async () => {
+    const { OrchestrationRuntime, runOrchestrationTask, selectDualLaneWinner } = await loadModules();
+    const { applyAndValidateWinner } = await import("../artifacts.js");
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const runtime = new OrchestrationRuntime({ config: dualLaneConfig(), dbPath: ":memory:", startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 4 });
+    const task = { schemaVersion: "1", mode: "dual_lane", taskId: "checked", coordinatorId: "coord", cwd: repo,
+      prompt: "Implement", sourceDriftPolicy: "block", completionPolicy: "evidence_required",
+      validation: { steps: [{ id: "file", argv: ["sha256", "openai.txt", "0".repeat(64)], environment: "minimal", network: "require_denied", timeoutMs: 2000 }] },
+      successCriteria: [{ id: "correct", statement: "matches", evidence: [{ kind: "validation_step", stepId: "file" }] }] };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    try {
+      const result = await runOrchestrationTask({ context: makeContext(runtime, new LaneWritingEngine()), task });
+      expect(result).toMatchObject({ state: "selection_required", comparisonReport: { laneSummaries: [
+        { checks: [{ status: "failed" }] }, { checks: [{ status: "incomplete" }] },
+      ] } });
+      const opts = { taskId: task.taskId, coordinatorId: task.coordinatorId, winnerLane: "openai", store: runtime.getStore() };
+      expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: false });
+      const selected = selectDualLaneWinner(opts);
+      expect(selected, JSON.stringify(selected)).toMatchObject({ ok: true });
+      expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: true, verification: { status: "failed" } });
+      expect(fs.existsSync(path.join(repo, "openai.txt"))).toBe(true);
+    } finally { vi.unstubAllEnvs(); runtime.close(); }
+  }, 20000);
+
   it("runs identical prompts in isolated worktrees and requires explicit selection", async () => {
     const {
       OrchestrationRuntime,

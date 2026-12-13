@@ -1,3 +1,4 @@
+import { renderHandoff } from "./handoff.js";
 import fs from "node:fs";
 import type {
   Connector,
@@ -356,18 +357,8 @@ export class SessionManager {
       const syncSinceMs = typeof syncSinceIso === "string" ? new Date(syncSinceIso).getTime() : NaN;
       const syncRequested = session.engine === "claude" && typeof syncSinceIso === "string" && Number.isFinite(syncSinceMs);
       if (syncRequested) {
-        const sinceMessages = getMessages(session.id)
-          .filter((m) => (m.role === "user" || m.role === "assistant") && m.timestamp >= syncSinceMs)
-          // This fallback transcript is another prompt-reconstruction path. Keep
-          // externally sourced user history data-framed here too; otherwise a
-          // rate-limit recovery would reintroduce the same raw-history bypass
-          // fixed in the synthetic engines.
-          .map((m) => `${m.role.toUpperCase()}: ${m.role === "user" && isUntrustedSource(session.source)
-            ? wrapUntrustedMessage(m.content, { source: session.source })
-            : m.content}`);
-        const transcript = sinceMessages.slice(-20).join("\n\n");
-        promptToRun =
-          `We temporarily switched engines due to a usage limit on ${session.engine}. Sync your context with this transcript (most recent last), then respond to the last USER message.\n\n${transcript}`;
+        promptToRun = renderHandoff({ sessionId: session.id, prompt: promptToRun, messages: getMessages(session.id), since: syncSinceMs,
+          interruption: "Provider usage limit", constraint: session.executionBoundary?.requirement });
       }
       if (attachmentContext) promptToRun = `${promptToRun}\n\n${attachmentContext}`;
 

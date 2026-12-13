@@ -31,6 +31,174 @@ and Cuttlefish starts with an empty orchestration store rather than reconstructi
 from untrusted state; explicit requeue imports parsed records back to paused
 queued state only.
 
+## Verified runs
+
+Version 1 is opt-in and partially validated with disposable Git repositories
+and mock workers. It separates execution, verification and human decisions.
+Legacy tasks retain their previous routing and report `unverified`. A worker
+can complete normally while the task fails. Only a complete set of current
+host receipts for the required stages can establish a pass.
+
+### Enable a reviewed task
+
+Use a trusted local Git root, a configured isolated implementation worker,
+`orchestration.enabled: true` and the gateway admin credential. Save the
+following JSON outside the working tree as `answer.json`. Replace the absolute
+path and role with local values. The example checks an import-free binary
+module even though the fixture names it `implemented.txt`.
+
+```json
+{
+  "schemaVersion": "1",
+  "taskId": "answer",
+  "coordinatorId": "coord",
+  "mode": "single_worker",
+  "cwd": "/absolute/path/to/repo",
+  "prompt": "Fix the function",
+  "routing": { "requiredRoles": ["seniorImplementer"] },
+  "completionPolicy": "evidence_required",
+  "sourceDriftPolicy": "block",
+  "successCriteria": [{
+    "id": "correct",
+    "statement": "returns 42",
+    "evidence": [{ "kind": "validation_step", "stepId": "answer" }]
+  }],
+  "validation": { "steps": [{
+    "id": "answer",
+    "argv": ["wasm-i32", "implemented.txt", "answer", "42"],
+    "timeoutMs": 2000,
+    "environment": "minimal",
+    "network": "require_denied"
+  }] }
+}
+```
+
+Review the prompt, worker restrictions, target, expected result and every
+step. From a built checkout, compute the digest of the parsed task including
+schema defaults. The helper only prints the digest.
+
+```sh
+pnpm build
+node scripts/orchestration-contract-digest.mjs /path/to/answer.json
+```
+
+Set `CUTTLEFISH_RUN_CONTRACT_SHA256` in the **daemon** environment to the
+reviewed digest or a comma-separated list of approved digests and restart
+the daemon. This authorizes repeat submissions of each matching definition.
+Changes require a newly reviewed digest. Keep this list under operator
+control. Do not derive it automatically from queued requests. Submit with
+`cuttlefish run --mode single_worker --task /path/to/answer.json --json`
+only when ready to invoke the configured engine.
+
+For the offline example, run the following from the repository root. It
+uses a fake engine and a real validation child. No provider account is needed.
+
+```sh
+pnpm --filter cuttlefish-cli exec vitest run src/orchestration/__tests__/run-mode.test.ts -t "frozen function"
+```
+
+When the function returns 41, execution is `completed`, verification is
+`failed`, and the check reports exit 1 with `expected 42, got 41`. The
+CLI prints the result before returning an error. Inspect
+`sessions[0].patchPath` and `verification.patch` in the JSON. The fixture
+applies the retained patch to a disposable checkout and compares its bytes.
+A separate run returning 42 passes. This proves only the specified checks.
+
+### Execution limits
+
+- Version 1 supports `single_worker`, `single_worker_with_review` and
+  `dual_lane`. Unsupported versions, process-only V1, architecture,
+  local-heavy and unsupported criteria are rejected at admission. Existing
+  unversioned modes remain available.
+- Checks accept only the example form or
+  `["sha256", "relative/file", "64-lowercase-hex-digits"]` with the actual
+  expected digest. Use regular Git blobs up to 4 MiB, root-relative paths,
+  minimal environment and exit 0. Scripts, shells, arbitrary argv, symlinks,
+  repository test runners and custom working directories are unsupported.
+- The host reconstructs the frozen binary patch over the pinned base in a
+  private Git index. A fixed Node 24 permission-mode child gets the input
+  bytes through stdin and has an empty environment. The module gets no host
+  imports, WASI or networking. Timeouts and lost claims terminate the child.
+  Diagnostics are bounded. This relies on trusted host Git configuration,
+  hooks, Node and worker isolation. A worktree gives no OS sandbox. Keep
+  untrusted repositories and workers off the daemon host.
+- Nonignored untracked and dirty contents participate in single-worker
+  source identity. The retained patch includes that starting delta. Inspect
+  against its recorded base and avoid applying it over the dirty original.
+  Use `block` for drift. A reproducible warning-mode change can proceed
+  without earning a verified pass. Dual lanes require a clean base.
+
+### Review, selection and recovery
+
+One optional single-worker gate can follow `implement`. Declare its `id`,
+`reason`, `afterStage` and `allowedDecisions` in `humanGates`. For human-only
+acceptance set `completionPolicy` to `human_acceptance` and omit checks
+and validation criteria. While the request waits, inspect
+`GET /api/orchestration/continuations`. Review the patch, then send an
+authenticated admin `POST /api/orchestration/gates/decide` with the row's
+`verification.contractId`, `gate.evidence` and an allowed decision as
+`{"contractId":"…","evidence":"…","decision":"approve"}`. The gate waits up
+to five minutes. Only approval releases downstream checks. Human-only
+approval leaves tests unverified. Reject, revise, defer and expiry stop
+the attempt. Submit a new reviewed task for changed work.
+
+For review mode, require an implementer then a reviewer in routing and set
+`review.required` to true, `independence` to `different_family_required`,
+`blockingSeverities` to the desired list and `maxRevisionPasses` to 0.
+The reviewer gets a diff bundle and must return JSON with the patch digest,
+an approve or reject verdict and severity strings in `findings`. Missing or
+stale reviews block validation. Revisions use a fresh run and fresh review.
+Automatic revision loops are unsupported.
+
+Both dual lanes receive the same advisory checks. Inspect both results and
+use the existing `dual-lane select` then `dual-lane apply` commands.
+Selection alone does not apply changes. Application runs fresh checks on
+the resulting state. An applied patch can fail validation and remains in
+the checkout for operator review. Inspect the recorded patch, base and
+pending-apply marker before any retry. Never repeat an uncertain apply.
+Use a different task ID while a decision remains pending.
+
+Use `cuttlefish continuations list --json` or the dashboard for outcomes.
+A failed continuation retry requires matching source and policy and writes
+a new revision. Missing, corrupt, expired or interrupted evidence cannot
+authorize a pass. Preserve the patch or retained worktree before cleanup.
+Submit a fresh reviewed contract after quarantine or source drift.
+Quarantined V1 jobs cannot be imported through legacy recovery. To roll
+back, pause new submissions, drain or explicitly interrupt active work,
+clear the digest list and restart. Keep the database and artifacts. Schema
+7 prevents older binaries resuming these jobs. Do not downgrade it in place.
+
+### Handoffs and measurement
+
+Provider changes use bounded, redacted handoffs. Prior claims are untrusted,
+unavailable evidence stays unknown and approvals never transfer. Fresh ranges
+are available only for eligible live turns. Native resume remains engine-owned.
+Synthetic-history savings are estimates. For an optional host-side lexical
+search, add `exploration: { files: [src/example.ts], results: 8, tokens: 1500 }`
+to an implementation role in `roles.yaml`. Use up to 32 explicit regular
+source paths. The hint requires an isolated workspace, filesystem permission,
+read-only adapter capability and a matching cross-file prompt. It grants
+no MCP permissions. Remove the block or set the token budget to zero to disable.
+
+`cuttlefish scheduler stats --json`, `GET /api/orchestration/telemetry/summary`
+and the dashboard distinguish role turns, submitted patches and human choices.
+The default report joins up to 250 recent submissions with retained telemetry
+and budgets 64 MiB for patch integrity reads. Missing or out-of-budget
+evidence cannot earn a pass. Custom telemetry paths have no automatic
+database join. Coverage counts conclusive patches over eligible patches.
+First-pass resolution counts solved first submissions over observed first
+submissions, with a single representative per dual-lane pair. Compare like
+policies and sample sizes. Optional `taskClass` values are `repair`, `feature`,
+`refactor`, `test`, `documentation` and `other`. Missing model and usage data
+remain unknown. Historical token fields can reflect context occupancy.
+
+After building, run `node scripts/orchestration-pairs.mjs` in a checkout with
+Git history. This shadow-only replay scores exact synthetic edits to 20
+historical files, repeats each pair twice and reports declaration matches,
+paired differences, task-level uncertainty and provider cost. Tool limits
+and review use local simulations. The replay cannot qualify a provider,
+measure real coding quality or justify a routing change.
+
 ## Intent
 
 The matrix layer is the first Cuttlefish-hosted foundation for a later Cuttlefish
@@ -274,6 +442,7 @@ gateway token gate.
 - `POST /api/orchestration/leases/stop`
 - `POST /api/orchestration/continuations/retry`
 - `POST /api/orchestration/run`
+- `POST /api/orchestration/gates/decide`
 - `POST /api/orchestration/dual-lane/select`
 - `POST /api/orchestration/dual-lane/apply`
 - `POST /api/orchestration/recovery/requeue`

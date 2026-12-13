@@ -1,3 +1,4 @@
+import { renderHandoff } from "../sessions/handoff.js";
 import path from "node:path";
 import { isHumanCheckpointPaused } from "../sessions/human-checkpoint-state.js";
 import { admitSessionDispatch, currentSessionAttempt, type DispatchAuthorization } from "./session-dispatch-authorization.js";
@@ -336,6 +337,7 @@ export async function runWebSession(
         failureReason,
         prompt,
         detail,
+        evidence: runtime?.getStore?.().contracts?.handoff(live.id),
         recentMessages: getMessages(currentSession.id).slice(-20).map((m) => ({ role: m.role, content: m.content, timestamp: m.timestamp })),
       });
       if (fallbackDecision.action === "ask_user") {
@@ -418,7 +420,7 @@ export async function runWebSession(
           content: "\n🔁 " + (live.employee ?? "worker") + " " + (trigger === "stall" ? "stalled" : "ran out of usage") + " on " + (curModel || live.engine) + "; continuing on fallback " + candidate.model + "…\n",
         });
       } catch { /* best effort */ }
-      const fallbackPrompt = "You are taking over this task after a model fallback. Read the handoff packet below, preserve prior decisions and technical truth, then continue the original task.\n\n" + handoff.markdown;
+      const fallbackPrompt = handoff.markdown;
       const continuationSession = resolveFallbackContinuationSession(rolled, currentSession.id);
       if (!continuationSession) {
         logger.info(`Skipping fallback continuation for missing session ${currentSession.id}`);
@@ -495,13 +497,8 @@ export async function runWebSession(
     const syncSinceMs = typeof syncSinceIso === "string" ? new Date(syncSinceIso).getTime() : NaN;
     const syncRequested = currentSession.engine === "claude" && typeof syncSinceIso === "string" && Number.isFinite(syncSinceMs);
     const basePromptToRun = syncRequested
-      ? (() => {
-        const sinceMessages = getMessages(currentSession.id)
-          .filter((m) => (m.role === "user" || m.role === "assistant") && m.timestamp >= syncSinceMs)
-          .map((m) => `${m.role.toUpperCase()}: ${m.content}`);
-        const transcript = sinceMessages.slice(-20).join("\n\n");
-        return `We temporarily switched engines due to a usage limit on ${currentSession.engine}. Sync your context with this transcript (most recent last), then respond to the last USER message.\n\n${transcript}`;
-      })()
+      ? renderHandoff({ sessionId: currentSession.id, prompt, messages: getMessages(currentSession.id), since: syncSinceMs,
+          interruption: "Provider usage limit", evidence: runtime?.getStore?.().contracts?.handoff(currentSession.id) })
       : prompt;
     const promptToRun = resourceContext ? `${resourceContext}\n\n${basePromptToRun}` : basePromptToRun;
     const contextPacketMode = contextManagerMode(config);
@@ -872,6 +869,8 @@ export async function runWebSession(
               title: currentSession.title,
               result: fallbackResult.result,
               error: fallbackResult.error || null,
+              tokenUsage: fallbackResult.tokenUsage,
+              resolvedModel: fallbackResult.model,
               cost: fallbackResult.cost,
               durationMs: fallbackResult.durationMs,
             });
@@ -946,6 +945,8 @@ export async function runWebSession(
               title: currentSession.title,
               result: retryResult.result,
               error: retryResult.error || null,
+              tokenUsage: retryResult.tokenUsage,
+              resolvedModel: retryResult.model,
               cost: retryResult.cost,
               durationMs: retryResult.durationMs,
             });
@@ -1047,6 +1048,8 @@ export async function runWebSession(
       result: quietPreempted ? null : result.result,
       ...(quietPreempted ? { preempted: true } : {}),
       error: reportedError,
+      tokenUsage: result.tokenUsage,
+      resolvedModel: result.model,
       cost: result.cost,
       durationMs: result.durationMs,
     });

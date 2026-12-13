@@ -60,13 +60,15 @@ describe("GET /api/orchestration/*", () => {
 
   it("reads observe state from the shared runtime when one is present", async () => {
     const ctx = makeCtx(config());
+    const runtime = new OrchestrationRuntime({ config: config(), dbPath: ":memory:", startReaper: false });
     ctx.orchestration = {
       runtime: {
+        getStore: () => runtime.getStore(),
         listWorkers: () => [{ id: "runtimeWorker" }],
         listLeases: () => [{ taskId: "runtime-task", state: "running" }],
         listQueue: () => [],
         listAllocations: () => [{ taskId: "runtime-task", state: "allocated" }],
-        listLiveContinuations: () => [{ taskId: "runtime-task", coordinatorId: "runtime-coord", state: "failed" }],
+        listLiveContinuations: () => [{ taskId: "runtime-task", coordinatorId: "runtime-coord", state: "failed", mode: "single_worker", task: { taskId: "runtime-task", coordinatorId: "runtime-coord" } }],
       } as any,
     };
 
@@ -74,9 +76,10 @@ describe("GET /api/orchestration/*", () => {
     const leases = await get("/api/orchestration/leases", ctx);
     const continuations = await get("/api/orchestration/continuations", ctx);
 
+    runtime.close();
     expect(workers.body).toMatchObject({ workers: [{ id: "runtimeWorker" }] });
     expect(leases.body).toMatchObject({ leases: [{ taskId: "runtime-task" }] });
-    expect(continuations.body).toMatchObject({ continuations: [{ taskId: "runtime-task", state: "failed" }] });
+    expect(continuations.body).toMatchObject({ continuations: [{ taskId: "runtime-task", state: "failed", verification: { status: "unverified" } }] });
   });
 
   it("returns dashboard status without executing work", async () => {
@@ -241,6 +244,24 @@ describe("GET /api/orchestration/*", () => {
     const raw = JSON.stringify(dualLane.body);
     expect(raw).not.toContain("promptHash");
     expect(raw).not.toContain("diff --git");
+  });
+
+  it("rejects unsupported contract versions and unauthorized gate decisions before allocation", async () => {
+    const runtime = new OrchestrationRuntime({ config: config(), dbPath: ":memory:", startReaper: false });
+    const ctx = makeCtx(config());
+    ctx.orchestration = { runtime };
+    try {
+      const cap = makeRes();
+      const path = "/api/orchestration/run";
+      await handleOrchestrationRoutes("POST", path, cap.res, ctx, makeJsonReq({ mode: "single_worker",
+        task: { schemaVersion: "2", taskId: "v2", coordinatorId: "coord", prompt: "Reject" } }));
+      expect(cap.status).toBe(400);
+      expect(runtime.listLeases()).toHaveLength(0);
+      const gate = makeRes();
+      const decide = "/api/orchestration/gates/decide";
+      await handleOrchestrationRoutes("POST", decide, gate.res, ctx, makeJsonReq({ decision: "approve" }, decide, false));
+      expect(gate.status).toBe(401);
+    } finally { runtime.close(); }
   });
 
   it("returns review-policy explanations for blocked run requests", async () => {

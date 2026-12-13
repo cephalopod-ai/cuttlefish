@@ -28,6 +28,11 @@ const workerBodySchema = z.object({
 }).strict();
 
 const roleBodySchema = z.object({
+  exploration: z.object({
+    files: z.array(z.string().min(1).max(512)).min(1).max(32),
+    results: z.number().int().min(0).max(32).default(8),
+    tokens: z.number().int().min(0).max(4000).default(1500),
+  }).strict().optional(),
   // F2: declared kinds win over the name/capability heuristics. An empty list is
   // a deliberate "none of these kinds" declaration, so it is allowed.
   kind: z.array(roleKindSchema).optional(),

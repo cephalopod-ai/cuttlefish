@@ -4,6 +4,7 @@ export type LiveRunMode = typeof LIVE_RUN_MODES[number];
 export type LiveRunContinuationState = "queued" | "dispatching" | "completed" | "failed";
 
 export interface LiveRunTaskPayload {
+  contractId?: string;
   taskId: string;
   coordinatorId: string;
   coordinatorTemplate?: string;

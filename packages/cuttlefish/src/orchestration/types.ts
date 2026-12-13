@@ -34,6 +34,7 @@ export type RoleKind =
   | "qa";
 
 export interface RoleDefinition {
+  exploration?: { files: string[]; results: number; tokens: number };
   id: string;
   /** Authoritative when present — including an explicitly empty list, which
    *  declares "none of these kinds". Absent means "infer from name/capabilities". */

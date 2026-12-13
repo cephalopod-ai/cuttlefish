@@ -1,3 +1,4 @@
+import type { PatchOutcome } from "./contracts/metrics.js";
 import fs from "node:fs";
 import path from "node:path";
 import { LOGS_DIR } from "../shared/paths.js";
@@ -26,6 +27,14 @@ export interface OrchestrationRunTelemetryRecord {
   cost: number | null;
   latency_ms: number | null;
   tokens: number | null;
+  context_tokens?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  resolved_model?: string | null;
+  effective_engine?: string | null;
+  task_class?: string | null;
+  strategy?: string | null;
+  estimated_cost?: number | null;
   files_changed: number | null;
   tests_added: number | null;
   tests_passed: boolean | null;
@@ -81,6 +90,12 @@ export interface TelemetryBucket {
   humanEdits: number;
   regressions: number;
   score: number;
+  regressionSamples: number; costSamples: number; latencySamples: number; tokenSamples: number;
+  eligible: number; conclusive: number; verified: number; unknown: number;
+  firstSubmitted: number; firstResolved: number; rework: number;
+  coverage: number | null; passRate: number | null; firstPassResolution: number | null;
+  inputTokens: number; outputTokens: number; inputSamples: number; outputSamples: number;
+  totalEndToEndMs: number; endToEndSamples: number; estimatedCost: number; estimateSamples: number;
 }
 
 export interface OrchestrationTelemetrySummary {
@@ -89,6 +104,7 @@ export interface OrchestrationTelemetrySummary {
   byFamily: Record<string, TelemetryBucket>;
   byRole: Record<string, TelemetryBucket>;
   byWorker: Record<string, TelemetryBucket>;
+  byCohort: Record<string, TelemetryBucket>;
   skippedLines: number;
 }
 
@@ -148,24 +164,58 @@ export function readOrchestrationTelemetry(
   return { records, skippedLines };
 }
 
-export function summarizeOrchestrationTelemetry(read: TelemetryReadResult): OrchestrationTelemetrySummary {
+export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outcomes?: Map<string, PatchOutcome>): OrchestrationTelemetrySummary {
   const summary: OrchestrationTelemetrySummary = {
     totals: emptyBucket(),
     byProvider: {},
     byFamily: {},
     byRole: {},
-    byWorker: {},
+    byWorker: {}, byCohort: {},
     skippedLines: read.skippedLines,
   };
-  for (const record of read.records) {
-    addToBucket(summary.totals, record);
-    addToGroupedBucket(summary.byProvider, record.provider, record);
-    addToGroupedBucket(summary.byFamily, record.family, record);
-    addToGroupedBucket(summary.byRole, record.role, record);
-    addToGroupedBucket(summary.byWorker, record.worker_id, record);
+  const turns = new Map<string, OrchestrationRunTelemetryRecord>();
+  const choices = new Map<string, string>();
+  for (const [index, record] of read.records.entries()) {
+    const key = record.lease_id && record.session_id ? JSON.stringify([record.task_id, record.coordinator_id,
+      record.lease_id, record.session_id, record.worker_id, record.role]) : String(index);
+    if (record.disposition === "selected" || record.disposition === "discarded") {
+      choices.set(key, record.disposition);
+      if (!turns.has(key)) turns.set(key, record);
+    } else turns.set(key, record);
+  }
+  for (const [key, record] of turns) {
+    const outcome = record.session_id ? outcomes?.get(record.session_id) : undefined;
+    const cohort = [record.role, record.task_class, record.effective_engine ?? record.provider,
+      record.resolved_model, record.strategy ?? record.mode, outcome?.repository, outcome?.policy]
+      .map(value => value && /^[a-zA-Z0-9_.:-]{1,96}$/.test(value) ? value : "unknown").join(" / ");
+    const groups = [summary.totals];
+    for (const [group, name] of [[summary.byProvider, record.provider], [summary.byFamily, record.family],
+      [summary.byRole, record.role], [summary.byWorker, record.worker_id], [summary.byCohort, cohort]] as const) {
+      const label = Object.hasOwn(group, name) || !(name in group) ? name : "unknown";
+      groups.push(group[label] ??= emptyBucket());
+    }
+    for (const bucket of groups) {
+      addToBucket(bucket, record);
+      const choice = choices.get(key);
+      if (choice && choice !== record.disposition) bucket.dispositions[choice] = (bucket.dispositions[choice] ?? 0) + 1;
+      if (!outcome) continue;
+      bucket.eligible++;
+      if (outcome.status === "passed" || outcome.status === "failed") bucket.conclusive++;
+      else bucket.unknown++;
+      if (outcome.status === "passed") bucket.verified++;
+      if (outcome.blocker) bucket.reviewBlockers++;
+      if (outcome.first ?? (outcome.revision === 1)) {
+        bucket.firstSubmitted++;
+        if (outcome.status === "passed") bucket.firstResolved++;
+      } else if (outcome.revision > 1) bucket.rework++;
+      if (outcome.latency !== null) {
+        bucket.totalEndToEndMs += outcome.latency;
+        bucket.endToEndSamples++;
+      }
+    }
   }
   finalizeBucket(summary.totals);
-  for (const group of [summary.byProvider, summary.byFamily, summary.byRole, summary.byWorker]) {
+  for (const group of [summary.byProvider, summary.byFamily, summary.byRole, summary.byWorker, summary.byCohort]) {
     for (const bucket of Object.values(group)) finalizeBucket(bucket);
   }
   return summary;
@@ -251,6 +301,14 @@ export function sanitizeTelemetryRecord(raw: unknown): OrchestrationRunTelemetry
     cost: nullableNumber(value, "cost"),
     latency_ms: nullableNumber(value, "latency_ms"),
     tokens: nullableNumber(value, "tokens"),
+    estimated_cost: nullableNumber(value, "estimated_cost"),
+    context_tokens: nullableInteger(value, "context_tokens"),
+    input_tokens: nullableInteger(value, "input_tokens"),
+    output_tokens: nullableInteger(value, "output_tokens"),
+    effective_engine: nullableString(value, "effective_engine"),
+    resolved_model: nullableString(value, "resolved_model"),
+    strategy: nullableString(value, "strategy"),
+    task_class: nullableString(value, "task_class"),
     files_changed: nullableInteger(value, "files_changed"),
     tests_added: nullableInteger(value, "tests_added"),
     tests_passed: nullableBoolean(value, "tests_passed"),
@@ -262,13 +320,14 @@ export function sanitizeTelemetryRecord(raw: unknown): OrchestrationRunTelemetry
   };
 }
 
-function addToGroupedBucket(group: Record<string, TelemetryBucket>, key: string, record: OrchestrationRunTelemetryRecord): void {
-  group[key] ??= emptyBucket();
-  addToBucket(group[key], record);
-}
-
 function addToBucket(bucket: TelemetryBucket, record: OrchestrationRunTelemetryRecord): void {
   bucket.count += 1;
+  if (record.cost != null) bucket.costSamples++;
+  if (record.latency_ms != null) bucket.latencySamples++;
+  if (record.tokens != null) bucket.tokenSamples++;
+  if (record.input_tokens != null) { bucket.inputSamples++; bucket.inputTokens += record.input_tokens; }
+  if (record.output_tokens != null) { bucket.outputSamples++; bucket.outputTokens += record.output_tokens; }
+  if (record.estimated_cost != null) { bucket.estimateSamples++; bucket.estimatedCost += record.estimated_cost; }
   bucket.dispositions[record.disposition] = (bucket.dispositions[record.disposition] ?? 0) + 1;
   if (record.cost !== null) bucket.totalCost += record.cost;
   if (record.latency_ms !== null) bucket.totalLatencyMs += record.latency_ms;
@@ -278,14 +337,17 @@ function addToBucket(bucket: TelemetryBucket, record: OrchestrationRunTelemetryR
   if (record.tests_passed === true) bucket.testsPassed += 1;
   if (record.review_blockers !== null) bucket.reviewBlockers += record.review_blockers;
   if (record.human_edits !== null) bucket.humanEdits += record.human_edits;
-  if (record.regressions !== null) bucket.regressions += record.regressions;
+  if (record.regressions != null) { bucket.regressionSamples++; bucket.regressions += record.regressions; }
   bucket.score += scoreRecord(record);
 }
 
 function finalizeBucket(bucket: TelemetryBucket): void {
-  bucket.avgCost = bucket.count > 0 ? rounded(bucket.totalCost / bucket.count) : null;
-  bucket.avgLatencyMs = bucket.count > 0 ? rounded(bucket.totalLatencyMs / bucket.count) : null;
-  bucket.avgTokens = bucket.count > 0 ? rounded(bucket.totalTokens / bucket.count) : null;
+  bucket.coverage = bucket.eligible ? rounded(bucket.conclusive / bucket.eligible) : null;
+  bucket.passRate = bucket.conclusive ? rounded(bucket.verified / bucket.conclusive) : null;
+  bucket.firstPassResolution = bucket.firstSubmitted ? rounded(bucket.firstResolved / bucket.firstSubmitted) : null;
+  bucket.avgCost = bucket.costSamples > 0 ? rounded(bucket.totalCost / bucket.costSamples) : null;
+  bucket.avgLatencyMs = bucket.latencySamples > 0 ? rounded(bucket.totalLatencyMs / bucket.latencySamples) : null;
+  bucket.avgTokens = bucket.tokenSamples > 0 ? rounded(bucket.totalTokens / bucket.tokenSamples) : null;
 }
 
 function emptyBucket(): TelemetryBucket {
@@ -304,7 +366,10 @@ function emptyBucket(): TelemetryBucket {
     reviewBlockers: 0,
     humanEdits: 0,
     regressions: 0,
-    score: 0,
+    score: 0, regressionSamples: 0, costSamples: 0, latencySamples: 0, tokenSamples: 0,
+    eligible: 0, conclusive: 0, verified: 0, unknown: 0, firstSubmitted: 0, firstResolved: 0, rework: 0,
+    coverage: null, passRate: null, firstPassResolution: null, inputTokens: 0, outputTokens: 0,
+    inputSamples: 0, outputSamples: 0, totalEndToEndMs: 0, endToEndSamples: 0, estimatedCost: 0, estimateSamples: 0,
   };
 }
 

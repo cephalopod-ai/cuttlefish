@@ -90,6 +90,9 @@ export interface AllocationSummary {
 }
 
 export interface ContinuationSummary {
+  execution?: string
+  verification?: { status: string; patch?: string; reason?: string; checks?: Array<{ id: string; diagnostic: string; status: string }> }
+  human?: string
   taskId: string
   coordinatorId: string
   mode: string
@@ -101,6 +104,21 @@ export interface ContinuationSummary {
 }
 
 export interface TelemetryBucket {
+  costSamples?: number
+  regressionSamples?: number
+  endToEndSamples?: number
+  totalEndToEndMs?: number
+  eligible?: number
+  conclusive?: number
+  verified?: number
+  unknown?: number
+  firstSubmitted?: number
+  firstResolved?: number
+  rework?: number
+  inputTokens?: number
+  outputTokens?: number
+  inputSamples?: number
+  outputSamples?: number
   count: number
   dispositions: Record<string, number>
   totalCost: number
@@ -123,6 +141,7 @@ export interface TelemetrySummaryResponse {
   maxRecords: number
   summary: {
     totals: TelemetryBucket
+    byCohort?: Record<string, TelemetryBucket>
     byProvider: Record<string, TelemetryBucket>
     byFamily: Record<string, TelemetryBucket>
     byRole: Record<string, TelemetryBucket>
@@ -142,6 +161,8 @@ export interface WorktreeSummary {
 }
 
 export interface DualLaneSummary {
+  appliedAttemptId?: string | null
+  finalVerification?: ContinuationSummary["verification"]
   taskId: string
   coordinatorId: string
   state: "selection_required" | "selected" | "failed" | string
@@ -167,6 +188,7 @@ export interface DualLaneSummary {
     generatedAt: string
     laneSummaries: Array<{
       laneId: "openai" | "anthropic"
+      checks?: Array<{ id: string; diagnostic: string; status: string }>
       changedFiles: string[]
       addedLines: number
       removedLines: number

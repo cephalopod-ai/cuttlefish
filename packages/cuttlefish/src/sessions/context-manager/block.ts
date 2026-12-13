@@ -52,6 +52,7 @@ export interface ContextPacketMetadata {
   strategy: ContextStrategy;
   estimatedTokensBefore: number;
   estimatedTokensAfter: number;
+  projectedSavingsTokens?: number;
   contextLimit: number;
   reservedResponseTokens: number;
   safetyMarginTokens: number;

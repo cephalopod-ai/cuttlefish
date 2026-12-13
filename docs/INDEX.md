@@ -92,6 +92,7 @@ those deliberate cases.
 - [Meta Muse Code](engines-muse.md) covers setup, billing, transport selection and verified capabilities.
 - [Management assessments](management-decisions.md) covers HR shadowing, Program Manager reviews, and provider policy.
 - `docs/TWILIO_SMS.md`: Twilio SMS credential, sender, allowlist, and signed-webhook setup.
+- [Verified runs](orchestration/README.md#verified-runs) covers authorization, check limits, gate decisions, recovery and local replay.
 - `docs/orchestration/README.md`: provider-neutral matrix orchestration
   foundation, durable scheduler state, adapter contracts, CLI dry-run/observe
   commands, opt-in live run modes, git worktree execution, and orchestration
@@ -109,6 +110,7 @@ them, so a local report named here may be missing from your checkout.
 
 | Date | Pass | Outcome | Maintained reference |
 |---|---|---|---|
+| 2026-12-13 | Verified runs and handoffs | Local fixture validation, live providers unqualified | [Operator guide](orchestration/README.md#verified-runs) |
 | 2026-12-13 | Documentation, queue and comment review | One work queue, corrected release runbook, defects reproduced and recorded, `WT-ENC-001` and `WT-CONF-001` repaired | [TODO_LEDGER.md](TODO_LEDGER.md#confirmed-code-defects) |
 | 2026-12-12 | Workflow repair re-audit | 16 follow-up findings repaired | [Worktree recovery](orchestration/README.md#worktrees) |
 | 2026-12-12 | Workflow, data and orchestration audit | 35 findings repaired, partially validated | [Workflow and recovery](feature_inventory.md#workflow-and-recovery), [management assessments](management-decisions.md) |

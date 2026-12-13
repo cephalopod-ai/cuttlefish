@@ -1,3 +1,4 @@
+import { laneBinding } from "./contracts/lanes.js";
 import { createHash } from "node:crypto";
 import { archiveLosingLane, commitSelection, finishArchivedCleanup, patchDigest, verifiedPatch } from "./lane-selection.js";
 import type { ApiContext } from "../gateway/api/context.js";
@@ -112,10 +113,11 @@ export type DualLaneSelectionResult =
 export async function runDualLaneTask(opts: {
   context: ApiContext;
   task: LiveRunTaskPayload;
+  admission?: import("./contracts/admission.js").Admission;
 }): Promise<DualLaneRunResult> {
   const runtime = opts.context.orchestration?.runtime;
   if (!runtime) throw new Error("orchestration runtime is not enabled");
-  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(buildDualLaneAllocationRequest(opts.task), { mode: "dual_lane", task: opts.task });
+  const allocationResult = await runtime.requestAllocationWithLiveHeadroom(buildDualLaneAllocationRequest(opts.task), { mode: "dual_lane", task: opts.task, admission: opts.admission });
   if (!allocationResult.ok) {
     return {
       ok: false,
@@ -171,6 +173,7 @@ export async function runAllocatedDualLaneTask(opts: {
   const lanes = initialLanes(opts.task);
   const sessions: OrchestrationRunSession[] = [];
   let runId: string | undefined;
+  let attempt: import("./contracts/attempt.js").ContractAttempt | undefined;
   try {
     const previous = readDualLaneManifest(opts.task.taskId, opts.task.coordinatorId);
     if (previous?.pendingApply || previous?.cleanupPending) throw new Error("Reconcile the previous lane operation before replacing this task");
@@ -183,6 +186,7 @@ export async function runAllocatedDualLaneTask(opts: {
     runId = beginOrchestrationRun(opts.allocation, "dual_lane", opts.task.title, undefined, providerEngine, owner?.runId);
     if (owner?.allocationId === opts.allocation.allocationId) runtime.getStore().stampContinuationRunId(opts.task.taskId, opts.task.coordinatorId, runId, opts.allocation.allocationId);
     opts.allocation.runId = runId;
+    attempt = runtime.getStore().contracts.start(opts.task, "dual_lane", opts.allocation.allocationId, runId);
     for (const lane of lanes) {
       const prepared = createImplementationWorktree({
         taskId: opts.task.taskId,
@@ -217,8 +221,13 @@ export async function runAllocatedDualLaneTask(opts: {
         cwd: lane.worktreePath ?? lane.worktree?.path ?? baseCwd,
         handle: requireLaneWorktree(lane),
       };
+      if (attempt) {
+        if (worker.family !== lane.family || !opts.task.allowedWorkerIds?.includes(worker.id)) throw Error("Invalid lane worker");
+        attempt.prepare(workspace.handle, runtime.config);
+      }
       retainWorktreeOutput(workspace.handle, runId);
       const session = await runOrchestrationLeaseTurn({
+        contract: attempt?.bound,
         context: opts.context,
         mode: "dual_lane",
         lease,
@@ -248,6 +257,7 @@ export async function runAllocatedDualLaneTask(opts: {
         if (lane.session) lane.session.patchPath = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId,
           runId, lane.role, handle.baseRevision, patchWorktree(handle), runtime.getStore()).path;
       }
+      attempt?.interrupt();
       finalizeOrchestrationRunFailed(runId, firstFailure.errorSummary);
       const failed: DualLaneRunResult = {
         ok: false,
@@ -266,7 +276,19 @@ export async function runAllocatedDualLaneTask(opts: {
     const patches = new Map(lanes.map(lane => [lane.id, patchWorktree(requireLaneWorktree(lane))]));
     const report = buildComparisonReport(opts.task.taskId, lanes, patches);
     const manifestLanes = lanes.map(lane => ({ ...toManifestLane(lane), patchDigest: patchDigest(patches.get(lane.id)!) }));
+    if (attempt) {
+      const inputs = lanes.map(lane => ({ id: lane.id, handle: requireLaneWorktree(lane), patch: patches.get(lane.id)! }));
+      for (const [index, input] of inputs.entries()) {
+        const lane = lanes[index];
+        const saved = saveImplementationPatch(opts.task.taskId, opts.task.coordinatorId, runId, lane.role,
+          input.handle.baseRevision, input.patch, runtime.getStore());
+        attempt.finishLane(input.id, input.patch, saved.path, lane.session!.sessionId);
+      }
+      const results = await attempt.compare(inputs);
+      for (const summary of report.laneSummaries) summary.checks = results.find(r => r.lane === summary.laneId)?.checks;
+    }
     writeDualLaneManifest({
+      contractId: attempt?.bound.id,
       taskId: opts.task.taskId,
       coordinatorId: opts.task.coordinatorId,
       state: "selection_required",
@@ -301,6 +323,7 @@ export async function runAllocatedDualLaneTask(opts: {
       selection: { required: true, default: "human", options: ["openai", "anthropic"] },
     };
   } catch (err) {
+    try { attempt?.interrupt(); } catch (lost) { logger.warn("Lane claim lost: " + String(lost)); }
     if (runId) finalizeOrchestrationRunFailed(runId, err instanceof Error ? err.message : String(err));
     releaseRunningAllocationLeases(runtime, opts.allocation);
     // A worker may have written useful output even when dispatch or export threw.
@@ -317,6 +340,7 @@ export function selectDualLaneWinner(opts: {
   taskId: string;
   coordinatorId: string;
   winnerLane: string;
+  store?: import("./store.js").OrchestrationStore;
 }): DualLaneSelectionResult {
   const winnerLane = parseLane(opts.winnerLane);
   if (!winnerLane) {
@@ -353,12 +377,15 @@ export function selectDualLaneWinner(opts: {
   const loserCounts = laneTelemetryCounts(loser);
   let archive: DualLaneArchiveRecord;
   try {
+    const bound = laneBinding(manifest, opts.store);
+    if (bound) opts.store!.contracts.lanes(bound).verify(manifest, "selection");
     verifiedPatch(winner);
     archive = archiveLosingLane(manifest, loser);
   } catch (error) {
     return { ok: false, reason: "invalid_state", message: String(error) };
   }
   const updated = commitSelection(manifest, winner, loser, archive);
+  if (updated.contractId) opts.store!.contracts.lanes(laneBinding(updated, opts.store)!).record(updated, "selection");
   appendDualLaneSelectionTelemetrySafely(updated, winner, loser, winnerCounts, loserCounts);
 
   return {

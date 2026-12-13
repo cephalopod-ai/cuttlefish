@@ -132,6 +132,19 @@ describe("cuttlefish run orchestration client", () => {
     expect(String(logSpy.mock.calls[0][0])).toContain("independentReviewer failed");
   });
 
+  it("prints failed verification before returning a gateway error", async () => {
+    const taskFile = path.join(tmpHome, "task.yaml");
+    fs.writeFileSync(taskFile, "taskId: cli-task");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      ok: false, state: "failed", execution: "completed", verification: { status: "failed", patch: "abc" },
+      errorSummary: "answer failed", sessions: [{ patchPath: "retained.diff" }],
+    }), { status: 500 })));
+    const { runOrchestrationRun } = await import("../orchestration.js");
+    await expect(runOrchestrationRun({ mode: "single_worker", task: taskFile })).rejects.toThrow("500");
+    expect(String(logSpy.mock.calls[0][0])).toContain("Verification failed");
+    expect(String(logSpy.mock.calls[0][0])).toContain("retained.diff");
+  });
+
   it("prints dual-lane selection-required output", async () => {
     const taskFile = path.join(tmpHome, "task.yaml");
     fs.writeFileSync(taskFile, [

@@ -21,6 +21,7 @@
  * or the order of side effects without auditing both call sites.
  */
 
+import { renderHandoff } from "./handoff.js";
 import type { Employee, Engine, EngineResult, CuttlefishConfig, JsonObject, Session, StreamDelta } from "../shared/types.js";
 import { isHumanCheckpointPaused } from "./human-checkpoint-state.js";
 import { logger } from "../shared/logger.js";
@@ -255,13 +256,10 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
           effortLevelsForModel(config, fallbackName, fallbackConfig.model),
         );
         const fallbackResume = typeof engineSessions[fallbackName] === "string" ? (engineSessions[fallbackName] as string) : undefined;
-        const history = getMessages(session.id)
-          .filter((m) => m.role === "user" || m.role === "assistant")
-          .map((m) => `${m.role.toUpperCase()}: ${m.content}`);
-        const historyText = history.slice(-12).join("\n\n");
-        const fallbackPrompt = fallbackResume
-          ? prompt
-          : `Continue this conversation and respond to the last USER message.\n\nConversation so far:\n\n${historyText}`;
+        const fallbackPrompt = fallbackResume ? prompt : renderHandoff({
+          sessionId: session.id, prompt, messages: getMessages(session.id), interruption: "Rate limit on " + sourceEngine,
+          constraint: session.executionBoundary?.requirement,
+        });
 
         let fallbackResult: EngineResult;
         try {

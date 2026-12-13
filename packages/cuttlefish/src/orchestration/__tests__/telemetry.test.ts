@@ -23,6 +23,15 @@ afterEach(() => {
 });
 
 describe("orchestration telemetry", () => {
+  it("counts one role turn and excludes unknown usage and duplicate decisions", () => {
+    const turn = record({ cost: 2, latency_ms: 50, tokens: 10 });
+    const selection = record({ disposition: "selected", cost: null, tokens: null, latency_ms: null });
+    const unknown = record({ lease_id: "lease-2", session_id: "session-2", cost: null, latency_ms: null, tokens: null });
+    const summary = summarizeOrchestrationTelemetry({ records: [turn, selection, selection, unknown], skippedLines: 0 });
+    expect(summary.totals).toMatchObject({ count: 2, avgCost: 2, avgLatencyMs: 50, avgTokens: 10,
+      dispositions: { selected: 1 }, verified: 0, eligible: 0 });
+  });
+
   it("appends sanitized JSONL with private file mode where supported", () => {
     const logPath = path.join(tmpDir, "orchestration-telemetry.jsonl");
 
