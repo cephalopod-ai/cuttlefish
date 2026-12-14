@@ -111,6 +111,7 @@ them, so a local report named here may be missing from your checkout.
 
 | Date | Pass | Outcome | Maintained reference |
 |---|---|---|---|
+| 2026-12-13 | Review of 57ac1b8 | Repaired revision replay, Git finding paths, shadow ranking conflicts and Vitest name handling. | [Test results](TEST_LEDGER.md) and [closed findings](TODO_HISTORY.md) |
 | 2026-12-13 | Phase 2 follow-up | Assignment coverage, billing and model identity, isolated Vitest, structured review and local recovery. Live and peer qualification pending. | [Operator guide](orchestration/README.md#isolated-vitest-suites) and [pilot protocol](orchestration/experiments.md#supervised-provider-pilot) |
 | 2026-12-13 | Phase 2 orchestration | Recovery, provider identity, validation, task metrics and advisory routing. Offline evidence only. | [Operator guide](orchestration/README.md#verified-runs) |
 | 2026-12-13 | Verified runs and handoffs | Commit review and follow-up repairs for approval evidence, lane selection and screened handoffs. Local regression tests only. Live providers unqualified | [Operator guide](orchestration/README.md#verified-runs) |

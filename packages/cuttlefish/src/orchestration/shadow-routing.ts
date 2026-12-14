@@ -168,6 +168,16 @@ export function capabilityProfile(input: ShadowInput, candidate: ShadowCandidate
 
 type Profile = NonNullable<ReturnType<typeof capabilityProfile>>;
 
+function rankingsDisagree(a: Profile["detail"], b: Profile["detail"]) {
+  const differences = [
+    b.firstAttemptResolution! - a.firstAttemptResolution!,
+    b.assignmentResolution! - a.assignmentResolution!,
+    b.conditionalPassRate! - a.conditionalPassRate!,
+    b.eventualResolution! - a.eventualResolution!,
+  ];
+  return Math.min(...differences) < 0 && Math.max(...differences) > 0;
+}
+
 function advantage(current: Profile, other: Profile, now: number): ShadowRecommendation["reason"] | undefined {
   const a = current.metrics;
   const b = other.metrics;
@@ -193,7 +203,8 @@ export function recommendShadowRoute(input: ShadowInput): ShadowRecommendation {
     && (c.workerId === actual || (c.capacity !== "low" && c.capacity !== "unknown")));
   const profiles = candidates.map(c => capabilityProfile(input, c));
   const current = profiles.find(p => p?.candidate.workerId === actual);
-  const compared = profiles.filter(p => p && p.metrics.samples >= MIN_TASKS).length;
+  const supported = profiles.filter((p): p is Profile => !!p && p.metrics.samples >= MIN_TASKS);
+  const compared = supported.length;
   const result = (reason: ShadowRecommendation["reason"], profile = current,
     confidence: ShadowRecommendation["confidence"] = "insufficient"): ShadowRecommendation => ({
     profiles: profiles.flatMap(p => p ? [{ ...p.metrics, ...p.detail }] : []),
@@ -205,19 +216,17 @@ export function recommendShadowRoute(input: ShadowInput): ShadowRecommendation {
   if (!input.taskClass || !input.role || !input.policy || !input.repository || !Number.isFinite(now)) return result(sparse);
   if (current.metrics.samples < MIN_TASKS || compared < 2) return result(sparse);
 
-  for (const p of profiles) {
-    if (!p || p.metrics.samples < MIN_TASKS) continue;
-    const a = current.detail, b = p.detail;
-    if (current.incomparable || p.incomparable || a.unknown || b.unknown || a.conditionalPassRate == null || b.conditionalPassRate == null) return result(incomplete);
-    const delta = b.firstAttemptResolution! - a.firstAttemptResolution!;
-    const differences = [delta, b.assignmentResolution! - a.assignmentResolution!,
-      b.conditionalPassRate - a.conditionalPassRate, b.eventualResolution! - a.eventualResolution!];
-    if (Math.min(...differences) < 0 && Math.max(...differences) > 0) return result(biased);
+  if (supported.some(p => p.incomparable || p.detail.unknown || p.detail.conditionalPassRate == null)) return result(incomplete);
+  // Two alternatives can each beat the assignee while reversing order against one another.
+  for (const [i, profile] of supported.entries()) {
+    for (let j = 0; j < i; j++) {
+      if (rankingsDisagree(profile.detail, supported[j].detail)) return result(biased);
+    }
   }
 
   // Preserve the caller's qualification order for equal evidence.
-  const alternatives = profiles.flatMap(p => {
-    if (!p || p === current || p.metrics.samples < MIN_TASKS) return [];
+  const alternatives = supported.flatMap(p => {
+    if (p === current) return [];
     const reason = advantage(current, p, now);
     return reason ? [{ profile: p, reason }] : [];
   }).sort((a, b) => b.profile.lower - a.profile.lower

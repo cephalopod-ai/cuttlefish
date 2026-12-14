@@ -63,6 +63,31 @@ describe("shadow capability profiles", () => {
     expect(recommendShadowRoute(changed).confidence).toBe("insufficient");
   });
 
+  it("abstains when two alternatives outrank the assignee but disagree with each other", () => {
+    const c = { ...b, workerId: "c", model: "gamma", modelRevision: "build-3" };
+    const assignments = (worker: ShadowCandidate, passes: number, submissions = 30): ShadowSample[] =>
+      Array.from({ length: 30 }, (_, i) => ({
+        ...cohort, ...worker, taskId: worker.workerId + i, passed: i < passes, submitted: i < submissions,
+        revision: 1, latencyMs: 50, cost: null, at: now - 100,
+      }));
+    const others = [...assignments(a, 3), ...assignments(b, 24)];
+    // B leads C on all assignments (80% vs 60%) but trails on submissions (80% vs 100%).
+    const samples = [...others, ...assignments(c, 18, 18)];
+    for (const candidates of [[a, b, c], [c, a, b], [b, c, a]]) {
+      for (const { workerId: actual } of candidates) {
+        expect(recommendShadowRoute(input({ actual, candidates, samples }))).toMatchObject({
+          actual, recommended: actual, compared: 3, confidence: "insufficient",
+          reason: "Assignment resolution and conditional verification disagree",
+        });
+      }
+    }
+    const consistent = [...others, ...assignments(c, 18)];
+    expect(recommendShadowRoute(input({ candidates: [a, b, c], samples: consistent })))
+      .toMatchObject({ recommended: "b", compared: 3, confidence: "moderate" });
+    expect(recommendShadowRoute(input({ candidates: [a, b, { ...c, eligible: false }], samples })))
+      .toMatchObject({ recommended: "b", compared: 2 });
+  });
+
   it("requires comparable quality, complete costs and non-regressive time to favor economy", () => {
     const compare = (change: Partial<ShadowSample>) =>
       recommendShadowRoute(input({ samples: [...history(a, true), ...history(b, true, change)] }));

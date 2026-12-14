@@ -205,7 +205,10 @@ describe("runOrchestrationTask", () => {
     } finally { vi.unstubAllEnvs(); runtime.close(); }
   }, 20000);
 
-  it.each(["critical", "low"])("gates validation on a patch-bound independent review with a %s finding", async severity => {
+  it.each([
+    { severity: "critical" }, { severity: "low" },
+    { severity: "critical", file: ".github/workflows/ci.yml" }, { severity: "low", file: ".github/workflows/ci.yml" },
+  ])("gates validation on a patch-bound independent review %j", async ({ severity, file }) => {
     const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
     const repo = path.join(tmpHome, "repo");
     initGitRepo(repo);
@@ -216,13 +219,15 @@ describe("runOrchestrationTask", () => {
     const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
       worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
     try {
-      const engine = new RecordingEngine({ severity });
+      const engine = new RecordingEngine({ severity, findingFile: file });
       const result = await runOrchestrationTask({ context: makeContext(runtime, engine), task });
       expect(engine.reviewerSawPatchDiff).toBe(true);
       expect(engine.reviewerSawImplementationFile).toBe(false);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: severity === "low",
         verification: { status: severity === "low" ? "passed" : "failed" } });
       if (severity === "critical") expect(result.verification?.checks).toBeUndefined();
+      if (file && severity === "critical") expect(result.verification?.reason).toBe("Review blocked");
+      if (severity === "low") expect(result.verification?.checks).toHaveLength(1);
     } finally { vi.unstubAllEnvs(); runtime.close(); }
   }, 20000);
 
@@ -278,8 +283,73 @@ describe("runOrchestrationTask", () => {
       const Database = (await import("better-sqlite3")).default;
       const db = new Database(dbPath);
       try {
+        const contracts = runtime.getStore().contracts;
+        const previous = db.prepare("SELECT evidence_id,metadata_json FROM run_evidence WHERE kind='workspace_diff' AND contract_id<>?")
+          .get(row.task.contractId) as { evidence_id: string; metadata_json: string };
+        const file = JSON.parse(previous.metadata_json).path;
+        const original = fs.readFileSync(file);
+        const { readVerification } = await import("../contracts/verification.js");
+        const bound = contracts.load(row.task, row.mode)!;
+        const current = db.prepare("SELECT metadata_json FROM run_evidence WHERE kind='workspace_diff' AND contract_id=?")
+          .pluck().get(bound.id) as string;
+        const budget = { remaining: fs.statSync(JSON.parse(current).path).size, exhausted: false };
+        expect(readVerification(db, bound, budget).status).toBe("stale");
+        expect(budget.exhausted).toBe(true);
+        const expectStale = () => {
+          expect(contracts.describe(row).verification.status).toBe("stale");
+          expect([...contracts.outcomes().values()].map(a => a.status)).toEqual(["stale", "stale"]);
+        };
+        fs.appendFileSync(file, "changed");
+        expectStale();
+        fs.writeFileSync(file, original);
+        const expire = db.prepare("UPDATE run_evidence SET retention_expires_at=? WHERE evidence_id=?");
+        expire.run("2001-01-01T00:00:00Z", previous.evidence_id);
+        expectStale();
+        expire.run(null, previous.evidence_id);
+        expect(contracts.describe(row).verification.status).toBe(severity === "low" ? "passed" : "failed");
         db.prepare("DELETE FROM run_evidence WHERE stage_id LIKE '%/review' AND contract_id<>?").run(row.task.contractId);
         expect(runtime.getStore().contracts.describe(row).verification.status).toBe("stale");
+      } finally { db.close(); }
+    } finally { vi.unstubAllEnvs(); runtime.close(); }
+  }, 30000);
+
+  it("requires every earlier rejection when replaying a repair after two revisions", async () => {
+    const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();
+    const { bindOrchestrationRuntimeHandlers } = await import("../../gateway/server/orchestration.js");
+    const repo = path.join(tmpHome, "repo");
+    initGitRepo(repo);
+    const task = { ...checkedFileTask(repo), mode: "single_worker_with_review",
+      routing: { requiredRoles: ["seniorImplementer", "independentReviewer"] },
+      review: { required: true, automaticRevisions: true, maxRevisionPasses: 2,
+        independence: "different_family_required", blockingSeverities: ["critical"] } };
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
+    const dbPath = path.join(tmpHome, "chain.db");
+    const config = reviewWorktreeConfig();
+    config.workers[1].capabilities = ["code_review"];
+    const runtime = new OrchestrationRuntime({ config, dbPath, startReaper: false,
+      worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
+    try {
+      const first = new RecordingEngine({ severity: "critical", implementation: Buffer.from("wrong") });
+      const second = new RecordingEngine({ severity: "critical", implementation: Buffer.from("still wrong") });
+      const repair = new RecordingEngine({ severity: "low" });
+      repair.run.mockImplementationOnce(second.run).mockImplementationOnce(second.run);
+      bindOrchestrationRuntimeHandlers(runtime, makeContext(runtime, repair));
+      await runOrchestrationTask({ context: makeContext(runtime, first), task });
+      await waitFor(() => !runtime.hasActiveWork(), 15000);
+      const row = runtime.listLiveContinuations()[0];
+      const store = runtime.getStore().contracts;
+      expect(store.describe(row).verification).toMatchObject({ revision: 3, status: "passed" });
+      const Database = (await import("better-sqlite3")).default;
+      const db = new Database(dbPath);
+      try {
+        const expire = db.prepare(`UPDATE run_evidence SET retention_expires_at=? WHERE kind='parsed_review'
+          AND contract_id=(SELECT contract_id FROM run_contracts WHERE revision=1)`);
+        expect(expire.run("2001-01-01T00:00:00Z").changes).toBe(1);
+        expect(store.describe(row).verification.status).toBe("stale");
+        const attempts = [...store.outcomes().values()].sort((a, b) => a.revision - b.revision);
+        expect(attempts.map(a => a.status)).toEqual(["incomplete", "stale", "stale"]);
+        expire.run(null);
+        expect(store.describe(row).verification.status).toBe("passed");
       } finally { db.close(); }
     } finally { vi.unstubAllEnvs(); runtime.close(); }
   }, 30000);
@@ -1009,14 +1079,16 @@ class RecordingEngine implements Engine {
   private remainingBlocks: number;
   private readonly throwOnPromptSubstring?: string;
   private readonly implementation: string | Buffer;
+  private readonly findingFile?: string;
 
-  constructor(opts: { severity?: string; blockRuns?: number; throwOnPromptSubstring?: string; readOnly?: boolean; implementation?: Buffer } = {}) {
+  constructor(opts: { severity?: string; blockRuns?: number; throwOnPromptSubstring?: string; readOnly?: boolean; implementation?: Buffer; findingFile?: string } = {}) {
     // This inert adapter consumes the restriction; it is not native sandbox evidence.
     this.executionCapabilities = { readOnly: opts.readOnly ?? true };
     this.severity = opts.severity;
     this.remainingBlocks = opts.blockRuns ?? 0;
     this.throwOnPromptSubstring = opts.throwOnPromptSubstring;
     this.implementation = opts.implementation ?? "implemented\n";
+    this.findingFile = opts.findingFile;
   }
 
   blockedWaiterCount(): number {
@@ -1047,11 +1119,16 @@ class RecordingEngine implements Engine {
         this.priorContents = fs.readFileSync(path.join(opts.cwd, "implemented.txt"), "utf8");
       }
       fs.writeFileSync(path.join(opts.cwd, "implemented.txt"), this.implementation);
+      if (this.findingFile) {
+        const file = path.join(opts.cwd, this.findingFile);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "name: ci\n");
+      }
     }
     const patch = /patch set to ([a-f0-9]{64})/.exec(opts.prompt)?.[1];
     const repeat = opts.prompt.includes("every prior finding");
-    const findings = repeat && this.severity === "low" ? [] : this.severity && (this.implementation instanceof Buffer || repeat)
-      ? [{ id: "R1", severity: this.severity, category: "correctness", file: "implemented.txt", startLine: 1, endLine: 1,
+    const findings = repeat && this.severity === "low" ? [] : this.severity && (this.findingFile || this.implementation instanceof Buffer || repeat)
+      ? [{ id: "R1", severity: this.severity, category: "correctness", file: this.findingFile ?? "implemented.txt", startLine: 1, endLine: 1,
         reason: "Incorrect output in implemented.txt", expectedBehavior: "Write implemented", suggestedCheck: "Verify checked file" }]
       : [this.severity];
     const previous = repeat ? [{ id: "R1", status: this.severity === "critical" ? "unresolved" : "resolved" }] : [];

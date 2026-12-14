@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import { rangesMatch } from "./review-findings.js";
 import { patchDigest } from "../lane-selection.js";
 import type { BoundContract } from "./store.js";
-import { readVerification, type Receipt } from "./verification.js";
+import { readVerification, rejectedRevision, type Receipt } from "./verification.js";
 
 // Revisions are new durable admissions. Only a deliberate rejection of the
 // current patch can fund a revision, never malformed or missing evidence.
@@ -24,11 +24,8 @@ export function rejectedPatch(db: Database.Database, prior: BoundContract) {
 
 export function revisionPatch(db: Database.Database, bound: BoundContract) {
   if (!bound.revises) return;
-  const prior = db.prepare(`SELECT run_id FROM run_contracts WHERE contract_id=? AND revision=? AND task_id=?
-    AND coordinator_id=? AND source_snapshot_sha256=?`).pluck().get(bound.revises, bound.revision - 1,
-      bound.contract.taskId, bound.contract.coordinatorId, bound.digest);
-  const patch = typeof prior === "string" && rejectedPatch(db, { ...bound, id: bound.revises,
-    revision: bound.revision - 1, runId: prior });
+  const prior = rejectedRevision(db, bound, bound.revises);
+  const patch = prior && rejectedPatch(db, prior);
   if (!patch) throw Error("Stale revision evidence");
   return patch;
 }

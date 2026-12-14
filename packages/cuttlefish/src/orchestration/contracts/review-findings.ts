@@ -1,15 +1,19 @@
+import { isUtf8 } from "node:buffer";
 import { z } from "zod";
 import { wrapUntrustedMessage } from "../../sessions/untrusted-input.js";
 import { canonicalSha256 } from "../../shared/canonical-json.js";
 import { redactText } from "../../shared/redact.js";
 import { patchDigest } from "../lane-selection.js";
-import { validationPath } from "./validation-profiles.js";
 
 const severity = z.enum(["critical", "high", "medium", "low"]);
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,32}$/);
 const note = z.string().trim().min(1).max(384).transform(redactText);
+// Diff labels are compared as data. Validation inputs have a separate file allowlist.
+const reviewPath = z.string().max(512).refine(file =>
+  !/^[a-z]:|[\\\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/iu.test(file)
+  && file.split("/").every(part => part !== "" && part !== "." && part !== ".."));
 const finding = z.object({
-  id, severity, category: id, file: validationPath, startLine: z.int().positive(), endLine: z.int().positive(),
+  id, severity, category: id, file: reviewPath, startLine: z.int().positive(), endLine: z.int().positive(),
   reason: note, expectedBehavior: note, suggestedCheck: note,
 }).strict().refine(f => f.endLine >= f.startLine && f.endLine - f.startLine < 100);
 const disposition = z.object({ id, status: z.enum(["resolved", "unresolved", "superseded"]) }).strict();
@@ -27,6 +31,20 @@ export type ReviewEvidence = {
 };
 export type PriorFindings = { patch: string; findings: ReviewFinding[] };
 
+// Git terminates paths containing spaces with a tab and may C-quote UTF-8
+// bytes as octal escapes. Preserve spaces and compare the decoded name exactly.
+function newSidePath(header: string) {
+  const name = header.slice(4).replace(/\t$/, "");
+  let raw: string;
+  if (name.startsWith("b/")) raw = name.slice(2);
+  else if (name.startsWith('"b/') && name.endsWith('"')) {
+    raw = name.slice(3, -1).replace(/\\([0-3][0-7]{2}|")/g, (_, escape: string) =>
+      escape === '"' ? '"' : String.fromCharCode(parseInt(escape, 8)));
+  } else return;
+  const bytes = Buffer.from(raw, "latin1");
+  return isUtf8(bytes) ? bytes.toString("utf8") : undefined;
+}
+
 // Only accept new-side ranges visible to the reviewer in a Git hunk.
 // Never open paths supplied by a reviewer, or parse added text as a header.
 export function rangesMatch(patch: Buffer, findings: ReviewFinding[]) {
@@ -34,12 +52,13 @@ export function rangesMatch(patch: Buffer, findings: ReviewFinding[]) {
   const pending = new Set(findings);
   let file: string | undefined;
   let inHunk = false;
-  for (const [line] of patch.toString("utf8").matchAll(/^(?:diff --git |\+\+\+ b\/|@@ )[^\n]*/gm)) {
+  // Keep one character per byte until the filename has been unquoted and validated.
+  for (const [line] of patch.toString("latin1").matchAll(/^(?:diff --git |\+\+\+ |@@ )[^\n]*/gm)) {
     if (line.startsWith("diff --git ")) {
       file = undefined;
       inHunk = false;
-    } else if (!inHunk && line.startsWith("+++ b/")) {
-      file = line.slice(6);
+    } else if (!inHunk && line.startsWith("+++ ")) {
+      file = newSidePath(line);
     } else if (line.startsWith("@@ ")) {
       inHunk = true;
       const span = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);

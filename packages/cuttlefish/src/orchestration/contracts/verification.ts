@@ -5,6 +5,7 @@ import { canonicalSha256 } from "../../shared/canonical-json.js";
 import { patchDigest } from "../lane-selection.js";
 import { computeContractOutcome, type StageState } from "./state-machine.js";
 import { checkMatches, policy, type CheckObservation } from "./checks.js";
+import { canonicalizeRunContract, canonicalizeStageGraph } from "./canonicalize.js";
 import type { BoundContract } from "./store.js";
 
 export interface Verification {
@@ -67,6 +68,10 @@ export function gateManifest(implementation: Receipt, review?: string, validatio
 
 // Rebuild from the expected graph, never from just the surviving evidence.
 export function readVerification(db: Database.Database, bound: BoundContract, budget?: EvidenceBudget): Verification {
+  return replay(db, bound, budget, bound.contract.review?.maxRevisionPasses ?? 0);
+}
+
+function replay(db: Database.Database, bound: BoundContract, budget: EvidenceBudget | undefined, remaining: number): Verification {
   const { id, revision, graph, digest, contract, runId } = bound;
   const view: Verification = { status: "incomplete", contractId: id, revision, runId, source: digest };
   const stale = (): Verification => ({ ...view, status: "stale", reason: "Stale evidence, recheck needed" });
@@ -105,11 +110,11 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
     if (receipt.reason) view.reason = receipt.reason;
     if (stage.kind === "review" && receipt.provenance?.review?.previous) {
       const review = receipt.provenance.review;
-      if (!priorReviewMatches(db, bound, review)) return stale();
+      if (!priorReviewMatches(db, bound, review, budget, remaining)) return stale();
     }
     if (stage.kind === "review" && row.state !== "succeeded") {
       if (row.state === "failed" && receipt.execution === "failed") return { ...view, execution: "failed" };
-      const rejectedFindings = roleBound(row, receipt) && receipt.reason === "Review blocked"
+      const rejectedFindings = row.state === "failed" && roleBound(row, receipt) && receipt.reason === "Review blocked"
         ? receipt.provenance?.review?.details : undefined;
       return { ...view, status: "failed", failedStage: "review", rejectedFindings };
     }
@@ -169,29 +174,30 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
     ? { ...view, status: "passed" } : view;
 }
 
-// Check the immediately preceding rejection on replay as well as at dispatch.
-// Historical severity-only receipts have no previous-finding protocol.
+// Dispatch and replay can reuse the current graph only for the same frozen contract.
+export function rejectedRevision(db: Database.Database, bound: BoundContract, id: string): BoundContract | undefined {
+  const revision = bound.revision - 1;
+  const row = db.prepare(`SELECT run_id,supersedes_contract_id FROM run_contracts
+    WHERE contract_id=? AND revision=? AND task_id=? AND coordinator_id=? AND source_snapshot_sha256=?
+      AND contract_sha256=? AND compiled_graph_sha256=? AND phase='failed'`)
+    .get(id, revision, bound.contract.taskId, bound.contract.coordinatorId, bound.digest,
+      canonicalizeRunContract(bound.contract), canonicalizeStageGraph(bound.graph)) as
+      { run_id: string | null; supersedes_contract_id: string | null } | undefined;
+  if (!row?.run_id) return;
+  return { ...bound, id, revision, runId: row.run_id, revises: row.supersedes_contract_id ?? undefined };
+}
+
+// A surviving review digest alone cannot establish that its implementation
+// and earlier rejections are still current. Share the caller's patch-read budget.
 function priorReviewMatches(db: Database.Database, bound: BoundContract,
-  review: import("./review-findings.js").ReviewEvidence) {
+  review: import("./review-findings.js").ReviewEvidence, budget: EvidenceBudget | undefined, remaining: number) {
   const priorId = db.prepare("SELECT supersedes_contract_id FROM run_contracts WHERE contract_id=?").pluck().get(bound.id);
-  if (!priorId) return !review.priorDigest && !review.previous?.length;
-  if (!review.priorDigest || !review.previous?.length) return false;
-  const raw = db.prepare(`SELECT e.metadata_json,e.content_sha256,c.run_id,a.attempt_id,a.session_id,a.worker_id
-    FROM run_contracts c JOIN run_stages s USING(contract_id) JOIN run_attempts a USING(stage_id)
-    JOIN run_evidence e USING(contract_id,stage_id,attempt_id)
-    WHERE c.contract_id=? AND c.revision=? AND c.task_id=? AND c.coordinator_id=? AND c.source_snapshot_sha256=?
-      AND c.phase='failed' AND s.stage_key='review' AND s.state='failed' AND a.state='failed'
-      AND a.attempt_number=s.attempt_count AND e.evidence_id=a.attempt_id AND ${currentHostEvidence}`)
-    .get(priorId, bound.revision - 1, bound.contract.taskId, bound.contract.coordinatorId, bound.digest,
-      new Date().toISOString()) as EvidenceRow & { run_id: string } | undefined;
-  if (!raw?.metadata_json) return false;
-  const previous: Receipt = JSON.parse(raw.metadata_json);
-  const findings = previous.provenance?.review?.details;
-  if (!findings || previous.reason !== "Review blocked" || previous.stage !== "review"
-    || previous.source !== bound.digest || previous.contractId !== priorId || previous.revision !== bound.revision - 1
-    || previous.runId !== raw.run_id || previous.attempt !== raw.attempt_id || !roleBound(raw, previous)
-    || canonicalSha256(previous) !== raw.content_sha256
-    || canonicalSha256({ patch: previous.patch, findings }) !== review.priorDigest) return false;
+  if (priorId === null) return !review.priorDigest && !review.previous?.length;
+  if (typeof priorId !== "string" || remaining <= 0 || !review.priorDigest || !review.previous?.length) return false;
+  const prior = rejectedRevision(db, bound, priorId);
+  if (!prior) return false;
+  const { patch, rejectedFindings: findings } = replay(db, prior, budget, remaining - 1);
+  if (!patch || !findings?.length || canonicalSha256({ patch, findings }) !== review.priorDigest) return false;
   const ids = new Set(findings.map(f => f.id));
   return review.previous.every(item => ids.delete(item.id)) && !ids.size;
 }
