@@ -198,10 +198,14 @@ const profile = {
 
 Supply all imported project modules explicitly. Each `.test.ts` file needs
 a protected hash. Protect test helpers and fixtures too. List the exact,
-unique Vitest full names, including enclosing suites. The profile allows
-1–64 names, 1–32 `.ts` files totaling up to 4 MiB, and up to 16 protected
-files. Unit, integration, regression and acceptance suites share these
-limits. The step deadline covers baseline and candidate together.
+unique Vitest full names, including enclosing suites. Keep punctuation,
+spaces and Unicode exactly as reported. Each name must fit on one line
+without control characters and be 1–128 UTF-16 code units long.
+The profile allows 1–64 names, 1–32 `.ts` files totaling up to 4 MiB,
+and up to 16 protected files. The serialized profile must also fit the
+4,096 UTF-16 code unit limit for one argument. Unit, integration, regression
+and acceptance suites share these limits. The step deadline covers
+baseline and candidate together.
 
 Build an operator-owned Linux image outside the checkout. Use a reviewed
 Node 24 base pinned by digest, `WORKDIR /suite` and an independently
@@ -267,6 +271,10 @@ an approve or reject verdict and a `findings` array. Each structured finding
 uses a unique `id`, `severity`, `category`, repository-relative `file`,
 1-based `startLine` and `endLine`, `reason`, `expectedBehavior` and
 `suggestedCheck`. Cite at most 100 lines inside one new-side diff hunk.
+Use the actual UTF-8 path with forward slashes, such as
+`.github/workflows/ci.yml` or `src/[id]/page.tsx`. Omit Git's `b/` prefix
+and quoting. The host matches paths against the patch without opening
+files named by the reviewer.
 Use up to 12 findings, 384 characters per explanation and 8,192 characters
 for the whole response. The host checks the digest and locations, redacts
 recognized secrets and marks review text as untrusted. Suggested checks
@@ -275,8 +283,9 @@ are descriptive. Legacy severity strings still block when configured.
 A revision receives the rejected patch and its findings. A fresh review
 must include a `previous` entry for every prior ID with status `resolved`,
 `unresolved` or `superseded`. Restate each unresolved ID at its new location.
-Only unresolved IDs can recur. Replay checks the link to the previous
-rejection. Missing or stale evidence blocks verification.
+Only unresolved IDs can recur. Replay checks every linked rejection,
+including the implementation receipt and retained patch at each revision.
+Missing or stale evidence anywhere in that chain blocks verification.
 For strict family independence, configure each worker in `workers.yaml`
 with `modelFamilies` mapping exact reported model IDs to its `family`.
 The host records the allocated worker, session, provider, execution adapter,
@@ -417,7 +426,8 @@ model revision, host, project, repository condition and routing configuration.
 The comparison groups similar check families, sizes and budgets. Exact
 check definitions still govern verification. A changed build starts a new
 comparison. Mixed configurations, missing joins or conflicting rankings
-cause abstention.
+cause abstention. The advisor checks every pair of qualifying workers,
+including alternatives that both outperform the assigned worker.
 
 Inspect `profiles` on the role record. `assignments` counts implementation
 attempts, including retries and attempts without patches. `samples` counts

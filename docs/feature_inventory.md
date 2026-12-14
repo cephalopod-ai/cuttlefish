@@ -552,7 +552,7 @@ operational readiness for every standing scenario.
 ### Verified runs and handoffs
 
 - [Approved TypeScript profiles](orchestration/README.md#typescript-validation-profiles) support a pinned compiler and opt-in [isolated Vitest suites](orchestration/README.md#isolated-vitest-suites). The CLI and dashboard display introduced, persistent and resolved test failures when both runs are complete.
-- Review contracts support exact model-family mappings, structured patch findings, fresh dispositions on bounded opt-in revision passes and patch-bound gates before or after validation.
+- Review contracts support exact model-family mappings, structured findings on repository-relative Git paths, fresh dispositions on bounded opt-in revision passes and patch-bound gates before or after validation. Replay rechecks retained patches and receipts across linked revisions.
 - Roles support optional scoped exploration and read-only tool policy. [Shadow routing](orchestration/README.md#outcome-metrics-and-shadow-routing) records recommendations only. [Offline comparisons](orchestration/experiments.md) and [portable workflow fixtures](orchestration/interop.md) run independently of providers.
 - [Versioned run contracts](orchestration/README.md#verified-runs) add opt-in single-worker checks, diff review and dual-lane comparison plus final validation to the live run endpoint and CLI. Legacy execution remains unverified.
 - Admin `POST /api/orchestration/gates/decide` resolves a pending decision against a specific evidence digest. Continuations, CLI output and the orchestration dashboard distinguish execution, verification and human decisions.

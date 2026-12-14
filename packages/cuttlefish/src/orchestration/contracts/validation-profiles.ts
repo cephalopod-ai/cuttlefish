@@ -21,7 +21,8 @@ const profileSchema = z.object({
   category: z.enum(categories),
   files: z.array(validationPath).min(1).max(32),
   image: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
-  testIds: z.array(z.string().min(1).max(128).regex(/^[a-zA-Z0-9 _.-]+$/)).min(1).max(64).optional(),
+  // Match the reporter's fullName verbatim. These are single-line labels, never command arguments.
+  testIds: z.array(z.string().min(1).max(128).regex(/^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+$/u)).min(1).max(64).optional(),
   tests: z.array(testCase).max(64).optional(),
   protectedFiles: z.array(z.object({ path: validationPath, sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).max(16).default([]),
   baseline: z.boolean().default(false),

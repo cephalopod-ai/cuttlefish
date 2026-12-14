@@ -4,7 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ValidationStepV1 } from "../schema.js";
+import { runContractV1Schema, type ValidationStepV1 } from "../schema.js";
+import { canonicalizeRunContract } from "../canonicalize.js";
+import { parseAdmission } from "../admission.js";
 import { assertSupportedCheck, checkMatches, checkPatch } from "../checks.js";
 
 const sample = { files: ["math.ts"], category: "unit", tests: [{ id: "increment", symbol: "add", args: [1, 2], expected: 3 }] };
@@ -163,7 +165,44 @@ it("requires a protected suite and refuses unavailable isolation", async () => {
   expect(await evaluate(check, git("diff", "HEAD"))).toMatchObject({ disposition: "blocked", file: "math.test.ts" });
 });
 
+const fullName = "math: add(2, 1) calculates a + b";
+const nested = `import { describe, test, expect } from "vitest";
+import { sum } from "./entry";
+describe("math: add(2, 1)", () => test("calculates a + b", () => expect(sum(2, 1)).toBe(3)));
+`;
+
+it("admits exact Vitest names with punctuation and rejects controls, duplicates and oversized names", () => {
+  const check = suite(nested, [fullName]);
+  const contract = runContractV1Schema.parse({
+    schemaVersion: "1", taskId: "test", coordinatorId: "c", prompt: "Fix addition", mode: "single_worker", cwd: dir,
+    sourceDriftPolicy: "block", completionPolicy: "evidence_required", routing: { requiredRoles: ["implementer"] },
+    validation: { steps: [check] },
+    successCriteria: [{ id: "pass", statement: "Pass", evidence: [{ kind: "validation_step", stepId: check.id }] }],
+  });
+  vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(contract));
+  const admission = parseAdmission(contract, undefined, {
+    roles: [{ id: "implementer", requiredCapabilities: ["coding"], requiredTools: [] }],
+    workers: [{ id: "a", provider: "mock", family: "test", tier: "test", costClass: "low", capabilities: ["coding"],
+      tools: [], workspacePolicy: "isolated_worktree", maxConcurrentTasks: 1 }],
+    coordinatorTemplates: [], quotas: { providers: {}, families: {} },
+  });
+  expect(admission?.contract.validation?.steps).toEqual([check]);
+  for (const testIds of [[fullName, fullName], ["a\nb"], ["x\u001b"], ["x".repeat(129)], [""]]) {
+    const profile = { ...JSON.parse(check.argv[2]), testIds };
+    expect(() => assertSupportedCheck({ ...check, argv: ["profile-v1", "vitest", JSON.stringify(profile)] })).toThrow();
+  }
+});
+
 describe.runIf(image)("operator-pinned Vitest image", () => {
+  it("preserves exact nested names through Vitest, baseline comparison and replay", async () => {
+    const check = suite(nested, [fullName]);
+    check.argv[2] = JSON.stringify({ ...JSON.parse(check.argv[2]), baseline: true });
+    const result = await evaluate(check, candidate("export function add(a:number,b:number){return a+b;}\n"));
+    expect(result).toMatchObject({ status: "passed", baseline: { failedTests: [fullName] },
+      testChanges: { introduced: [], persistent: [], resolved: [fullName] } });
+    expect(checkMatches(check, result, result.patch)).toBe(true);
+  }, 25000);
+
   it("executes frozen modules against the protected suite and classifies simultaneous changes", async () => {
     const check = suite(trusted);
     check.argv[2] = JSON.stringify({ ...JSON.parse(check.argv[2]), baseline: true });
