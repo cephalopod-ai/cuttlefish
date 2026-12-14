@@ -113,7 +113,7 @@ function recommend() {
   const now = Date.UTC(2026, 10, 1);
   const cohort = { taskClass: "implementation", role: "coder", repository: "fixture", policy: "local" };
   const candidates = ["a", "b"].map(workerId => ({
-    workerId, provider: "mock", host: process.version, model: models[workerId], eligible: true,
+    workerId, provider: "mock", host: process.version, model: models[workerId], modelRevision: digest(models[workerId]), eligible: true,
   }));
   const samples = candidates.flatMap(worker => Array.from({ length: 5 }, (_, i) => ({
     ...cohort, ...worker, taskId: "prior-" + i, revision: 1, at: now - 1000, passed: worker.workerId === "b",

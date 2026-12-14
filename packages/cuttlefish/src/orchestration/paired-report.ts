@@ -1,4 +1,13 @@
+import { immutableRevision } from "./provenance.js";
+
 export interface Trial {
+  // A live comparison must identify a fixed deployment and budget. "frozen"
+  // binds the task, starting source, permissions and held-out oracle together.
+  pilot?: { provider: string; modelRevision: string; adapterVersion: string; budgetHash: string };
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  agentTurns?: number | null;
+  humanInterventions?: number | null;
   id: string; repeat: number; strategy: string; frozen: string; model: string;
   passed: boolean | null; cost: number | null;
   cluster?: string;
@@ -7,6 +16,15 @@ export interface Trial {
 }
 
 type Pair = [Trial, Trial | null];
+const counters = ["inputTokens", "outputTokens", "agentTurns", "humanInterventions", "authorityViolations"] as const;
+
+function deployment(trial: Trial) {
+  if (!trial.pilot) return;
+  const { provider, modelRevision, adapterVersion, budgetHash } = trial.pilot;
+  if (!provider?.trim() || !adapterVersion?.trim() || !immutableRevision(modelRevision)
+    || !/^[a-f0-9]{64}$/.test(budgetHash) || !/^[a-f0-9]{64}$/.test(trial.frozen)) throw Error("Missing pilot identity");
+  return JSON.stringify([provider, modelRevision, adapterVersion, budgetHash]);
+}
 
 function mean(values: number[]) {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
@@ -15,7 +33,7 @@ function mean(values: number[]) {
 // A missing cost invalidates the total, including the cost of failed attempts.
 // Restrict success rates to matched pairs, but show coverage for each arm.
 function summarize(trials: (Trial | null)[], rates: number[]) {
-  const total = (field: "cost" | "authorityViolations") => {
+  const total = (field: "cost" | "durationMs" | typeof counters[number]) => {
     if (!trials.length) return null;
     let sum = 0;
     for (const trial of trials) {
@@ -28,6 +46,10 @@ function summarize(trials: (Trial | null)[], rates: number[]) {
   const totalCost = total("cost");
   const verified = trials.filter(t => t?.passed === true).length;
   return {
+    assigned: trials.length, unresolved: trials.length - verified, failed: trials.filter(t => t?.passed === false).length,
+    unknown: trials.filter(t => t?.passed == null).length, resolutionRate: trials.length ? verified / trials.length : null,
+    durationMs: total("durationMs"), agentTurns: total("agentTurns"), humanInterventions: total("humanInterventions"),
+    inputTokens: total("inputTokens"), outputTokens: total("outputTokens"),
     rate: mean(rates), verified, totalCost,
     costPerVerifiedSuccess: totalCost === null || !verified ? null : totalCost / verified,
     authorityViolations: total("authorityViolations"),
@@ -43,6 +65,7 @@ export function pairedReport(pairs: Pair[]) {
   const regressions = new Set<string>();
   const improvements = new Set<string>();
   const first = pairs[0]?.[0];
+  const identity = first && deployment(first);
   for (const pair of pairs) {
     const [base, treatment] = pair;
     const key = JSON.stringify([base.id, base.repeat]);
@@ -54,9 +77,10 @@ export function pairedReport(pairs: Pair[]) {
         || base.cluster !== treatment.cluster || base.model !== treatment.model || base.strategy !== treatment.strategy))) throw Error("Pair identity mismatch");
     for (const trial of pair) {
       if (!trial) continue;
-      const usage = [trial.cost, trial.durationMs, trial.authorityViolations];
+      if (deployment(trial) !== identity) throw Error("Pilot identity mismatch");
+      const usage = [trial.cost, trial.durationMs];
       if (usage.some(value => value != null && (!Number.isFinite(value) || value < 0))
-        || (trial.authorityViolations != null && !Number.isSafeInteger(trial.authorityViolations))) throw Error("Invalid trial usage");
+        || counters.some(k => trial[k] != null && (!Number.isSafeInteger(trial[k]) || trial[k] < 0))) throw Error("Invalid trial usage");
     }
     seen.add(key);
     group.push(pair);
@@ -97,6 +121,7 @@ export function pairedReport(pairs: Pair[]) {
   const radius = Math.sqrt(2 * Math.log(40) * weights.reduce((sum, w) => sum + w * w, 0));
   const observed = taskOutcomes.reduce((sum, row) => sum + row.observed, 0);
   return {
+    ...(first?.pilot && { pilot: first.pilot }),
     strategy: first?.strategy, model: first?.model, eligible: pairs.length, observed, tasks: deltas.length, clusters: clusters.size,
     eligibleTasks: groups.size, missing: pairs.filter(pair => !pair[1]).length, incomplete: pairs.length - observed,
     coverage: pairs.length ? observed / pairs.length : null, baseline, treatment, difference,

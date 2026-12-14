@@ -1,3 +1,4 @@
+import { canonicalSha256 } from "../shared/canonical-json.js";
 import type { Engine, EngineRunOpts, EngineResult } from "../shared/types.js";
 import { detectRateLimit } from "../shared/rateLimit.js";
 import type { Worker } from "./types.js";
@@ -8,6 +9,15 @@ export interface EngineTurn {
   host: string;
   requestedModel: string | null;
   model: string | null;
+  modelRevision?: string | null;
+  adapterVersion?: string | null;
+  transport?: string | null;
+  effort?: string | null;
+  skillConfigHash?: string | null;
+  toolConfigHash?: string | null;
+  contextPolicy?: string | null;
+  billingRoute?: EngineResult["billingRoute"];
+  measuredCost?: number | null;
   reason: string;
   started: string;
   finished: string;
@@ -33,7 +43,7 @@ export interface RoleProvenance {
   family: string | null;
   turns: EngineTurn[];
   truncated?: boolean;
-  review?: { verdict: "approve" | "reject"; findings: string[] };
+  review?: import("./contracts/review-findings.js").ReviewEvidence;
 }
 
 function modelIdentity(value?: string) {
@@ -65,6 +75,14 @@ export async function observedRun(observer: TurnObserver | undefined, provider: 
     observer({
       sessionId: opts.sessionId ?? "", provider, host, reason, started, finished: new Date().toISOString(),
       requestedModel: modelIdentity(opts.model), model: modelIdentity(result?.model),
+      modelRevision: immutableRevision(result?.modelRevision),
+      adapterVersion: modelIdentity(result?.adapterVersion ?? engine.adapterVersion), transport: modelIdentity(result?.transport),
+      effort: modelIdentity(result?.effortLevel), billingRoute: result?.billingRoute ?? "unknown",
+      measuredCost: measured(result?.measuredCost),
+      skillConfigHash: result?.skillConfigHash && /^[a-f0-9]{64}$/.test(result.skillConfigHash) ? result.skillConfigHash : null,
+      toolConfigHash: canonicalSha256({ flags: opts.cliFlags ?? [], readOnly: !!opts.restrictToJudgeOnly,
+        mcpRequired: !!opts.requiresMcp, reported: result?.toolConfigHash ?? null }),
+      contextPolicy: reason === "rate_limit" ? "handoff" : opts.resumeSessionId ? "resume" : opts.historyMessages ? "history" : "fresh",
       outcome: !result ? "threw" : detectRateLimit(result).limited ? "limited" : result.error ? "error" : "completed",
       calls: opts.onStream ? calls : null, turns: measured(result?.numTurns), duration: measured(result?.durationMs),
       input: measured(usage?.inputTokens), output: measured(usage?.outputTokens), cached: measured(usage?.cachedTokens),
@@ -85,8 +103,8 @@ export function confirmedFamily(worker: Worker, workers: Worker[], key: string |
     || w.modelFamilies[key].trim().toLowerCase() === family) ? family : null;
 }
 
-export function isSubscriptionProvider(provider: string) {
-  return ["claude", "codex", "antigravity", "muse"].includes(provider);
+export function immutableRevision(value?: string | null) {
+  return value && !/(^|[:/@-])(auto|latest|default|unknown)$/i.test(value) ? modelIdentity(value) : null;
 }
 
 export function traceRole(worker: Worker, workers: Worker[], sessionId: string, role: string, model?: string) {
@@ -95,7 +113,8 @@ export function traceRole(worker: Worker, workers: Worker[], sessionId: string, 
   const observe: TurnObserver = turn => {
     if (turn.sessionId !== sessionId) return;
     if (record.turns.length === 64) { record.truncated = true; return; }
-    record.turns.push(turn);
+    record.turns.push({ ...turn, toolConfigHash: canonicalSha256({ tools: worker.tools, workspace: worker.workspacePolicy,
+      invocation: turn.toolConfigHash }) });
     record.requestedModel ??= record.turns[0].requestedModel;
     const family = confirmedFamily(worker, workers, turn.model);
     record.family = family && (record.turns.length === 1 || record.family === family) ? family : null;
@@ -121,19 +140,30 @@ export function turnUsage(trace: RoleProvenance) {
   for (const turn of turns) if (turn.provider !== path.at(-1)) path.push(turn.provider);
   const input = total("input"), output = total("output");
   const last = turns.at(-1);
-  const charges = (subscription: boolean) => {
-    const matching = turns.filter(t => isSubscriptionProvider(t.provider) === subscription);
-    return trace.truncated || !matching.length || matching.some(t => t.cost == null)
-      ? null : matching.reduce((sum, t) => sum + t.cost!, 0);
-  };
+  const routes = new Set(turns.map(t => t.billingRoute ?? "unknown"));
+  const route = !last || trace.truncated || routes.has("unknown") ? "unknown"
+    : routes.size > 1 ? "mixed" : last.billingRoute!;
+  const estimates = turns.filter(t => t.measuredCost == null && t.cost != null);
+  const measuredTurns = turns.filter(t => t.measuredCost != null);
+  const revision = immutableRevision(last?.modelRevision);
+  const sameBuild = !trace.truncated && turns.every(t => t.provider === last?.provider && t.model === last?.model
+    && t.modelRevision === revision && t.effort === last?.effort && t.transport === last?.transport
+    && t.skillConfigHash === last?.skillConfigHash && t.toolConfigHash === last?.toolConfigHash
+    && t.contextPolicy === last?.contextPolicy && t.adapterVersion === last?.adapterVersion && t.host === last?.host);
   return {
-    host: last?.host ?? null, resolved_model: last?.model ?? null, model_revision: last?.model ?? null,
+    requested_model: trace.requestedModel, adapter_version: last?.adapterVersion ?? null,
+    tool_config_hash: last?.toolConfigHash ?? null, skill_config_hash: last?.skillConfigHash ?? null,
+    context_policy: last?.contextPolicy ?? null,
+    transport: last?.transport ?? null, effort: last?.effort ?? null,
+    billing_route: route, billing_complete: !!last && !trace.truncated && measuredTurns.length === turns.length,
+    host: last?.host ?? null, resolved_model: last?.model ?? null, model_revision: sameBuild ? revision : null,
     provider_path: path, provider_transitions: last && !trace.truncated ? path.length - 1 : null,
     usage_partial: input == null || output == null, rate_limit_events: last && !trace.truncated ? turns.filter(t => t.outcome === "limited").length : null,
     rate_limit_reset_at: turns.slice().reverse().find(t => t.reset)?.reset ?? null,
     input_tokens: input, output_tokens: output, tokens: input != null && output != null ? input + output : null,
     cached_input_tokens: total("cached"), reasoning_tokens: total("reasoning"), tool_calls: total("calls"),
     agent_turns: total("turns"), latency_ms: total("duration"),
-    cost: charges(false), estimated_cost: charges(true),
+    cost: measuredTurns.length ? measuredTurns.reduce((sum, t) => sum + t.measuredCost!, 0) : null,
+    estimated_cost: estimates.length ? estimates.reduce((sum, t) => sum + t.cost!, 0) : null,
   };
 }

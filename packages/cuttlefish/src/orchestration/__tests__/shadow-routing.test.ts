@@ -6,8 +6,8 @@ import {
 
 const cohort = { role: "coder", taskClass: "implementation", policy: "v1", repository: "clean" };
 const now = Date.now();
-const a: ShadowCandidate = { eligible: true, workerId: "a", provider: "one", host: "cli", model: "alpha" };
-const b: ShadowCandidate = { eligible: true, workerId: "b", provider: "two", host: "cli", model: "beta" };
+const a: ShadowCandidate = { eligible: true, workerId: "a", provider: "one", host: "cli", model: "alpha", modelRevision: "build-1" };
+const b: ShadowCandidate = { eligible: true, workerId: "b", provider: "two", host: "cli", model: "beta", modelRevision: "build-2" };
 function history(worker: ShadowCandidate, passed: boolean, extra: Partial<ShadowSample> = {}): ShadowSample[] {
   return Array.from({ length: 5 }, (_, i) => ({
     ...cohort, ...worker, taskId: String(i), passed, revision: 1, latencyMs: 50, cost: 2, at: now - 100, ...extra,
@@ -47,10 +47,20 @@ describe("shadow capability profiles", () => {
 
   it("counts revisions once, retains rework and abstains on conflicting observations", () => {
     const revised = input({ samples: [...history(a, false), ...history(b, false), ...history(b, true, { revision: 2 })] });
-    expect(capabilityProfile(revised, b)?.metrics).toMatchObject({ samples: 5, reworkRate: 1, passRate: 1 });
+    expect(capabilityProfile(revised, b)?.metrics).toMatchObject({ samples: 5, reworkRate: 1, passRate: 0 });
+    expect(capabilityProfile(revised, b)?.detail).toMatchObject({ assignments: 10, submitted: 10, assignmentResolution: 0.5, eventualResolution: 1, firstAttemptResolution: 0 });
     expect(recommendShadowRoute(revised).recommended).toBe("a");
     expect(recommendShadowRoute(input({ samples: [...input().samples, ...history(b, false)] })))
       .toMatchObject({ recommended: "a", reason: expect.stringContaining("Conflicting") });
+  });
+
+  it("keeps assignment outcomes visible but abstains on unconfirmed builds and configuration drift", () => {
+    const moving = { ...b, model: "sol:latest", modelRevision: undefined };
+    const choice = recommendShadowRoute(input({ candidates: [a, moving], samples: [...history(a, false), ...history(moving, true)] }));
+    expect(choice).toMatchObject({ recommended: "a", confidence: "insufficient", profiles: [{ samples: 5 }, { passRate: 1 }] });
+    const changed = input();
+    changed.samples[0].configuration = "new-context-policy";
+    expect(recommendShadowRoute(changed).confidence).toBe("insufficient");
   });
 
   it("requires comparable quality, complete costs and non-regressive time to favor economy", () => {

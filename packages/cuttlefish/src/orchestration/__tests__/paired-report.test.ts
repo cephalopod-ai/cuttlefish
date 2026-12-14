@@ -46,6 +46,22 @@ it("rejects duplicate observations, drift between repeats and impossible usage",
   expect(pairedReport([])).toMatchObject({ difference: null, totalCost: null, coverage: null, interval95: null });
 });
 
+it("accounts for all pilot assignments and rejects changes of build, budget or qualification", () => {
+  const pilot = { provider: "fixture", modelRevision: "fixed-1", adapterVersion: "1", budgetHash: "b".repeat(64) };
+  const first = { pilot, model: "alias", id: "a", repeat: 1, strategy: "tools", frozen: "d".repeat(64),
+    passed: false, cost: 0.5, inputTokens: 15, outputTokens: 10, durationMs: 100, agentTurns: 3, humanInterventions: 1 };
+  const second = { ...first, id: "b", passed: true, outputTokens: null };
+  const result = pairedReport([[first, first], [second, null]]);
+  expect(result.baseline).toMatchObject({ assigned: 2, unresolved: 1, failed: 1, unknown: 0, resolutionRate: 0.5,
+    inputTokens: 30, outputTokens: null, durationMs: 200, agentTurns: 6, humanInterventions: 2, totalCost: 1 });
+  expect(result.treatment).toMatchObject({ assigned: 2, unresolved: 2, failed: 1, unknown: 1, inputTokens: null });
+  for (const change of [{ modelRevision: "fixed-2" }, { modelRevision: "sol:latest" }, { budgetHash: "a".repeat(64) }]) {
+    expect(() => pairedReport([[first, { ...first, pilot: { ...pilot, ...change } }]])).toThrow(/identity/);
+  }
+  expect(() => pairedReport([[first, { ...first, pilot: undefined }]])).toThrow(/identity/);
+  expect(() => pairedReport([[first, { ...first, agentTurns: 1.5 }]])).toThrow(/usage/);
+});
+
 it("does not narrow the interval for more examples of the same template", () => {
   const rows = Array.from({ length: 20 }, (_, i) => ({
     id: String(i), strategy: "skill", frozen: "x", repeat: 1, model: "mock", cost: null, passed: false,

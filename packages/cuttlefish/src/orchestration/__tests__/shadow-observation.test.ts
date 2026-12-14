@@ -7,6 +7,7 @@ import { canonicalSha256 } from "../../shared/canonical-json.js";
 import * as models from "../../shared/models.js";
 import { statusFromInputs } from "../../shared/usage-status.js";
 import type { CuttlefishConfig, ModelRegistry } from "../../shared/types.js";
+import { comparisonKey } from "../contracts/comparison.js";
 import { compileStageGraph } from "../contracts/compiler.js";
 import type { PatchOutcomes } from "../contracts/metrics.js";
 import { runContractV1Schema } from "../contracts/schema.js";
@@ -25,31 +26,50 @@ const contract = runContractV1Schema.parse({
   successCriteria: [{ id: "x", statement: "checks pass", evidence: [{ kind: "validation_step", stepId: "s" }] }],
   validation: { steps: [{ id: "s", argv: ["true"], timeoutMs: 1000, environment: "minimal", network: "inherit" }] },
 });
-const bound = { contract, graph: compileStageGraph(contract), digest: "digest",
+const bound = { project: "project", routingConfig: "config", contract, graph: compileStageGraph(contract), digest: "digest",
   repositoryKind: "clean", revision: 1, runId: "run", id: "contract" };
 
-function evidence(telemetryLogPath: string) {
+it("compares similar cases without weakening the exact verification policy", () => {
+  const sample = (value: string) => {
+    const task = structuredClone(contract);
+    task.validation!.steps[0].argv = ["wasm-i32", "answer.wasm", "answer", value];
+    return task;
+  };
+  const a = sample("42"), b = sample("21");
+  const key = comparisonKey(a, "project", "config");
+  expect(canonicalSha256(a.validation)).not.toBe(canonicalSha256(b.validation));
+  expect(comparisonKey(b, "project", "config")).toBe(key);
+  expect(comparisonKey(b, "other", "config")).not.toBe(key);
+  expect(comparisonKey(b, "project", "other")).not.toBe(key);
+  b.estimatedContextTokens = 100;
+  expect(comparisonKey(b, "project", "config")).not.toBe(key);
+});
+
+function evidence(telemetryLogPath: string, reversal = false) {
   const outcomes: PatchOutcomes = new Map();
-  const rows = workers.flatMap(({ id, provider }) => Array.from({ length: 5 }, (_, i) => {
+  const rows = workers.flatMap(({ id, provider }) => Array.from({ length: reversal ? 40 : 5 }, (_, i) => {
     const taskId = id + i;
+    const submitted = !reversal || id === "a" || i < 10;
+    const passed = reversal ? submitted && (id === "b" || i < 20) : id === "b";
     outcomes.set(taskId, {
       provenance: {
         sessionId: taskId, workerId: id, role: "coder", requestedProvider: provider, requestedModel: id, family: null,
-        turns: [{ sessionId: taskId, provider, host: provider, requestedModel: id, model: id, reason: "initial",
+        turns: [{ sessionId: taskId, provider, host: provider, requestedModel: id, model: id, modelRevision: id + "-1", reason: "initial",
           started: new Date().toISOString(), finished: new Date().toISOString(), outcome: "completed",
           input: 20, output: 10, cached: null, reasoning: null, calls: null, turns: 1, cost: null, duration: 50, reset: null }],
       },
+      comparison: comparisonKey(contract, bound.project, bound.routingConfig),
       policy: canonicalSha256([contract.validation, contract.review, contract.humanGates]),
       turn: { sessionId: taskId, contractId: taskId, taskId, coordinatorId: "c", workerId: id, leaseId: taskId },
       taskHash: taskId, taskClass: contract.taskClass, mode: contract.mode, observedAt: Date.now() - 10,
-      repository: "clean", submitted: true, revision: 1, status: id === "b" ? "passed" : "failed",
+      repository: "clean", submitted, revision: 1, status: passed ? "passed" : submitted ? "failed" : "unknown",
       latency: 50, blocker: false,
     });
     return {
       session_id: taskId, contract_id: taskId, task_id: taskId, coordinator_id: "c", worker_id: id, lease_id: taskId,
       role: "coder", task_class: contract.taskClass, provider, family: provider, source: "orchestration", mode: contract.mode,
       timestamp: new Date().toISOString(), disposition: "completed", effective_engine: provider, host: provider,
-      provider_transitions: 0, model_revision: id, resolved_model: id,
+      provider_transitions: 0, model_revision: id + "-1", resolved_model: id, billing_route: "unknown",
       input_tokens: 20, output_tokens: 10, usage_partial: false,
     };
   }));
@@ -88,7 +108,7 @@ it("observes real leases and persisted telemetry without probing, rerouting or g
       sessionManager: { getEngine: (name: string) => ({ name }) } } as unknown as ApiContext;
     const registry: ModelRegistry = Object.fromEntries(workers.map(({ provider, id }) => [provider, {
       available: true, defaultModel: id, name: provider, effortMechanism: "none",
-      models: [{ id, label: id, supportsEffort: false, effortLevels: [], contextWindow: 500 }],
+      models: [{ id, label: id, modelRevision: id + "-1", supportsEffort: false, effortLevels: [], contextWindow: 500 }],
     }]));
     const peek = vi.spyOn(models, "peekModelRegistry").mockReturnValue(registry);
     const outcomes = evidence(telemetryLogPath);
@@ -99,12 +119,33 @@ it("observes real leases and persisted telemetry without probing, rerouting or g
     expect(runtime.shadowCandidates(lease.leaseId).map(c => c.worker.id)).toEqual(["a", "b"]);
     expect(runtime.shadowCandidates(lease.leaseId, ["a"]).map(c => c.worker.id)).toEqual(["a"]);
     expect(recommend()).toMatchObject({ actual: "a", recommended: "b", passRate: 1, samples: 5 });
+    read.mockReturnValueOnce(evidence(telemetryLogPath, true));
+    expect(recommend()).toMatchObject({ recommended: "a", confidence: "insufficient",
+      profiles: [
+        { workerId: "a", samples: 40, passRate: 0.5, submissionRate: 1, conditionalPassRate: 0.5 },
+        { workerId: "b", samples: 40, noPatch: 30, implementationTokens: 1200, assignmentResolution: 0.25, passRate: 0.25, submissionRate: 0.25, conditionalPassRate: 1 },
+      ] });
+    evidence(telemetryLogPath);
     const row = outcomes.get("b0")!;
+    const log = fs.readFileSync(telemetryLogPath, "utf8");
+    fs.writeFileSync(telemetryLogPath, log.split("\n").filter(line => !line.includes('"b0"')).join("\n"));
+    expect(recommend()).toMatchObject({ recommended: "a", confidence: "insufficient",
+      profiles: [{ samples: 5 }, { samples: 5, coverage: 0.8, unknown: 1 }] });
+    fs.writeFileSync(telemetryLogPath, log);
+    registry.claude.models[0].modelRevision = undefined;
+    expect(recommend()?.recommended).toBe("a");
+    registry.claude.models[0].modelRevision = "b-2";
+    expect(recommend()?.recommended).toBe("a");
+    registry.claude.models[0].modelRevision = "b-1";
+    row.cancelled = true;
+    expect(recommend()).toMatchObject({ recommended: "a", profiles: [{ samples: 5 }, { samples: 5, cancelled: 1 }] });
+    row.cancelled = false;
     row.status = "stale";
     expect(recommend()?.recommended).toBe("a");
     row.status = "passed";
     row.executionFailed = true;
-    expect(recommend()?.recommended).toBe("a");
+    expect(recommend()).toMatchObject({ recommended: "a", profiles: [{ samples: 5 },
+      { samples: 5, executionFailed: 0, externalFailure: 1, unknown: 1 }] });
     row.executionFailed = false;
     row.provenance!.turns[0].model = "other";
     expect(recommend()?.recommended).toBe("a");

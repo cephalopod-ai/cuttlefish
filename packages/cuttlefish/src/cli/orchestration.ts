@@ -233,6 +233,7 @@ function formatCheck(check: CheckObservation): string {
     check.file && (check.line ? `${check.file}:${check.line}` : check.file), check.testId,
     check.comparison && `baseline ${check.baseline?.status ?? "unknown"} (${check.comparison})`,
     tests && `${tests.discovered} discovered, ${tests.executed} executed, ${tests.passed} passed, ${tests.failed} failed, ${tests.skipped} skipped, ${tests.incomplete} incomplete`,
+    ...Object.entries(check.testChanges ?? {}).filter(([, ids]) => ids.length).map(([kind, ids]) => kind + " " + ids.join(", ")),
     check.diagnostic,
   ].filter(Boolean).join(" · ");
 }

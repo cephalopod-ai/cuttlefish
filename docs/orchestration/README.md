@@ -114,7 +114,8 @@ A separate run returning 42 passes. This proves only the specified checks.
   `["sha256", "relative/file", "64-lowercase-hex-digits"]` with the actual
   expected digest. Use regular Git blobs up to 4 MiB, root-relative paths,
   minimal environment and exit 0. Scripts, shells, arbitrary argv, symlinks,
-  repository test runners and custom working directories are unsupported.
+  repository test scripts and custom working directories are unsupported.
+  Use the [isolated Vitest profile](#isolated-vitest-suites) for approved suites.
 - The `wasm-i32` check requires an export with zero arguments and one
   `i32` result. A floating-point result of the same numeric value fails.
   The checker program is part of the verification policy. After a checker
@@ -173,10 +174,67 @@ This does not provide an OS sandbox for arbitrary commands. pnpm scripts,
 pytest, Cargo, SwiftPM and Xcode require separate qualified isolation.
 Unqualified profiles cannot verify work.
 
+#### Isolated Vitest suites
+
+For trusted TypeScript suites, set `argv` to `["profile-v1", "vitest", JSON.stringify(profile)]`
+when constructing a step. Use `environment: "minimal"` and `network: "require_denied"`.
+The following example constructs the profile from an operator-approved image
+and the approved test file. Compute the digest from the admitted source
+before dispatch. Reapprove the contract whenever you change the inputs.
+
+```js
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+const suite = "math.test.ts";
+const profile = {
+  category: "unit",
+  image: process.env.CUTTLEFISH_VITEST_IMAGE,
+  files: ["math.ts", suite],
+  testIds: ["addition"],
+  protectedFiles: [{ path: suite, sha256: createHash("sha256").update(readFileSync(suite)).digest("hex") }],
+  baseline: true
+};
+```
+
+Supply all imported project modules explicitly. Each `.test.ts` file needs
+a protected hash. Protect test helpers and fixtures too. List the exact,
+unique Vitest full names, including enclosing suites. The profile allows
+1–64 names, 1–32 `.ts` files totaling up to 4 MiB, and up to 16 protected
+files. Unit, integration, regression and acceptance suites share these
+limits. The step deadline covers baseline and candidate together.
+
+Build an operator-owned Linux image outside the checkout. Use a reviewed
+Node 24 base pinned by digest, `WORKDIR /suite` and an independently
+reviewed `package.json` and `package-lock.json` with exact `vitest@5.1.0`
+and required dependencies. Install with `npm ci --ignore-scripts --no-audit --no-fund`
+for the target platform. Keep both manifests and `node_modules` in `/suite`.
+Exclude credentials, project code and repository config. Set
+`CUTTLEFISH_VITEST_IMAGE` on the daemon and in the contract to the same
+local image ID (`sha256:` followed by 64 lowercase hex digits). To qualify
+the image from the repository root, export that variable and run
+
+```sh
+pnpm --filter cuttlefish-cli exec vitest run src/orchestration/contracts/__tests__/validation-profiles.test.ts
+```
+
+Image-dependent tests skip when the variable is absent. The daemon uses
+a local Docker engine with Linux cgroup v2. It mounts only staged frozen
+blobs read-only, checks their hashes inside the container, disables network
+access and capabilities, and runs as UID 65534 with a read-only root,
+one CPU, 512 MiB memory, 64 processes and 64 MiB temporary storage.
+It never pulls images or runs repository scripts. The harness and reporting
+channel assume trusted projects. A hostile program could interfere with
+its own test process. Missing isolation, changed protected inputs, missing
+or unexpected tests, skips, broken hooks and cancellation prevent a pass.
+
+#### Reading baseline results
+
 `baseline: true` compares the candidate to the admitted Git HEAD using the
 same profile. A dirty starting delta is part of the candidate. Existing
 failures still block a pass. An inconclusive comparison does not establish
-a regression. Inspect the disposition, test counts, bounded diagnostic,
+a regression. For complete matching test sets, `testChanges` separately
+lists `introduced`, `persistent` and `resolved` failure IDs in the API, CLI and dashboard. A single patch
+can contain all three. Interpret each ID within its own step. Inspect the disposition, test counts, bounded diagnostic,
 location, evidence reference and profile revision. A single isolated worker
 without a gate can report an error yet leave a changed patch that passes.
 Its execution and task still fail. A missing patch, cancellation, expired
@@ -205,8 +263,20 @@ For review mode, require an implementer then a reviewer in routing and set
 `review.required` to true, `independence` to `different_family_required`,
 `blockingSeverities` to the desired list and `maxRevisionPasses` to 0.
 The reviewer gets a diff bundle and must return JSON with the patch digest,
-an approve or reject verdict and severity strings in `findings`. Missing or
-stale reviews block validation. Revisions use a fresh run and fresh review.
+an approve or reject verdict and a `findings` array. Each structured finding
+uses a unique `id`, `severity`, `category`, repository-relative `file`,
+1-based `startLine` and `endLine`, `reason`, `expectedBehavior` and
+`suggestedCheck`. Cite at most 100 lines inside one new-side diff hunk.
+Use up to 12 findings, 384 characters per explanation and 8,192 characters
+for the whole response. The host checks the digest and locations, redacts
+recognized secrets and marks review text as untrusted. Suggested checks
+are descriptive. Legacy severity strings still block when configured.
+
+A revision receives the rejected patch and its findings. A fresh review
+must include a `previous` entry for every prior ID with status `resolved`,
+`unresolved` or `superseded`. Restate each unresolved ID at its new location.
+Only unresolved IDs can recur. Replay checks the link to the previous
+rejection. Missing or stale evidence blocks verification.
 For strict family independence, configure each worker in `workers.yaml`
 with `modelFamilies` mapping exact reported model IDs to its `family`.
 The host records the allocated worker, session, provider, execution adapter,
@@ -226,7 +296,8 @@ Revision passes default to zero. Older definitions that omitted the count
 parsed with a default of two and were ineligible for live review. Recompute
 the operator digest for those definitions. Explicit zero remains compatible. Only an explicit `automaticRevisions: true`
 with `maxRevisionPasses` from 1 through 3 enables resubmission after a
-current structured rejection or a blocking severity. The daemon's resume
+current rejection or blocking severity with structured findings.
+Severity strings alone cannot trigger automatic resubmission. The daemon's resume
 handler creates a new admission linked to the rejected one and restores
 its retained patch. The patch must change and receive fresh review.
 The continuation retry ceiling also applies. The first request reports
@@ -313,8 +384,19 @@ Dual candidates have separate advisory checks. Only the selected and
 applied result can earn final credit. Mixed-provider turns stay separate.
 Provider changes on retry compare the same role across adjacent revisions
 with available host traces. Within-role fallbacks are counted separately.
-Subscription estimates stay out of measured charges. Missing resource
-samples remain unknown. Historical role records may lack usage fields.
+An adapter can report `measuredCost` separately from an estimated `cost`.
+Only explicitly measured amounts count toward new charge totals. Incomplete
+billing prevents a complete cost per success. Reports show unknown billing
+observations separately from live headroom and reset times. A provider
+name alone cannot identify a billing route. Older logs retain their
+historical cost conventions and lack confirmed build evidence.
+
+The role trace separates the requested model, returned model and confirmed
+immutable revision. It records host, adapter version, transport, effort,
+tool configuration hash, reported skill hash, context policy and billing
+route where available. A moving alias alone leaves the revision unknown.
+Build comparisons require independent registry and execution evidence.
+Standard discovery without a build ID therefore produces no build ranking.
 
 Use `--limit 100 --offset 0`, then reuse the returned UTC `--cutoff` and
 `nextOffset` until it is null. The API accepts `limit`, `offset` and `cutoff`.
@@ -331,9 +413,22 @@ comparison with the actual allocation. Unset it to disable. The scheduler
 never applies recommendations. Only existing registry and admission
 observations are used. The comparison requires at least five distinct
 recent tasks per alternative within 30 days, matching role, task class,
-model revision, host, repository condition and policy. Cold, contradictory
-or incomplete evidence can produce an abstention. Inspect the reason on
-the role record. The operator's candidate names alone provide no evidence.
+model revision, host, project, repository condition and routing configuration.
+The comparison groups similar check families, sizes and budgets. Exact
+check definitions still govern verification. A changed build starts a new
+comparison. Mixed configurations, missing joins or conflicting rankings
+cause abstention.
+
+Inspect `profiles` on the role record. `assignments` counts implementation
+attempts, including retries and attempts without patches. `samples` counts
+distinct tasks per worker. Compare resolution over all assignments with
+submission rate, verification among submissions, first-attempt resolution
+and eventual resolution. Unknown outcomes reduce coverage. Cancellations,
+blocks, interruptions, execution errors and failures outside implementation
+remain visible. Usage includes unsuccessful attempts where observed.
+The advisor compares the first assignment per worker and task so retries
+cannot inflate its sample size. Keep `empiricalRouting` disabled during
+qualification. The shadow flag has no effect on that separate setting.
 
 See [offline comparisons](experiments.md) for the frozen corpus, uncertainty
 and regression cases and [workflow compatibility](interop.md) for portable
@@ -346,7 +441,10 @@ reproduced a failing TypeScript check, interrupted persistence, restarted,
 replaced an unavailable worker, obtained a fresh review and passed validation.
 The operator could then approve the current evidence. A second restart
 preserved the decision. Removing the validation receipt made the outcome
-stale. See the [test ledger](../TEST_LEDGER.md) for results and limits.
+stale. Two additional tests terminate a controlled local adapter child
+during implementation or review. Restart leaves the task stopped until an
+explicit retry, with a new worker, fresh approval and no duplicate dispatch.
+These runs used simulated adapters. See the [test ledger](../TEST_LEDGER.md) for results and limits.
 
 ```sh
 pnpm --filter cuttlefish-cli exec vitest run src/orchestration/__tests__/phase2.test.ts
@@ -817,9 +915,11 @@ prompts, model output, workspace paths and environment values.
 
 Inspect sample counts alongside totals. Input, cached input, output and
 reasoning counts can overlap. Context occupancy is a snapshot, including
-older board records that stored occupancy in `tokens`. Reported charges
-for subscription engines are treated as estimates, including on historical
-reads. Turns with recorded provider transitions contribute to the `mixed`
+older board records that stored occupancy in `tokens`. On new role traces
+only explicit measured charges contribute to the measured total. Generic
+costs without that evidence are estimates. Legacy records can still use
+the older subscription estimate convention. Records without a confirmed
+revision stay in the totals and out of build-specific cohorts. Turns with recorded provider transitions contribute to the `mixed`
 provider bucket. Older records may lack transition data. Headroom and
 utilization are percentages from 0 to 100 when available.
 

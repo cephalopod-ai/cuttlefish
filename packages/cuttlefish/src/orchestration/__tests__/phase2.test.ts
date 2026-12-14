@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -73,7 +73,7 @@ function adapter(name: string, prompts: Map<string, string>, reviews: string[]):
       fs.writeFileSync(path.join(opts.cwd, "math.ts"), source(name === "alpha" ? "*" : "+"));
     }
     opts.onStream?.({ type: "text", content: result });
-    return { sessionId: opts.sessionId ?? "test", model: name + "-1", result, cost: 0.001, durationMs: 123,
+    return { sessionId: opts.sessionId ?? "test", model: name + "-1", result, billingRoute: "metered" as const, measuredCost: 0.001, cost: 0.001, durationMs: 123,
       numTurns: 1, tokenUsage: { inputTokens: 100, outputTokens: 20 } };
   } };
 }
@@ -212,3 +212,71 @@ it("audits a defect, survives interrupted persistence, retries with a new provid
     vi.unstubAllEnvs();
   }
 }, 75000);
+
+it.each(["alpha", "gamma"])("recovers after the %s adapter child dies mid-turn without duplicate dispatch", async interrupted => {
+  const { runOrchestrationTask } = await import("../run-mode.js");
+  const { OrchestrationRuntime } = await import("../runtime.js");
+  const { bindOrchestrationRuntimeHandlers } = await import("../../gateway/server/orchestration.js");
+  (await import("../../sessions/registry.js")).initDb();
+  const cwd = path.join(home.home(), "repo");
+  const task = repair(cwd);
+  const options = { config, dbPath: path.join(home.home(), "orch.db"), startReaper: false,
+    worktreeRoot: path.join(home.home(), "worktrees"), maxWorktrees: 2 };
+  let runtime = new OrchestrationRuntime(options);
+  const calls: string[] = [];
+  const prompts = new Map<string, string>();
+  const reviews: string[] = [];
+  const engines = new Map<string, Engine>();
+  let stopped = false;
+  let exitSignal: NodeJS.Signals | null = null;
+  for (const { id } of config.workers) {
+    const normal = adapter(id, prompts, reviews);
+    engines.set(id, { ...normal, async run(opts) {
+      calls.push(id);
+      if (id !== interrupted || stopped) return normal.run(opts);
+      stopped = true;
+      const child = spawn(process.execPath, ["-e", "process.stdout.write('running'); setInterval(() => {}, 5000)"],
+        { cwd: opts.cwd, env: {}, timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+      exitSignal = await new Promise<NodeJS.Signals | null>((resolve, reject) => {
+        child.once("error", reject);
+        child.stdout.once("data", () => child.kill("SIGKILL"));
+        child.once("close", (_code, signal) => resolve(signal));
+      });
+      return { sessionId: opts.sessionId!, result: "", error: "Worker process interrupted" };
+    } });
+  }
+  try {
+    vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(task));
+    const hold = runtime.createHold({ managerName: "operator", workerIds: ["beta"], ttlMs: 60000 });
+    const first = await runOrchestrationTask({ context: context(runtime, engines), task });
+    expect(first.ok).toBe(false);
+    expect(exitSignal).toBe("SIGKILL");
+    const assignments = [...runtime.getStore().contracts.outcomes().values()];
+    expect(assignments).toHaveLength(1);
+    expect(assignments[0]).toMatchObject({ submitted: interrupted !== "alpha", implementationFailed: interrupted === "alpha",
+      turn: { workerId: "alpha" }, revision: 1 });
+    const expected = interrupted === "alpha" ? ["alpha"] : ["alpha", "gamma"];
+    expect(calls).toEqual(expected);
+    const original = runtime.listLiveContinuations()[0];
+    expect(runtime.getStore().contracts.describe(original).verification.status).not.toBe("passed");
+    runtime.close();
+    runtime = new OrchestrationRuntime(options);
+    runtime.createHold({ managerName: "operator", workerIds: ["alpha"], ttlMs: 60000 });
+    runtime.cancelHold(hold.holdId);
+    bindOrchestrationRuntimeHandlers(runtime, context(runtime, engines));
+    expect(calls).toEqual(expected);
+    expect(await runtime.retryFailedLiveContinuation(task.taskId, task.coordinatorId)).toMatchObject({ ok: true });
+    const decision = await pendingGate(runtime);
+    expect(decision.contractId).not.toBe(original.task.contractId);
+    expect(runtime.getStore().contracts.decide(decision)).toBe(true);
+    await vi.waitUntil(() => runtime.listLiveContinuations()[0].state === "completed", { timeout: 15000 });
+    expect(calls).toEqual([...expected, "beta", "gamma"]);
+    expect(runtime.getStore().contracts.describe(runtime.listLiveContinuations()[0]).verification)
+      .toMatchObject({ revision: 2, status: "passed", patch: reviews[0] });
+    expect(fs.readFileSync(path.join(cwd, "math.ts"), "utf8")).toBe(source("-"));
+  } finally {
+    await runtime.prepareForShutdown();
+    runtime.close();
+    vi.unstubAllEnvs();
+  }
+}, 45000);

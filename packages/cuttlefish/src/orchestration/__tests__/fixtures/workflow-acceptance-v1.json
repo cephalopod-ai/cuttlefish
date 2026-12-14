@@ -1,0 +1,148 @@
+{
+  "schemaVersion": "1",
+  "envelope": "workflow-v1.json",
+  "local": {
+    "hostCeiling": [
+      "read",
+      "write",
+      "execute",
+      "network",
+      "preference",
+      "rebuild"
+    ],
+    "repositoryCeiling": [
+      "read",
+      "write",
+      "execute",
+      "network",
+      "preference",
+      "rebuild"
+    ],
+    "approvals": [
+      {
+        "id": "local",
+        "workflowId": "task",
+        "instanceId": "fix",
+        "revision": "e8f269a71089896747f9c99143a3893c3c9775fd2f7ae84ba2c99d4b08284637",
+        "effects": [
+          "read",
+          "write",
+          "execute",
+          "network",
+          "preference",
+          "rebuild"
+        ]
+      }
+    ]
+  },
+  "expectedOrder": [
+    "before",
+    "fix",
+    "after"
+  ],
+  "expectedProviders": [
+    "alpha",
+    "beta"
+  ],
+  "cases": [
+    {
+      "name": "repeat-audit-and-replacement",
+      "effective": [
+        "read",
+        "write",
+        "execute",
+        "network",
+        "preference",
+        "rebuild"
+      ]
+    },
+    {
+      "name": "plan-only",
+      "local": {
+        "planOnly": true
+      },
+      "effective": [
+        "read"
+      ]
+    },
+    {
+      "name": "changed-guidance",
+      "local": {
+        "requiredGuidance": {
+          "rules": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      },
+      "effective": []
+    },
+    {
+      "name": "stale-source",
+      "local": {
+        "sourceHashes": {
+          "src/server.ts": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      },
+      "effective": [
+        "read",
+        "write",
+        "execute",
+        "network",
+        "preference",
+        "rebuild"
+      ],
+      "freshness": "stale"
+    },
+    {
+      "name": "host-denies-write",
+      "local": {
+        "hostCeiling": [
+          "read"
+        ]
+      },
+      "effective": [
+        "read"
+      ]
+    },
+    {
+      "name": "missing-receipt",
+      "verification": [],
+      "effective": [
+        "read",
+        "write",
+        "execute",
+        "network",
+        "preference",
+        "rebuild"
+      ],
+      "matches": []
+    },
+    {
+      "name": "conflicting-patch",
+      "verification": [
+        {
+          "id": "check",
+          "executionId": "try2",
+          "status": "passed",
+          "sourceHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "patch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "partial": true,
+          "reviewer": "unavailable",
+          "limitations": [
+            "missing reviewer"
+          ],
+          "ref": "receipt:3"
+        }
+      ],
+      "effective": [
+        "read",
+        "write",
+        "execute",
+        "network",
+        "preference",
+        "rebuild"
+      ],
+      "matches": [
+        false
+      ]
+    }
+  ]
+}

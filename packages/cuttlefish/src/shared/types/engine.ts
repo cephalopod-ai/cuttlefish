@@ -2,6 +2,7 @@ import type { StreamDelta } from "./chat.js";
 
 export interface Engine {
   name: string;
+  adapterVersion?: string;
   /** Adapter capability, independent of its name/model. Does not certify OS isolation. */
   executionCapabilities?: { readOnly: boolean; automaticReplay?: boolean };
   run(opts: EngineRunOpts): Promise<EngineResult>;
@@ -61,6 +62,13 @@ export interface EngineRunOpts {
 export interface EngineResult {
   sessionId: string;
   result: string;
+  /** Only explicit adapter evidence can identify a bill or immutable build. */
+  modelRevision?: string;
+  toolConfigHash?: string;
+  skillConfigHash?: string;
+  adapterVersion?: string;
+  billingRoute?: "subscription" | "metered" | "local" | "unknown";
+  measuredCost?: number;
   cost?: number;
   durationMs?: number;
   numTurns?: number;

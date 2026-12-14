@@ -21,6 +21,7 @@ import { ContractAttempt } from "./attempt.js";
 import { currentHostEvidence, readVerification } from "./verification.js";
 
 export interface BoundContract {
+  project?: string; routingConfig?: string;
   revises?: string;
   repositoryKind?: string;
   id: string; revision: number; contract: RunContractV1; digest: string;
@@ -85,6 +86,7 @@ export class ContractStore {
       || canonicalSha256(JSON.parse(row.compiled_graph_json)) !== row.compiled_graph_sha256
       || canonicalSha256(snapshot) !== row.source_snapshot_sha256) throw Error("Corrupt contract");
     return { revises: row.supersedes_contract_id ?? undefined, id: row.contract_id, revision: row.revision, contract, graph, digest: row.source_snapshot_sha256,
+      project: snapshot.repoRootIdentity, routingConfig: snapshot.workerRoutingConfigSha256,
       repositoryKind: snapshot.repositoryKind, head: snapshot.headCommit, runId: row.run_id };
   }
 

@@ -10,6 +10,7 @@ import type { BoundContract } from "./store.js";
 export interface Verification {
   execution?: "failed";
   failedStage?: "review";
+  rejectedFindings?: import("./review-findings.js").ReviewFinding[];
   human?: string;
   status: "passed" | "failed" | "incomplete" | "stale" | "unverified";
   checks?: CheckObservation[]; patch?: string; source?: string; reason?: string;
@@ -102,9 +103,15 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
       view.patch = receipt.patch;
     }
     if (receipt.reason) view.reason = receipt.reason;
+    if (stage.kind === "review" && receipt.provenance?.review?.previous) {
+      const review = receipt.provenance.review;
+      if (!priorReviewMatches(db, bound, review)) return stale();
+    }
     if (stage.kind === "review" && row.state !== "succeeded") {
       if (row.state === "failed" && receipt.execution === "failed") return { ...view, execution: "failed" };
-      return { ...view, status: "failed", failedStage: "review" };
+      const rejectedFindings = roleBound(row, receipt) && receipt.reason === "Review blocked"
+        ? receipt.provenance?.review?.details : undefined;
+      return { ...view, status: "failed", failedStage: "review", rejectedFindings };
     }
     if (stage.kind === "review") {
       const a = implementation?.provenance, b = receipt.provenance;
@@ -112,6 +119,7 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
       if (!a || !b || !roleBound(row, receipt) || !allocatedProvider(a) || !allocatedProvider(b)
         || a.workerId === b.workerId || a.sessionId === b.sessionId || review?.verdict !== "approve"
         || a.turns.at(-1)?.outcome !== "completed" || b.turns.at(-1)?.outcome !== "completed"
+        || review.previous?.some(item => item.status === "unresolved")
         || review.findings.some(level => contract.review?.blockingSeverities.some(severity => severity === level))
         || (contract.review?.independence === "different_family_required" && !independentFamilies(a, b))) return stale();
       reviewHash = row.content_sha256;
@@ -159,4 +167,31 @@ export function readVerification(db: Database.Database, bound: BoundContract, bu
     e.kind === "validation_step" && !view.checks?.some(check => check.id === e.stepId && check.status === "passed")))) return view;
   return computeContractOutcome(rows.map((row, i) => ({ required: graph.stages[i].required, state: row.state }))) === "passed"
     ? { ...view, status: "passed" } : view;
+}
+
+// Check the immediately preceding rejection on replay as well as at dispatch.
+// Historical severity-only receipts have no previous-finding protocol.
+function priorReviewMatches(db: Database.Database, bound: BoundContract,
+  review: import("./review-findings.js").ReviewEvidence) {
+  const priorId = db.prepare("SELECT supersedes_contract_id FROM run_contracts WHERE contract_id=?").pluck().get(bound.id);
+  if (!priorId) return !review.priorDigest && !review.previous?.length;
+  if (!review.priorDigest || !review.previous?.length) return false;
+  const raw = db.prepare(`SELECT e.metadata_json,e.content_sha256,c.run_id,a.attempt_id,a.session_id,a.worker_id
+    FROM run_contracts c JOIN run_stages s USING(contract_id) JOIN run_attempts a USING(stage_id)
+    JOIN run_evidence e USING(contract_id,stage_id,attempt_id)
+    WHERE c.contract_id=? AND c.revision=? AND c.task_id=? AND c.coordinator_id=? AND c.source_snapshot_sha256=?
+      AND c.phase='failed' AND s.stage_key='review' AND s.state='failed' AND a.state='failed'
+      AND a.attempt_number=s.attempt_count AND e.evidence_id=a.attempt_id AND ${currentHostEvidence}`)
+    .get(priorId, bound.revision - 1, bound.contract.taskId, bound.contract.coordinatorId, bound.digest,
+      new Date().toISOString()) as EvidenceRow & { run_id: string } | undefined;
+  if (!raw?.metadata_json) return false;
+  const previous: Receipt = JSON.parse(raw.metadata_json);
+  const findings = previous.provenance?.review?.details;
+  if (!findings || previous.reason !== "Review blocked" || previous.stage !== "review"
+    || previous.source !== bound.digest || previous.contractId !== priorId || previous.revision !== bound.revision - 1
+    || previous.runId !== raw.run_id || previous.attempt !== raw.attempt_id || !roleBound(raw, previous)
+    || canonicalSha256(previous) !== raw.content_sha256
+    || canonicalSha256({ patch: previous.patch, findings }) !== review.priorDigest) return false;
+  const ids = new Set(findings.map(f => f.id));
+  return review.previous.every(item => ids.delete(item.id)) && !ids.size;
 }

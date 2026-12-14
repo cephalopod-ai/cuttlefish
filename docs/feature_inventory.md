@@ -551,12 +551,13 @@ operational readiness for every standing scenario.
 
 ### Verified runs and handoffs
 
-- [Approved TypeScript profiles](orchestration/README.md#typescript-validation-profiles) check frozen projects under a pinned compiler. Review contracts support exact model-family mappings, bounded opt-in revision passes and patch-bound gates before or after validation.
+- [Approved TypeScript profiles](orchestration/README.md#typescript-validation-profiles) support a pinned compiler and opt-in [isolated Vitest suites](orchestration/README.md#isolated-vitest-suites). The CLI and dashboard display introduced, persistent and resolved test failures when both runs are complete.
+- Review contracts support exact model-family mappings, structured patch findings, fresh dispositions on bounded opt-in revision passes and patch-bound gates before or after validation.
 - Roles support optional scoped exploration and read-only tool policy. [Shadow routing](orchestration/README.md#outcome-metrics-and-shadow-routing) records recommendations only. [Offline comparisons](orchestration/experiments.md) and [portable workflow fixtures](orchestration/interop.md) run independently of providers.
 - [Versioned run contracts](orchestration/README.md#verified-runs) add opt-in single-worker checks, diff review and dual-lane comparison plus final validation to the live run endpoint and CLI. Legacy execution remains unverified.
 - Admin `POST /api/orchestration/gates/decide` resolves a pending decision against a specific evidence digest. Continuations, CLI output and the orchestration dashboard distinguish execution, verification and human decisions.
 - Fallback handoffs preserve bounded untrusted history and session-specific host evidence. Connector retries retain screened input. Ollama, Kilo and Aider use the supplied handoff without reloading the session transcript. Implementation roles can enable local read-only `exploration`.
-- Scheduler statistics, telemetry summary and the dashboard report coverage and outcome cohorts. `scripts/orchestration-contract-digest.mjs` computes an approval digest and `scripts/orchestration-pairs.mjs` runs a provider-free synthetic pilot. Live engines remain unqualified for this pilot.
+- Scheduler statistics, telemetry summary and the dashboard separate measured charges, estimates, unknown billing routes and capacity resets. Shadow comparisons retain assignments without patches and abstain on missing build evidence or conflicting rankings. `scripts/orchestration-contract-digest.mjs` computes an approval digest and `scripts/orchestration-pairs.mjs` runs a provider-free synthetic pilot. Live engines remain unqualified for this pilot.
 
 ### Provider-neutral matrix orchestration dry-runs and observe surfaces
 - `packages/cuttlefish/src/orchestration/*`

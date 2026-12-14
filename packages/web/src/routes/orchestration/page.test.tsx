@@ -142,7 +142,7 @@ describe("OrchestrationPage", () => {
     }
     data.telemetry.summary.totals = {
       ...bucket(50), costSamples: 0, estimatedCost: 0.005, estimateSamples: 1, peakContextTokens: 450,
-      cachedInputTokens: 0, cachedInputSamples: 2, usagePartial: 7,
+      cachedInputTokens: 0, cachedInputSamples: 2, usagePartial: 7, unknownBilling: 3, latestCapacityResetAt: cutoff,
     }
     data.telemetry.summary.logTruncated = true
     loadMock.mockResolvedValue(data)
@@ -156,6 +156,8 @@ describe("OrchestrationPage", () => {
     expect(screen.getByText(/Evidence budget exhausted/)).toBeTruthy()
     expect(screen.getByText(/Expired evidence 4/)).toBeTruthy()
     expect(screen.getByText(/Truncated role log/)).toBeTruthy()
+    expect(screen.getByText("Turns with unknown billing route").nextElementSibling?.textContent).toBe("3")
+    expect(screen.getByText("Capacity reset").nextElementSibling?.textContent).toBe(cutoff)
     expect(screen.getByText("Reported charges").nextElementSibling?.textContent).toBe("Unknown")
     expect(screen.getByText("Estimated charges").nextElementSibling?.textContent).toBe("$0.0050 (1 sample)")
     expect(screen.getByText("Cached input tokens").nextElementSibling?.textContent).toBe("0 (2 samples)")
@@ -181,7 +183,9 @@ describe("OrchestrationPage", () => {
         { taskId: "failed-task", coordinatorId: "coord", mode: "single_worker", state: "failed", retryCount: 1, updatedAt: "2026-06-24T10:00:00.000Z", execution: "completed", verification: {
           status: "failed",
           checks: [{ id: "unit", diagnostic: "mismatch", status: "failed", file: "src/a.ts", line: 3, baseline: { status: "passed" }, comparison: "introduced",
-            tests: { discovered: 2, executed: 1, passed: 0, failed: 1, skipped: 1, incomplete: 0 } }],
+            tests: { discovered: 2, executed: 1, passed: 0, failed: 1, skipped: 1, incomplete: 0 } },
+            { id: "regression", status: "failed", diagnostic: "mismatch",
+              testChanges: { introduced: ["div"], persistent: ["mul"], resolved: ["sub"] } }],
         }, lastError: "engine failed" },
         { taskId: "queued-task", coordinatorId: "coord", mode: "single_worker", state: "queued", retryCount: 0, updatedAt: "2026-06-24T10:00:00.000Z" },
       ],
@@ -195,6 +199,9 @@ describe("OrchestrationPage", () => {
     expect(screen.getByText(/Execution completed · Verification failed/)).toBeTruthy()
     expect(screen.getByText(/src\/a.ts:3 · baseline passed \(introduced\)/)).toBeTruthy()
     expect(screen.getByText(/2 discovered, 1 executed/)).toBeTruthy()
+    expect(screen.getByText("introduced · div")).toBeTruthy()
+    expect(screen.getByText("persistent · mul")).toBeTruthy()
+    expect(screen.getByText("resolved · sub")).toBeTruthy()
     expect(retryButtons).toHaveLength(2)
     expect((retryButtons[0] as HTMLButtonElement).disabled).toBe(false)
     expect((retryButtons[1] as HTMLButtonElement).disabled).toBe(true)

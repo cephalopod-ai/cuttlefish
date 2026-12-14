@@ -4,7 +4,7 @@ import os from "node:os";
 import { v7 as commandId } from "uuid";
 import { ENGINE_LINE_BUF_MAX } from "../shared/cap-append.js";
 import type { EngineResult, EngineRunOpts, InterruptibleEngine } from "../shared/types.js";
-import { MuseHost, museRecord, type MuseSubscription } from "./muse-host.js";
+import { MUSE_VERSION, MuseHost, museRecord, type MuseSubscription } from "./muse-host.js";
 import { MuseTurn } from "./muse-protocol.js";
 
 const TURN_DEADLINE_MS = 30 * 60_000;
@@ -183,6 +183,8 @@ export class MuseEngine implements InterruptibleEngine {
         result: turn.text,
         durationMs: terminal.durationMs,
         tokenUsage: terminal.usage,
+        billingRoute: "subscription",
+        adapterVersion: MUSE_VERSION,
         contextTokens: turn.contextTokens,
         transport: "msp",
         model,

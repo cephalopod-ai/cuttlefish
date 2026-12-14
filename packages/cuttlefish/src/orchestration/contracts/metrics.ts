@@ -2,6 +2,7 @@ import fs from "node:fs";
 import Database from "better-sqlite3";
 import { canonicalSha256 } from "../../shared/canonical-json.js";
 import { patchDigest } from "../lane-selection.js";
+import { comparisonKey } from "./comparison.js";
 import { checkMatches } from "./checks.js";
 import { hashTaskIdentity } from "./canonicalize.js";
 import { runContractV1Schema, type ValidationStepV1 } from "./schema.js";
@@ -13,7 +14,8 @@ export type { TaskMetrics } from "./task-metrics.js";
 
 export interface PatchOutcome {
   provenance?: Receipt["provenance"];
-  executionFailed?: boolean; taskClass?: string; observedAt?: number; mode?: string;
+  comparison?: string; cancelled?: boolean; blocked?: boolean; interrupted?: boolean;
+  implementationFailed?: boolean; executionFailed?: boolean; taskClass?: string; observedAt?: number; mode?: string;
   first?: boolean; repository?: string; status: string; revision: number; policy: string; latency: number | null; blocker: boolean;
   turn?: ExpectedTurn; taskHash?: string; submitted?: boolean; rework?: boolean; selected?: boolean; candidateStatus?: string;
 }
@@ -29,7 +31,7 @@ type Revision = {
 };
 
 type Attempt = {
-  kind: string; stage_key: string; session_id: string | null; worker_id: string | null; lease_id: string | null;
+  state: string; kind: string; stage_key: string; session_id: string | null; worker_id: string | null; lease_id: string | null;
   output_manifest_sha256: string | null; finished_at: string | null; current: number; expired: number;
   attempt_id: string; content_sha256: string | null; metadata_json: string | null;
 };
@@ -57,7 +59,7 @@ export function patchOutcomes(db: Database.Database, options: CohortOptions = {}
         JOIN live_run_continuations l USING(task_id, coordinator_id)
         WHERE b.task_id=c.task_id AND b.coordinator_id=c.coordinator_id AND b.contract_id=c.contract_id) continuation
       FROM run_contracts c WHERE c.task_sha256=? AND c.created_at<=? ORDER BY revision LIMIT 33`);
-    const attempts = db.prepare(`SELECT s.kind,s.stage_key,a.attempt_id,a.session_id,a.lease_id,a.worker_id,
+    const attempts = db.prepare(`SELECT a.state,s.kind,s.stage_key,a.attempt_id,a.session_id,a.lease_id,a.worker_id,
         a.output_manifest_sha256,a.finished_at,e.content_sha256,e.metadata_json,(${currentHostEvidence}) AS current,
         (e.retention_expires_at IS NOT NULL AND julianday(e.retention_expires_at)<=julianday(?)) AS expired
       FROM run_stages s JOIN run_attempts a USING(stage_id)
@@ -103,7 +105,8 @@ function observe(db: Database.Database, row: Revision, activity: Attempt[], resu
     if (attempt.kind !== "implement") continue;
     const lane = dual ? attempt.stage_key.replace(/^implement_/, "") : "single";
     const submitted = !!attempt.output_manifest_sha256 && attempt.output_manifest_sha256 !== empty;
-    const patch: PatchOutcome = { submitted, first: false, rework, turn, taskHash: row.task_sha256, status: "unknown",
+    const patch: PatchOutcome = { submitted, cancelled: observation.cancelled, blocked: observation.blocked,
+      interrupted: attempt.state === "interrupted" || attempt.state === "claim_lost", first: false, rework, turn, taskHash: row.task_sha256, status: "unknown",
       revision: row.revision, policy: "unknown", latency: null, blocker: false };
     observation.submitted ||= submitted;
     candidates.set(lane, patch);
@@ -127,6 +130,10 @@ function observe(db: Database.Database, row: Revision, activity: Attempt[], resu
       candidate.mode = contract.mode;
       candidate.repository = source.repositoryKind;
       candidate.policy = policy;
+      candidate.comparison = comparisonKey(contract, source.repoRootIdentity, source.workerRoutingConfigSha256);
+      if (candidate.turn) candidate.turn.role = dual
+        ? contract.routing?.requiredRoles?.[a.stage_key === "implement_openai" ? 0 : 1]
+        : contract.routing?.requiredRoles?.[0];
       if (a.output_manifest_sha256 === source.trackedDiffSha256) candidate.submitted = false;
       if (!candidate.submitted) continue;
       observation.submitted = true;
@@ -157,7 +164,13 @@ function observe(db: Database.Database, row: Revision, activity: Attempt[], resu
           if (!turn || receipt.provenance.sessionId !== a.session_id || receipt.provenance.workerId !== a.worker_id) {
             throw Error("Mismatched role trace");
           }
+          if (turn.role && turn.role !== receipt.provenance.role) throw Error("Mismatched role");
           turn.role = receipt.provenance.role;
+          if (a.kind === "implement" && a.session_id) {
+            const assignment = results.get(a.session_id)!;
+            assignment.provenance = receipt.provenance;
+            assignment.implementationFailed = receipt.execution === "failed";
+          }
           if (!receipt.provenance.truncated) {
             turn.firstProvider = receipt.provenance.turns[0]?.provider;
             turn.lastProvider = receipt.provenance.turns.at(-1)?.provider;
@@ -187,6 +200,10 @@ function observe(db: Database.Database, row: Revision, activity: Attempt[], resu
       observation.pendingSelection = false;
       observation.selected = final.selected = true;
     }
+    if (final && row.terminal_at) {
+      const end = Date.parse(row.terminal_at), start = Date.parse(row.created_at);
+      if (end >= start) final.latency = end - start;
+    }
     if (!final?.submitted) {
       if (observation.status === "passed" || observation.status === "failed") observation.status = "unknown";
       return observation;
@@ -199,13 +216,7 @@ function observe(db: Database.Database, row: Revision, activity: Attempt[], resu
     final.status = observation.status;
     final.executionFailed = observation.executionFailed;
     if (final.status === "passed" && !final.executionFailed) observation.verifiedSession = final.turn?.sessionId ?? undefined;
-    if (row.terminal_at) {
-      const end = Date.parse(row.terminal_at), start = Date.parse(row.created_at);
-      if (end >= start) {
-        final.latency = end - start;
-        if (final.status === "passed") observation.verifiedAt = end;
-      }
-    }
+    if (final.status === "passed" && final.latency != null) observation.verifiedAt = Date.parse(row.terminal_at!);
   } catch {
     observation.status = "stale";
     observation.missing = true;

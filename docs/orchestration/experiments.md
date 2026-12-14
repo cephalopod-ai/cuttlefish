@@ -147,3 +147,43 @@ empty product. Both are deliberate probes of decision risk. The separate
 historical replay observed 240 pairs. Its tools condition made 40 control
 listings and zero treatment listings. Provider cost and cost per verified
 success were unknown throughout. These results support no rollout decision.
+
+## Supervised provider pilot
+
+This protocol is pending live qualification. The offline command never
+dispatches live work. Before starting, obtain an explicit spending and
+subscription allowance. Record an absolute stop time, maximum calls,
+token and charge limits, review and retry limits, the quality target
+and the largest acceptable correctness loss for an efficiency gain.
+Stop on insufficient remaining allowance or unverifiable usage.
+
+1. Freeze a held-out task list, base commits, permitted tools and guidance,
+   acceptance checks, scoring, repeated trials and arm order. Keep scoring
+   inputs separate from worker prompts. Schedule the same tasks for Codex,
+   then Claude, then Gemini where qualified. Preserve each provider's
+   approved transport. Vary one strategy at a time within a deployment.
+2. Keep automatic revisions, empirical allocation changes and automatic
+   fallback off. Run separately supervised interruptions of an implementer
+   and a reviewer in disposable checkouts. Record leases and sessions before
+   and after restart. Require no duplicate dispatch, fresh review and checks,
+   a deliberate retry including a provider change, and inspection of checkout
+   and retained patch bytes. Keep provider changes out of single-build claims.
+3. Record both arms of every assignment, including failed attempts. Pass
+   each pair to [pairedReport](../../packages/cuttlefish/src/orchestration/paired-report.ts)
+   with a shared `frozen` SHA-256 for that task's inputs and oracle, and
+   `pilot` fields `provider`, `modelRevision`, `adapterVersion` and `budgetHash`
+   (SHA-256 of the approved budget). The report rejects identity or budget
+   changes. Keep unknown builds in the assignment ledger outside build
+   comparisons. Use `passed: null` for unresolved observations with unknown
+   outcomes. Use a null second arm for a missing treatment.
+4. Supply total `durationMs`, `inputTokens`, `outputTokens`, `agentTurns`,
+   `humanInterventions` and measured `cost` for each arm across implementation,
+   review and retries. Missing measurements make the corresponding total
+   unknown. Examine `assigned`, `unresolved`, `failed`, `unknown` and
+   `resolutionRate` alongside paired differences, regressions, coverage,
+   human interventions and resource totals. Preserve capacity observations
+   separately. Report unpaired and unqualified assignments explicitly.
+
+Review the uncertainty interval and individual losses before any change.
+Require credible correctness improvement or measured savings within the
+predeclared correctness margin. A paired report cannot change scheduling.

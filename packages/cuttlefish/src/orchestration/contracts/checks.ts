@@ -5,6 +5,7 @@ import os from "node:os";
 import { canonicalSha256 } from "../../shared/canonical-json.js";
 import type { ValidationStepV1 } from "./schema.js";
 import { patchDigest } from "../lane-selection.js";
+import { runIsolatedVitest } from "./isolated-vitest.js";
 import { decodeProfileOutput, parseProfile, profilePassed, type PreparedProvider, type ValidationResult } from "./validation-profiles.js";
 
 // Only a fixed program receives bytes on stdin. No imports, WASI, shell,
@@ -68,8 +69,24 @@ export type CheckObservation = Observation & {
   id: string; spec: string; head: string; patch: string;
   profile: string; profileRevision: string; environment: string; command: string[];
   baseline?: Observation;
+  testChanges?: { introduced: string[]; persistent: string[]; resolved: string[] };
   comparison?: "resolved" | "introduced" | "unchanged" | "inconclusive" | "missing" | "clean";
 };
+
+// Only a complete run of the exact same operator-defined cases can prove
+// that a formerly failing test has actually recovered.
+function compareTests(ids: string[] | undefined, before: Observation, after: Observation) {
+  if (!ids?.length) return;
+  const complete = (o: Observation) => o.status !== "incomplete" && o.tests?.discovered === ids.length
+    && o.tests.executed === ids.length && o.tests.skipped === 0 && o.tests.incomplete === 0
+    && o.tests.passed + o.tests.failed === ids.length && o.failedTests?.length === o.tests.failed
+    && o.tests.failed === new Set(o.failedTests).size && o.failedTests.every(id => ids.includes(id))
+    && (o.status === "passed") === (o.tests.failed === 0);
+  if (!complete(before) || !complete(after)) return;
+  const a = new Set(before.failedTests), b = new Set(after.failedTests);
+  return { introduced: ids.filter(id => !a.has(id) && b.has(id)), persistent: ids.filter(id => a.has(id) && b.has(id)),
+    resolved: ids.filter(id => a.has(id) && !b.has(id)) };
+}
 
 function compare(before: Observation, after: Observation): CheckObservation["comparison"] {
   if (before.status === "incomplete") return "missing";
@@ -94,6 +111,10 @@ export function checkMatches(step: ValidationStepV1, result: CheckObservation, p
     && result.environment === environment(policy.isolation) && canonicalSha256(result.command) === canonicalSha256(step.argv);
   const { provider, profile, digest } = parseProfile(step);
   const { baseline } = result;
+  if (result.testChanges || profile.testIds) {
+    const expected = baseline && compareTests(profile.testIds ?? profile.tests?.map(t => t.id), baseline, result);
+    if (canonicalSha256(result.testChanges ?? null) !== canonicalSha256(expected ?? null)) return false;
+  }
   if (profile.baseline !== !!baseline || (baseline && (baseline.signature !== signature(step.id, baseline)
     || result.comparison !== compare(baseline, result) || (baseline.status === "passed" && !profilePassed(profile, baseline))))) return false;
   return result.profileRevision === provider.revision && result.profile === provider.id
@@ -134,7 +155,7 @@ async function observeStep(dir: string, git: Git, step: ValidationStepV1, signal
       : exit === 1 && diagnostic ? "failed" : "incomplete" };
   }
   const { profile } = parseProfile(step);
-  if (!prepared) return incomplete("unsupported", "Qualified validation provider or isolation unavailable");
+  if (!prepared && !profile.image) return incomplete("unsupported", "Qualified validation provider or isolation unavailable");
   for (const input of profile.protectedFiles) {
     try {
       if (patchDigest(readBlob(git, input.path, base)) === input.sha256) continue;
@@ -150,8 +171,10 @@ async function observeStep(dir: string, git: Git, step: ValidationStepV1, signal
     total += bytes.length;
     if (total > 4 << 20) return incomplete("blocked", "Profile input exceeds 4 MiB", file);
     fileHashes.set(file, patchDigest(bytes));
-    files.push({ path: file, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) });
+    files.push({ path: file, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: !!profile.image }).decode(bytes) });
   }
+  if (profile.image) return runIsolatedVitest(dir, profile, files, deadline, signal);
+  if (!prepared) return incomplete("unsupported", "Validation unavailable");
   const child = await observe(dir, prepared.flags, prepared.program, { profile, files, library: prepared.library }, deadline, signal);
   if (child.reason) return child.reason;
   try {
@@ -161,7 +184,7 @@ async function observeStep(dir: string, git: Git, step: ValidationStepV1, signal
 }
 
 // Reconstruct the patch in a private Git index. Read regular blobs only,
-// avoiding checkout filters, symlinks and even temporary execution of test code.
+// avoiding checkout filters, symlinks and execution of project code on the host.
 export async function checkPatch(cwd: string, head: string, patch: Buffer, steps: ValidationStepV1[], signal: AbortSignal) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cf-validation-"));
   const git: Git = (args, input) => execFileSync("git", ["-c", "core.hooksPath=" + os.devNull,
@@ -198,12 +221,14 @@ export async function checkPatch(cwd: string, head: string, patch: Buffer, steps
       };
       const baseline = selected?.profile.baseline ? await run(frozen) : undefined;
       const candidate = await run();
+      const ids = selected?.profile.testIds ?? selected?.profile.tests?.map(t => t.id);
+      const testChanges = baseline && compareTests(ids, baseline, candidate);
       results.push({ ...candidate, id: step.id, spec: canonicalSha256(step), patch: hash, head: frozen,
         startedAt: new Date(start).toISOString(), durationMs: Date.now() - start,
         profile: selected?.provider.id ?? step.argv[0], profileRevision: selected?.provider.revision ?? policy.program,
         environment: environment(selected?.provider.isolation ?? policy.isolation),
         command: selected ? ["profile-v1", selected.provider.id, selected.digest] : step.argv,
-        ...(baseline ? { baseline, comparison: compare(baseline, candidate) } : {}) });
+        ...(baseline ? { baseline, testChanges, comparison: compare(baseline, candidate) } : {}) });
       fs.rmSync(temp, { recursive: true, force: true });
       if (signal.aborted) break;
     }

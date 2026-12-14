@@ -60,6 +60,15 @@ describe("approved project validation", () => {
       fileHash: createHash("sha256").update(fs.readFileSync(path.join(dir, "math.ts"))).digest("hex") });
   }, 25000);
 
+  it("reports persistent, introduced and resolved failures on the same frozen test set", async () => {
+    const tests = [3, -1, 0].map((expected, i) => ({ ...sample.tests[0], id: "test" + i, expected }));
+    const check = step({ baseline: true, tests });
+    const result = await evaluate(check, candidate("export function add(a:number,b:number){return a+b;}\n"));
+    expect(result).toMatchObject({ status: "failed", comparison: "inconclusive",
+      testChanges: { introduced: ["test1"], persistent: ["test2"], resolved: ["test0"] } });
+    expect(checkMatches(check, { ...result, testChanges: { introduced: [], persistent: [], resolved: [] } }, result.patch)).toBe(false);
+  }, 25000);
+
   it("detects regression across two typed modules", async () => {
     const tests = [{ id: "sum", symbol: "sum", args: [2, 1], expected: 1 }];
     const result = await evaluate(step({ category: "integration", baseline: true, files: ["entry.ts", "math.ts"], tests }),
@@ -126,4 +135,67 @@ describe("approved project validation", () => {
       expect(() => assertSupportedCheck(check)).toThrow();
     }
   });
+});
+
+const image = process.env.CUTTLEFISH_VITEST_IMAGE;
+function suite(source: string, testIds = ["addition", "subtraction", "persistent"]) {
+  fs.writeFileSync(path.join(dir, "math.test.ts"), source);
+  git("add", "math.test.ts");
+  git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "trusted tests");
+  return step({ files: ["math.ts", "entry.ts", "math.test.ts"], image: image ?? "sha256:" + "0".repeat(64),
+    tests: undefined, testIds, protectedFiles: [{ path: "math.test.ts", sha256: createHash("sha256").update(source).digest("hex") }] }, "vitest");
+}
+const trusted = `import { test, expect } from "vitest";
+import { sum } from "./entry";
+test("addition", () => expect(sum(2, 1)).toBe(3));
+test("subtraction", () => expect(sum(2, 1)).toBe(1));
+test("persistent", () => expect(sum(2, 1)).toBe(0));
+`;
+
+it("requires a protected suite and refuses unavailable isolation", async () => {
+  const check = suite(trusted);
+  vi.stubEnv("CUTTLEFISH_VITEST_IMAGE", "");
+  expect(await evaluate(check)).toMatchObject({ disposition: "unsupported", status: "incomplete" });
+  const bad = JSON.parse(check.argv[2]);
+  bad.protectedFiles = [];
+  expect(() => assertSupportedCheck({ ...check, argv: ["profile-v1", "vitest", JSON.stringify(bad)] })).toThrow();
+  fs.writeFileSync(path.join(dir, "math.test.ts"), "throw 0");
+  expect(await evaluate(check, git("diff", "HEAD"))).toMatchObject({ disposition: "blocked", file: "math.test.ts" });
+});
+
+describe.runIf(image)("operator-pinned Vitest image", () => {
+  it("executes frozen modules against the protected suite and classifies simultaneous changes", async () => {
+    const check = suite(trusted);
+    check.argv[2] = JSON.stringify({ ...JSON.parse(check.argv[2]), baseline: true });
+    const patch = candidate("export function add(a:number,b:number){return a+b;}\n");
+    candidate("throw 0;");
+    const result = await evaluate(check, patch);
+    expect(result).toMatchObject({ status: "failed", baseline: { status: "failed" },
+      testChanges: { introduced: ["subtraction"], persistent: ["persistent"], resolved: ["addition"] } });
+    expect(checkMatches(check, result, result.patch)).toBe(true);
+  }, 25000);
+
+  it("requires a complete successful run", async () => {
+    const check = suite(trusted.split('test("subtraction"')[0], ["addition"]);
+    const result = await evaluate(check, candidate("export function add(a:number,b:number){return a+b;}\n"));
+    expect(result).toMatchObject({ status: "passed", tests: { executed: 1, failed: 0 } });
+    expect(checkMatches(check, result, result.patch)).toBe(true);
+  }, 15000);
+
+  it("never approves zero tests", async () => {
+    expect(await evaluate(suite("export {};"))).toMatchObject({ status: "incomplete" });
+  }, 15000);
+
+  it("withholds test comparisons for a failed hook even with a known assertion failure", async () => {
+    const check = suite(trusted + 'import { afterAll } from "vitest"; afterAll(() => { throw Error("hook"); });');
+    expect(await evaluate(check)).toMatchObject({ status: "incomplete" });
+  }, 15000);
+
+  it("cancels a running suite", async () => {
+    const control = new AbortController();
+    const check = suite('import { test } from "vitest"; test("pending", () => new Promise(() => {}));', ["pending"]);
+    const result = checkPatch(dir, "HEAD", Buffer.alloc(0), [check], control.signal);
+    setTimeout(() => control.abort(), 1000);
+    expect(await result).toMatchObject([{ disposition: "cancelled", status: "incomplete" }]);
+  }, 15000);
 });

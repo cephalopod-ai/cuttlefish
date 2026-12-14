@@ -379,13 +379,14 @@ export class OrchestrationRuntime {
     return this.config.workers.map((worker) => ({ ...worker }));
   }
 
-  subscriptionHeadroom(workerId: string) {
+  subscriptionCapacity(workerId: string) {
     const snapshot = this.shadowHeadroom;
     if (!snapshot || Date.now() - snapshot.at > 60_000 || snapshot.at > Date.now()) return null;
     const status = snapshot.result.observed?.get(workerId);
     const remaining = status?.remainingPercent;
     return status?.source === "live" && !status.stale && !status.estimated && remaining != null && remaining >= 0 && remaining <= 100
-      ? remaining : null;
+      ? { remaining, reset: status.resetsAt && status.resetsAt > 0 && status.resetsAt <= 8640000000000
+        ? new Date(status.resetsAt * 1000).toISOString() : null } : null;
   }
 
   /** Reuse the admission observation. Shadow routing must not probe a provider or expire a hold. */

@@ -101,6 +101,7 @@ export interface ValidationCheck {
   line?: number
   testId?: string
   comparison?: string
+  testChanges?: { introduced: string[]; persistent: string[]; resolved: string[] }
   baseline?: { status: string }
 }
 
@@ -190,6 +191,8 @@ export interface TelemetryBucket {
   rateLimitEvents?: number
   rateLimitSamples?: number
   peakContextTokens?: number | null
+  unknownBilling?: number
+  latestCapacityResetAt?: string | null
   latestSubscriptionUtilization?: number | null
   latestSubscriptionHeadroom?: number | null
   latestResetAt?: string | null

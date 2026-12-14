@@ -5,6 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import { canonicalSha256 } from "../../shared/canonical-json.js";
 import type { ValidationStepV1 } from "./schema.js";
+import { vitestRevision } from "./isolated-vitest.js";
 import { projectChecker } from "./typescript-project.js";
 
 export const validationPath = z.string().max(512).regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:\/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$/);
@@ -19,6 +20,8 @@ const categories = ["compile", "typecheck", "unit", "integration", "lint", "form
 const profileSchema = z.object({
   category: z.enum(categories),
   files: z.array(validationPath).min(1).max(32),
+  image: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
+  testIds: z.array(z.string().min(1).max(128).regex(/^[a-zA-Z0-9 _.-]+$/)).min(1).max(64).optional(),
   tests: z.array(testCase).max(64).optional(),
   protectedFiles: z.array(z.object({ path: validationPath, sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).max(16).default([]),
   baseline: z.boolean().default(false),
@@ -80,6 +83,7 @@ const typescript: ValidationProviderV1 = {
 // capability requests representable, without delegating to a local shell.
 export const validationProviders: readonly ValidationProviderV1[] = [
   typescript,
+  { id: "vitest", revision: vitestRevision, isolation: "linux-container-v1", categories: ["unit", "regression", "integration", "acceptance"] },
   ...["pytest", "cargo", "swiftpm", "xcode"].map(id => ({
     id, revision: "unqualified-v1", isolation: "external-sandbox-required", categories,
   })),
@@ -91,7 +95,14 @@ export function parseProfile(step: ValidationStepV1) {
   let profile: ValidationProfileV1;
   try { profile = profileSchema.parse(JSON.parse(step.argv[2])); }
   catch { throw Error("Invalid validation profile"); }
-  const ids = profile.tests?.map(t => t.id) ?? [];
+  const ids = profile.testIds ?? profile.tests?.map(t => t.id) ?? [];
+  if (provider.id === "vitest") {
+    const suites = profile.files.filter(f => f.endsWith(".test.ts"));
+    if (!profile.image || !profile.testIds || profile.tests || !suites.length
+      || suites.some(f => !profile.protectedFiles.some(p => p.path === f))
+      || profile.files.some(f => !f.endsWith(".ts") || f.split("/").includes("node_modules")
+        || /(?:^|\/)(?:vite|vitest)\.config\./.test(f))) throw Error("Invalid protected Vitest suite");
+  } else if (profile.image || profile.testIds) throw Error("Unsupported profile settings");
   const needsCases = ["unit", "regression", "integration", "acceptance"].includes(profile.category);
   if (new Set(ids).size !== ids.length || new Set(profile.files).size !== profile.files.length
     || new Set(profile.protectedFiles.map(f => f.path)).size !== profile.protectedFiles.length
@@ -135,7 +146,7 @@ export function decodeProfileOutput(text: string, profile: ValidationProfileV1, 
 export function profilePassed(profile: ValidationProfileV1, result: Partial<ValidationResult>) {
   const { tests } = result;
   return result.disposition === "passed" && result.exit === 0 && result.signal === null && result.diagnostic === "ok"
-    && !result.failedTests?.length && (!profile.tests ? !tests : (!!tests && tests.discovered > 0 && tests.discovered === profile.tests.length
+    && !result.failedTests?.length && (!profile.tests && !profile.testIds ? !tests : (!!tests && tests.discovered > 0 && tests.discovered === (profile.testIds ?? profile.tests)!.length
       && tests.passed === tests.discovered && tests.executed === tests.discovered
       && tests.skipped === 0 && tests.incomplete === 0 && tests.failed === 0));
 }
