@@ -236,10 +236,26 @@ describe("runOrchestrationTask", () => {
       review: { required: true, automaticRevisions: true, maxRevisionPasses: 1,
         independence: "different_family_required", blockingSeverities: ["critical"] } };
     vi.stubEnv("CUTTLEFISH_RUN_CONTRACT_SHA256", canonicalizeRunContract(runContractV1Schema.parse(task)));
-    const runtime = new OrchestrationRuntime({ config: reviewWorktreeConfig(), dbPath: ":memory:", startReaper: false,
+    const dbPath = path.join(tmpHome, "revision.db");
+    const config = reviewWorktreeConfig();
+    // Both implementers can edit isolated worktrees. The read-only reviewer
+    // must remain eligible only for the independent review role on retry.
+    config.workers[1].capabilities = ["code_review"];
+    config.workers.push({ ...config.workers[0], id: "replacement" });
+    const runtime = new OrchestrationRuntime({ config, dbPath, startReaper: false,
       worktreeRoot: path.join(tmpHome, "worktrees"), maxWorktrees: 2 });
     try {
       const first = new RecordingEngine({ severity: "critical", implementation: Buffer.from("wrong") });
+      const hold = runtime.createHold({ managerName: "operator", workerIds: ["replacement"], ttlMs: 60000 });
+      const run = first.run.getMockImplementation()!;
+      first.run.mockImplementation(async opts => {
+        const response = await run(opts);
+        if (opts.prompt.includes("Review-only pass")) {
+          runtime.createHold({ managerName: "operator", workerIds: ["mockImplementer"], ttlMs: 60000 });
+          runtime.cancelHold(hold.holdId);
+        }
+        return response;
+      });
       const second = new RecordingEngine({ severity });
       bindOrchestrationRuntimeHandlers(runtime, makeContext(runtime, second));
       const result = await runOrchestrationTask({ context: makeContext(runtime, first), task });
@@ -247,13 +263,24 @@ describe("runOrchestrationTask", () => {
       await waitFor(() => !runtime.hasActiveWork(), 15000);
       expect(second.prompts).toHaveLength(2);
       expect(second.priorContents).toBe("wrong");
+      const attempts = [...runtime.getStore().contracts.outcomes().values()].sort((a, b) => a.revision - b.revision);
+      expect(attempts.map(a => a.turn?.workerId)).toEqual(["mockImplementer", "replacement"]);
       expect(second.prompts[0]).toContain("Revise the existing changes");
+      expect(second.prompts[0]).toContain("BEGIN UNTRUSTED MESSAGE");
+      expect(second.prompts[0]).toContain("Incorrect output in implemented.txt");
+      expect(second.prompts[1]).toContain("every prior finding");
       expect(second.prompts[1]).not.toMatch(/Revise the existing changes|mock complete/);
       expect(second.prompts[1]).not.toEqual(first.prompts[1]);
       const row = runtime.listLiveContinuations()[0];
       expect(row.retryCount).toBe(1);
       expect(runtime.getStore().contracts.describe(row).verification).toMatchObject({
         revision: 2, status: severity === "low" ? "passed" : "failed" });
+      const Database = (await import("better-sqlite3")).default;
+      const db = new Database(dbPath);
+      try {
+        db.prepare("DELETE FROM run_evidence WHERE stage_id LIKE '%/review' AND contract_id<>?").run(row.task.contractId);
+        expect(runtime.getStore().contracts.describe(row).verification.status).toBe("stale");
+      } finally { db.close(); }
     } finally { vi.unstubAllEnvs(); runtime.close(); }
   }, 30000);
 
@@ -630,7 +657,7 @@ describe("runOrchestrationTask", () => {
       role: "seniorImplementer",
       mode: "single_worker",
       source: "orchestration",
-      cost: 0.001,
+      cost: null, estimated_cost: 0.001, billing_route: "unknown",
       latency_ms: 123,
       tokens: null, context_tokens: 456,
       disposition: "completed",
@@ -1022,7 +1049,13 @@ class RecordingEngine implements Engine {
       fs.writeFileSync(path.join(opts.cwd, "implemented.txt"), this.implementation);
     }
     const patch = /patch set to ([a-f0-9]{64})/.exec(opts.prompt)?.[1];
-    const result = this.severity && patch ? JSON.stringify({ patch, verdict: "approve", findings: [this.severity] }) : "mock complete";
+    const repeat = opts.prompt.includes("every prior finding");
+    const findings = repeat && this.severity === "low" ? [] : this.severity && (this.implementation instanceof Buffer || repeat)
+      ? [{ id: "R1", severity: this.severity, category: "correctness", file: "implemented.txt", startLine: 1, endLine: 1,
+        reason: "Incorrect output in implemented.txt", expectedBehavior: "Write implemented", suggestedCheck: "Verify checked file" }]
+      : [this.severity];
+    const previous = repeat ? [{ id: "R1", status: this.severity === "critical" ? "unresolved" : "resolved" }] : [];
+    const result = this.severity && patch ? JSON.stringify({ patch, verdict: "approve", findings, previous }) : "mock complete";
     opts.onStream?.({ type: "text", content: result });
     return { sessionId: opts.sessionId ?? "mock-session", model: patch ? "beta-1" : "alpha-1", result, cost: 0.001, durationMs: 123, contextTokens: 456 };
   });

@@ -141,6 +141,29 @@ describe("orchestration telemetry", () => {
     expect(summary.byProvider.other).toBeUndefined();
   });
 
+  it("counts every turn but separates build cohorts and excludes moving or legacy identities", () => {
+    const logPath = path.join(tmpDir, "cohorts.jsonl");
+    for (const [i, revision] of ["sol:latest", "org/snapshot-1", "org/snapshot-2", "legacy"].entries()) {
+      appendOrchestrationTelemetry(record({ session_id: "s" + i, lease_id: "l" + i, resolved_model: "sol:latest",
+        model_revision: revision, billing_route: i === 3 ? undefined : "unknown" }), { logPath });
+    }
+    const summary = summarizeOrchestrationTelemetry(readOrchestrationTelemetry(logPath));
+    expect(summary.totals.count).toBe(4);
+    expect(Object.values(summary.byCohort).map(b => b.count)).toEqual([1, 1]);
+  });
+
+  it("keeps a confirmed metered route on a provider that also offers subscriptions", () => {
+    const logPath = path.join(tmpDir, "billing.jsonl");
+    appendOrchestrationTelemetry(record({ provider: "claude", cost: 0.25, billing_route: "metered",
+      billing_complete: true, requested_model: "sol:latest", model_revision: "snapshot-2",
+      adapter_version: "2", subscription_headroom: 70, capacity_reset_at: "2026-12-15T00:00:00Z" }), { logPath });
+    const read = readOrchestrationTelemetry(logPath);
+    expect(read.records[0]).toMatchObject({ billing_route: "metered", cost: 0.25, estimated_cost: null,
+      requested_model: "sol:latest", model_revision: "snapshot-2", adapter_version: "2" });
+    expect(summarizeOrchestrationTelemetry(read).totals).toMatchObject({ unknownBilling: 0,
+      latestCapacityResetAt: "2026-12-15T00:00:00Z" });
+  });
+
   it("retains reported charges and estimates separately on a subscription round trip", () => {
     const logPath = path.join(tmpDir, "roundtrip.jsonl");
     appendOrchestrationTelemetry(record({ provider: "claude", effective_engine: "claude",

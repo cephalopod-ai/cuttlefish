@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type Database from "better-sqlite3";
+import { rangesMatch } from "./review-findings.js";
 import { patchDigest } from "../lane-selection.js";
 import type { BoundContract } from "./store.js";
 import { readVerification, type Receipt } from "./verification.js";
@@ -15,7 +16,10 @@ export function rejectedPatch(db: Database.Database, prior: BoundContract) {
       AND e.evidence_id=a.attempt_id`).pluck().get(prior.id);
   if (typeof raw !== "string") return;
   const patch = fs.readFileSync((JSON.parse(raw) as Receipt).path);
-  if (patchDigest(patch) === view.patch) return patch;
+  const findings = view.rejectedFindings;
+  if (findings?.length && patchDigest(patch) === view.patch && rangesMatch(patch, findings)) {
+    return { patch, prior: { patch: view.patch, findings } };
+  }
 }
 
 export function revisionPatch(db: Database.Database, bound: BoundContract) {
@@ -30,5 +34,5 @@ export function revisionPatch(db: Database.Database, bound: BoundContract) {
 }
 
 export function requireRevisedPatch(db: Database.Database, bound: BoundContract, patch: Buffer) {
-  if (revisionPatch(db, bound)?.equals(patch)) throw Error("Revision must change the rejected patch");
+  if (revisionPatch(db, bound)?.patch.equals(patch)) throw Error("Revision must change the rejected patch");
 }

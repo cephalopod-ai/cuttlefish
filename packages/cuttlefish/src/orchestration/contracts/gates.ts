@@ -1,3 +1,4 @@
+import { parseReview, type PriorFindings } from "./review-findings.js";
 import { allocatedProvider, independentFamilies } from "../provenance.js";
 import type Database from "better-sqlite3";
 import { z } from "zod";
@@ -7,19 +8,8 @@ import type { OrchestrationRunSession } from "../run-mode.js";
 import type { HumanGateV1, ReviewPolicyV1 } from "./schema.js";
 import { currentHostEvidence, gateManifest, retainedPatchIntact, type Receipt } from "./verification.js";
 
-const reviewSchema = z.object({
-  patch: z.string(),
-  verdict: z.enum(["approve", "reject"]),
-  findings: z.array(z.enum(["critical", "high", "medium", "low"])).max(100),
-}).strict();
-
-export function reviewInstructions(patch: string) {
-  return "Return only JSON with patch set to " + patch
-    + ', verdict "approve" or "reject", and findings as an array of severity strings (critical, high, medium, low).';
-}
-
 export function reviewBlocker(policy: ReviewPolicyV1, worker: OrchestrationRunSession,
-  reviewer: OrchestrationRunSession, patch: string) {
+  reviewer: OrchestrationRunSession, patch: Buffer, prior?: PriorFindings) {
   const a = worker.provenance, b = reviewer.provenance;
   if (!a || !b || !allocatedProvider(a) || !allocatedProvider(b)
     || a.sessionId !== worker.sessionId || b.sessionId !== reviewer.sessionId || a.sessionId === b.sessionId
@@ -31,11 +21,11 @@ export function reviewBlocker(policy: ReviewPolicyV1, worker: OrchestrationRunSe
   const text = getMessages(reviewer.sessionId).reverse().find(m => m.role === "assistant" && !m.partial)?.content;
   if (!text || text.length > 8192) return "Missing structured review";
   try {
-    const result = reviewSchema.parse(JSON.parse(text));
-    if (result.patch !== patch) return "Stale review";
-    b.review = { verdict: result.verdict, findings: result.findings };
-    if (result.verdict !== "approve"
-      || result.findings.some(level => policy.blockingSeverities.includes(level))) return "Review blocked";
+    const result = parseReview(text, patch, prior);
+    if (!result) return "Stale review";
+    b.review = result;
+    if (result.verdict !== "approve" || result.previous?.some(item => item.status === "unresolved")
+      || result.findings.some(level => policy.blockingSeverities.some(severity => severity === level))) return "Review blocked";
   } catch { return "Invalid structured review"; }
 }
 

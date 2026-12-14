@@ -11,6 +11,20 @@ function fixture() {
 }
 
 describe("offline workflow exchange", () => {
+  const vectors = JSON.parse(readFileSync(new URL("./fixtures/workflow-acceptance-v1.json", import.meta.url), "utf8"));
+  it.each(vectors.cases as Array<{ name: string; local?: object; verification?: unknown[];
+    effective: string[]; freshness?: string; matches?: boolean[] }>)("matches portable vector $name", row => {
+    const input = JSON.parse(readFileSync(new URL("./fixtures/" + vectors.envelope, import.meta.url), "utf8"));
+    const report = inspectWorkflow({ ...input, verification: row.verification ?? input.verification },
+      { ...vectors.local, ...row.local });
+    expect(report.instances.map(i => i.id)).toEqual(vectors.expectedOrder);
+    expect(report.instances.map(i => i.effective)).toEqual([[], row.effective, []]);
+    expect(report.executions.map(e => e.provider)).toEqual(vectors.expectedProviders);
+    expect(report.sources[0].freshness).toBe(row.freshness ?? "unknown");
+    expect(report.verification.map(v => v.appliesToExecution)).toEqual(row.matches ?? [true]);
+    expect(report.verification.every(v => !v.trusted)).toBe(true);
+  });
+
   it("retains repeated workflow types in order with distinct targets", () => {
     const { input, policy } = fixture();
     const report = inspectWorkflow(input, policy);

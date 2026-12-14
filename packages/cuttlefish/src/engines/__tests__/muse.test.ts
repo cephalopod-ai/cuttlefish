@@ -266,7 +266,7 @@ describe("Muse MSP engine", () => {
       () => run({ bin: "/explicit/muse", systemPrompt: "Assigned employee", effortLevel: "minimal", onStream: stream, onNativeSessionReady: bind }),
     );
     expect(result).toMatchObject({
-      sessionId: nativeId, result: "Hello 🐙!", transport: "msp", contextTokens: 0, durationMs: 20,
+      sessionId: nativeId, result: "Hello 🐙!", transport: "msp", billingRoute: "subscription", adapterVersion: "1.4.25", contextTokens: 0, durationMs: 20,
       tokenUsage: { inputTokens: 9, outputTokens: 0, reasoningTokens: undefined },
     });
     expect(result.error).toBeUndefined();

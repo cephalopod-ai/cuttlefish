@@ -1,5 +1,5 @@
 import { matchesTurn, measureTasks, type TaskMetrics } from "./contracts/task-metrics.js";
-import { isSubscriptionProvider } from "./provenance.js";
+import { immutableRevision } from "./provenance.js";
 import { parseShadowRecommendation, type ShadowRecommendation } from "./shadow-routing.js";
 import type { PatchOutcomes } from "./contracts/metrics.js";
 import fs from "node:fs";
@@ -34,6 +34,16 @@ export interface OrchestrationRunTelemetryRecord {
   contract_id?: string | null;
   run_id?: string | null;
   model_revision?: string | null;
+  requested_model?: string | null;
+  tool_config_hash?: string | null;
+  skill_config_hash?: string | null;
+  context_policy?: string | null;
+  adapter_version?: string | null;
+  transport?: string | null;
+  effort?: string | null;
+  billing_route?: string;
+  billing_complete?: boolean;
+  capacity_reset_at?: string | null;
   host?: string | null;
   rate_limit_reset_at?: string | null;
   cached_input_tokens?: number | null;
@@ -109,6 +119,7 @@ export interface TelemetryBucket {
   firstSubmissionSuccess: number | null;
   candidateConclusive: number; candidateVerified: number; selected: number;
   contextSamples: number; peakContextTokens: number | null; usagePartial: number;
+  unknownBilling: number; latestCapacityResetAt: string | null;
   latestSubscriptionUtilization: number | null; latestSubscriptionHeadroom: number | null; latestResetAt: string | null;
   count: number;
   dispositions: Record<string, number>;
@@ -240,11 +251,15 @@ export function summarizeOrchestrationTelemetry(read: TelemetryReadResult, outco
     // in full to either an initially requested or a final provider.
     const provider = (record.provider_transitions ?? 0) > 0 ? "mixed" : record.effective_engine ?? record.provider;
     const cohort = [record.role, record.task_class, provider,
-      record.resolved_model, record.model_revision, record.host, record.strategy ?? record.mode, outcome?.repository, outcome?.policy]
-      .map(value => value && /^[a-zA-Z0-9_.:-]{1,96}$/.test(value) ? value : "unknown").join(" / ");
+      record.requested_model, record.resolved_model, record.model_revision, record.host, record.adapter_version,
+      record.transport, record.effort, record.context_policy, record.tool_config_hash, record.skill_config_hash, record.billing_route, record.strategy ?? record.mode, outcome?.repository, outcome?.comparison ?? outcome?.policy]
+      .map(value => value && /^[a-zA-Z0-9_.:/@+-]{1,160}$/.test(value) ? value : "unknown").join(" / ");
     const groups = [summary.totals];
     for (const [group, name] of [[summary.byProvider, provider], [summary.byFamily, provider === record.provider ? record.family : "unknown"],
       [summary.byRole, record.role], [summary.byWorker, record.worker_id], [summary.byCohort, cohort]] as const) {
+      // Provider and worker totals include every observation. Only build
+      // cohorts require a separately reported immutable deployment.
+      if (group === summary.byCohort && (provider === "mixed" || !immutableRevision(record.model_revision))) continue;
       const label = Object.hasOwn(group, name) || !(name in group) ? name : "unknown";
       groups.push(group[label] ??= emptyBucket());
     }
@@ -352,9 +367,15 @@ export function sanitizeTelemetryRecord(raw: unknown): OrchestrationRunTelemetry
   const occupancy = coordinator.startsWith("ticket-dispatch:") && value.input_tokens == null && value.output_tokens == null;
   // A mixed trace accounts for each segment separately. Normalizing it
   // again would discard API charges when it returns to a subscription.
+  const route = nullableString(value, "billing_route") ?? "unknown";
+  if (!["unknown", "local", "subscription", "metered", "mixed"].includes(route)) throw Error("Invalid billing route");
+  // Only legacy logs overloaded cost with subscription equivalents. A name
+  // is never evidence for the route or an immutable model snapshot.
+  const legacy = value.billing_route == null;
+  const isSubscriptionProvider = (p: string) => ["claude", "codex", "antigravity", "muse"].includes(p);
   const split = (nullableInteger(value, "provider_transitions") ?? 0) > 0
     && Array.isArray(value.provider_path) && value.provider_path.some(p => typeof p === "string" && !isSubscriptionProvider(p));
-  const subscription = !split && (isSubscriptionProvider(provider) || (!!effective && isSubscriptionProvider(effective)));
+  const subscription = legacy && !split && (isSubscriptionProvider(provider) || (!!effective && isSubscriptionProvider(effective)));
   const cost = nullableNumber(value, "cost");
   const tokens = nullableInteger(value, "tokens");
   return {
@@ -375,7 +396,17 @@ export function sanitizeTelemetryRecord(raw: unknown): OrchestrationRunTelemetry
     estimated_cost: nullableNumber(value, "estimated_cost") ?? (subscription ? cost : null),
     contract_id: nullableString(value, "contract_id"),
     run_id: nullableString(value, "run_id"),
-    model_revision: nullableString(value, "model_revision"),
+    tool_config_hash: nullableString(value, "tool_config_hash"),
+    skill_config_hash: nullableString(value, "skill_config_hash"),
+    context_policy: nullableString(value, "context_policy"),
+    requested_model: nullableString(value, "requested_model"),
+    model_revision: legacy ? null : immutableRevision(nullableString(value, "model_revision")),
+    adapter_version: nullableString(value, "adapter_version"),
+    effort: nullableString(value, "effort"),
+    transport: nullableString(value, "transport"),
+    billing_route: route,
+    billing_complete: nullableBoolean(value, "billing_complete") === true && cost != null,
+    capacity_reset_at: nullableString(value, "capacity_reset_at"),
     host: nullableString(value, "host"),
     rate_limit_reset_at: nullableString(value, "rate_limit_reset_at"),
     cached_input_tokens: nullableInteger(value, "cached_input_tokens"),
@@ -423,9 +454,13 @@ function addToBucket(bucket: TelemetryBucket, record: OrchestrationRunTelemetryR
     bucket.contextSamples++;
     bucket.peakContextTokens = Math.max(bucket.peakContextTokens ?? 0, record.context_tokens);
   }
+  if (!record.billing_route || record.billing_route === "unknown") bucket.unknownBilling++;
   if (record.usage_partial) bucket.usagePartial++;
-  if (record.subscription_utilization != null) bucket.latestSubscriptionUtilization = record.subscription_utilization;
-  if (record.subscription_headroom != null) bucket.latestSubscriptionHeadroom = record.subscription_headroom;
+  if (record.subscription_headroom != null || record.subscription_utilization != null) {
+    bucket.latestSubscriptionHeadroom = record.subscription_headroom ?? null;
+    bucket.latestSubscriptionUtilization = record.subscription_utilization ?? null;
+    bucket.latestCapacityResetAt = record.capacity_reset_at ?? null;
+  }
   if (record.rate_limit_reset_at) bucket.latestResetAt = record.rate_limit_reset_at;
   bucket.count += 1;
   if (record.cost != null) bucket.costSamples++;
@@ -468,6 +503,7 @@ function emptyBucket(): TelemetryBucket {
     providerTransitions: 0, transitionSamples: 0,
     firstSubmissionSuccess: null, candidateConclusive: 0, candidateVerified: 0, selected: 0,
     contextSamples: 0, peakContextTokens: null, usagePartial: 0,
+    unknownBilling: 0, latestCapacityResetAt: null,
     latestSubscriptionUtilization: null, latestSubscriptionHeadroom: null, latestResetAt: null,
     count: 0,
     dispositions: {},

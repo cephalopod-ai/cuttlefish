@@ -153,12 +153,12 @@ export function statusFromInputs(
     for (const w of windows) {
       if (typeof w.usedPercent !== "number") continue;
       const rem = 100 - w.usedPercent;
-      if (rem < worst) { worst = rem; bindingReset = w.resetsAt; }
+      if (rem < worst || (rem === worst && bindingReset === undefined)) { worst = rem; bindingReset = w.resetsAt; }
     }
     const observed = { engine, source: "live" as const, ...(snapshot?.stale ? { stale: true } : {}) };
     if (worst <= 0) return { ...observed, state: "exhausted", remainingPercent: Math.max(0, worst), resetsAt: bindingReset ?? recordedReset };
     if (worst <= lowPercent) return { ...observed, state: "low", remainingPercent: worst, resetsAt: bindingReset };
-    return { ...observed, state: "ok", remainingPercent: worst };
+    return { ...observed, state: "ok", remainingPercent: worst, resetsAt: bindingReset };
   }
   // No usable live snapshot — fall back to the recorded "rate-limited until" clock.
   if (recordedReset !== undefined) return { engine, state: "exhausted", resetsAt: recordedReset, source: "recorded" };

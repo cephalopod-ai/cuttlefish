@@ -10,6 +10,8 @@ export function CheckDetail({ check, lane }: { check: ValidationCheck; lane?: st
       {check.file && ` · ${check.file}${check.line ? ":" + check.line : ""}`}
       {check.testId && ` · ${check.testId}`}
       {check.comparison && ` · baseline ${check.baseline?.status ?? "unknown"} (${check.comparison})`}
+      {Object.entries(check.testChanges ?? {}).map(([kind, ids]) =>
+        ids.length > 0 && <div key={kind}>{kind} · {ids.join(", ")}</div>)}
       {check.diagnostic && ` · ${check.diagnostic}`}
       {tests && <div>{tests.discovered} discovered, {tests.executed} executed, {tests.passed} passed, {tests.failed} failed, {tests.skipped} skipped, {tests.incomplete} incomplete</div>}
     </div>
@@ -113,6 +115,8 @@ export function Resources({ bucket: b }: { bucket: TelemetryBucket }) {
         "Latest headroom (%)": b.latestSubscriptionHeadroom,
         "Rate-limit events": observed(b.rateLimitEvents, b.rateLimitSamples),
         "Latest reset": b.latestResetAt,
+        "Capacity reset": b.latestCapacityResetAt,
+        "Turns with unknown billing route": b.unknownBilling,
         "Local compute (ms)": observed(b.localComputeMs, b.computeSamples),
         "Avg latency (ms)": b.avgLatencyMs,
         "End to end (ms)": observed(b.totalEndToEndMs, b.endToEndSamples),

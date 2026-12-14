@@ -10,7 +10,7 @@ function manifest() {
   const built = "../../packages/cuttlefish/dist/src/";
   const sources = ["./adapters.mjs", "./corpus.mjs", "./edits.mjs", "./run.mjs",
     ...["orchestration/exploration", "orchestration/exploration-symbols", "orchestration/interop",
-      "orchestration/shadow-routing", "orchestration/paired-report", "sessions/handoff",
+      "orchestration/shadow-routing", "orchestration/provenance", "orchestration/paired-report", "sessions/handoff",
       "sessions/context-manager/selector", "sessions/context-manager/history",
       "sessions/context-manager/budget"].map(name => built + name + ".js")];
   return {

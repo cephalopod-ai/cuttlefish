@@ -2,7 +2,7 @@ import { allocatedProvider, traceRole, turnUsage, type RoleProvenance } from "./
 import { observeShadowRoute } from "./shadow-observation.js";
 import { registerHandoff, renderHandoff } from "../sessions/handoff.js";
 import { explore, explorationHint, roleRequirement } from "./exploration.js";
-import { reviewInstructions } from "./contracts/gates.js";
+import { reviewInstructions, revisionFeedback } from "./contracts/review-findings.js";
 import { patchDigest } from "./lane-selection.js";
 import { parseAdmission } from "./contracts/admission.js";
 import type { ContractAttempt } from "./contracts/attempt.js";
@@ -272,7 +272,7 @@ export async function runAllocatedOrchestrationTask(opts: RunAllocatedOrchestrat
           reviewPolicy: reviewPolicyByRole.get(lease.role),
           prompt: promptForRole(opts.task.prompt, lease.role, role)
             + (attempt && workspace.mode === "review_bundle" && implementationWorkspace?.frozenPatch
-              ? "\n" + reviewInstructions(patchDigest(implementationWorkspace.frozenPatch)) : ""),
+              ? "\n" + reviewInstructions(patchDigest(implementationWorkspace.frozenPatch), attempt.priorFindings) : ""),
           title: opts.task.title,
           model: opts.task.model,
           effortLevel: opts.task.effortLevel,
@@ -431,8 +431,8 @@ export async function runOrchestrationLeaseTurn(opts: {
     ? explorationHint(opts.workspace.cwd, opts.prompt, role,
         engine.executionCapabilities?.readOnly === true && opts.worker.tools.includes("filesystem"), diagnostics)
     : "";
-  const revision = opts.contract?.revises && opts.workspace.mode === "implementation_worktree"
-    ? "\nThe previous patch was rejected in review. Revise the existing changes for a fresh independent review." : "";
+  const revision = opts.attempt?.priorFindings && opts.workspace.mode === "implementation_worktree"
+    ? revisionFeedback(opts.attempt.priorFindings) : "";
   const prompt = (retry ? renderHandoff({ prompt: opts.prompt, messages: [], evidence: retry,
     interruption: "Prior attempt failed validation" }) : opts.prompt) + revision + hint;
   const sessionKey = `orchestration:${opts.lease.taskId}:${opts.lease.role}:${opts.lease.leaseId}`;
@@ -494,7 +494,7 @@ export async function runOrchestrationLeaseTurn(opts: {
   });
   const trace = traceRole(opts.worker, runtime.config.workers, session.id, opts.lease.role, opts.model);
   telemetryContext.observeEngineTurn = trace.observe;
-  const headroom = runtime.subscriptionHeadroom(opts.worker.id);
+  const capacity = runtime.subscriptionCapacity(opts.worker.id);
   const shadow = observeShadowRoute({ context: opts.context, lease: opts.lease, worker: opts.worker,
     bound: opts.contract, model: opts.model });
   let stop: (() => void) | undefined;
@@ -549,7 +549,7 @@ export async function runOrchestrationLeaseTurn(opts: {
       error: completed?.lastError ?? outcomeError ?? completion?.error ?? dispatchError ?? null,
       provenance: trace.record,
       contract: opts.contract,
-      shadow, headroom,
+      shadow, headroom: capacity?.remaining ?? null, capacityReset: capacity?.reset ?? null,
       contextTokens: completed?.lastContextTokens ?? null,
       effectiveEngine: completed?.engine ?? opts.worker.provider,
     }));
@@ -615,6 +615,7 @@ function buildRunTelemetry(opts: {
   contract?: import("./contracts/store.js").BoundContract;
   shadow?: import("./shadow-routing.js").ShadowRecommendation;
   headroom: number | null;
+  capacityReset: string | null;
   contextTokens: number | null;
   effectiveEngine: string;
   taskClass?: string;
@@ -635,6 +636,7 @@ function buildRunTelemetry(opts: {
     source: opts.source,
     ...turnUsage(opts.provenance),
     subscription_headroom: opts.headroom,
+    capacity_reset_at: opts.capacityReset,
     subscription_utilization: opts.headroom == null ? null : 100 - opts.headroom,
     contract_id: opts.contract?.id ?? null,
     run_id: opts.contract?.runId ?? null,

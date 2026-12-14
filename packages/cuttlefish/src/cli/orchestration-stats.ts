@@ -49,6 +49,7 @@ export function formatTelemetrySummary(summary: OrchestrationTelemetrySummary): 
     `Peak context (tokens) ${b.peakContextTokens ?? "unknown"} · Agent turns ${observed(b.agentTurns, b.turnSamples)} · Tool calls ${observed(b.toolCalls, b.toolSamples)}`,
     `Auxiliary calls ${observed(b.auxiliaryCalls, b.auxiliarySamples)} · Provider transitions ${observed(b.providerTransitions, b.transitionSamples)}`,
     `Latest subscription utilization (%) ${b.latestSubscriptionUtilization ?? "unknown"} · Headroom (%) ${b.latestSubscriptionHeadroom ?? "unknown"}`,
+    `Capacity reset ${b.latestCapacityResetAt ?? "unknown"} · Turns with unknown billing route ${b.unknownBilling}`,
     `Rate-limit events ${observed(b.rateLimitEvents, b.rateLimitSamples)} · Latest reset ${b.latestResetAt ?? "unknown"}`,
     `Local compute (ms) ${observed(b.localComputeMs, b.computeSamples)} · Average latency (ms) ${b.avgLatencyMs ?? "unknown"} · End to end (ms) ${observed(b.totalEndToEndMs, b.endToEndSamples)}`,
     `Review blockers ${b.reviewBlockers} · Regressions ${observed(b.regressions, b.regressionSamples)}`,

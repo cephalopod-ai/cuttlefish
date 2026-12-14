@@ -52,7 +52,7 @@ describe("admission-based task metrics", () => {
     const records = turns.map((t, i) => sanitizeTelemetryRecord({ task_id: "t", coordinator_id: "c", session_id: t.sessionId,
       worker_id: t.workerId, lease_id: t.leaseId, provider: "mock", family: "local", mode: "single_worker_with_review",
       contract_id: t.contractId, run_id: "run", role: i === 1 ? "reviewer" : "implementer", source: "mock", cost: i + 1,
-      estimated_cost: 100, regressions: i === 2 ? null : 1, disposition: "completed", timestamp: cutoff }));
+      billing_route: "metered", billing_complete: true, estimated_cost: 100, regressions: i === 2 ? null : 1, disposition: "completed", timestamp: cutoff }));
     const cohort: TaskCohort = { page, tasks: [{ admittedAt: 0, truncated: false, revisions: [
       revision("failed", { turns: turns.slice(0, 2), reviewerFindings: 2 }),
       revision("passed", { turns: [turns[2]], verifiedSession: "retry", decision: "approve" }),
@@ -65,6 +65,7 @@ describe("admission-based task metrics", () => {
       recoveryRate: 1, reworked: 1, revisions: 1, regressionRate: 1, humanInterventionRate: 1,
       reviewerFindings: 2, validationMs: 30, expectedTurns: 3, joinedTurns: 3, costPerVerifiedTask: 6 });
     expect(summary.totals).toMatchObject({ count: 3, totalCost: 6, estimatedCost: 300, firstPassResolution: 0 });
+    expect(measureTasks(cohort, records.map(t => ({ ...t, billing_complete: false }))).costPerVerifiedTask).toBeNull();
     expect(measureTasks(cohort, records.slice(1))).toMatchObject({ missingTurns: 1, costPerVerifiedTask: null, page: { partial: true } });
     expect(measureTasks(cohort, records.map(t => ({ ...t, cost: null })))).toMatchObject({ measuredCost: null, costPerVerifiedTask: null });
     expect(measureTasks(cohort, records.map(t => ({ ...t, lease_id: "other" })))).toMatchObject({ joinedTurns: 0 });

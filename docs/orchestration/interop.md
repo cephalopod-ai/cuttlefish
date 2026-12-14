@@ -33,3 +33,17 @@ pnpm --filter cuttlefish-cli exec vitest run src/orchestration/__tests__/interop
 ```
 
 The [fixture tests](../../packages/cuttlefish/src/orchestration/__tests__/interop.test.ts) vary the example to exercise audit, repair and repeat audit, denied mutation, changed or missing shared guidance, stale and partial results, recurrent diagnostics, provider interruption and a completed worker with failed validation and no independent reviewer. Peers can implement equivalent offline checks against the JSON example.
+
+## Portable acceptance cases
+
+Copy [workflow-v1.json](../../packages/cuttlefish/src/orchestration/__tests__/fixtures/workflow-v1.json)
+and [workflow-acceptance-v1.json](../../packages/cuttlefish/src/orchestration/__tests__/fixtures/workflow-acceptance-v1.json)
+together. The second file specifies the input envelope, local policy and
+seven independent cases. For each case start with a fresh envelope, replace
+`verification` if supplied and shallowly overlay the case's `local` fields
+on the default local policy. Preserve `expectedOrder` and `expectedProviders`.
+Only the middle instance receives the case's `effective` list. Compare
+the first source to `freshness` (default `unknown`) and the ordered
+`appliesToExecution` flags to `matches` (default `[true]`). Even a matching
+imported pass remains untrusted. The command above checks the Cuttlefish
+reader. Gosling and Agent Skills still need independent reader results.

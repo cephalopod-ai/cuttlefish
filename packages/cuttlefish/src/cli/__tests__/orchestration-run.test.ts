@@ -140,6 +140,7 @@ describe("cuttlefish run orchestration client", () => {
         { id: "unit", profile: "typescript", status: "failed", diagnostic: "mismatch", file: "math.ts", line: 5, testId: "sum",
           baseline: { status: "passed" }, comparison: "introduced",
           tests: { discovered: 2, executed: 1, passed: 0, failed: 1, skipped: 1, incomplete: 0 } },
+        { id: "regression", status: "failed", testChanges: { introduced: ["div"], persistent: ["mul"], resolved: ["sub"] } },
         { id: "integration", status: "incomplete", disposition: "unsupported", diagnostic: "isolation unavailable" },
       ] },
       errorSummary: "answer failed", sessions: [{ patchPath: "retained.diff" }],
@@ -150,6 +151,7 @@ describe("cuttlefish run orchestration client", () => {
     expect(text).toContain("Execution completed · Verification failed");
     expect(text).toContain("math.ts:5 · sum · baseline passed (introduced)");
     expect(text).toContain("2 discovered, 1 executed, 0 passed, 1 failed, 1 skipped, 0 incomplete");
+    expect(text).toContain("introduced div · persistent mul · resolved sub");
     expect(text).toContain("integration · unsupported · isolation unavailable");
     expect(String(logSpy.mock.calls[0][0])).toContain("retained.diff");
   });

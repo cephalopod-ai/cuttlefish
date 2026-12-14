@@ -60,7 +60,7 @@ export function measureTasks(cohort: TaskCohort, turns: Iterable<OrchestrationRu
   let humanInterventions = 0, reviewerFindings = 0, reviewSamples = 0, regressed = 0, regressionSamples = 0;
   let timeToPatchMs = 0, patchSamples = 0, timeToVerifiedMs = 0, verifiedSamples = 0, validationTotal = 0, validationSamples = 0;
   let retryProviderChanges = 0, retryProviderComparisons = 0;
-  let expectedTurns = 0, joinedTurns = 0, costSamples = 0, measuredCost = 0, incompleteTasks = 0;
+  let incompleteBills = 0, expectedTurns = 0, joinedTurns = 0, costSamples = 0, measuredCost = 0, incompleteTasks = 0;
   const decisions: Record<string, number> = {};
   for (const task of cohort.tasks) {
     const history = task.revisions;
@@ -135,6 +135,7 @@ export function measureTasks(cohort: TaskCohort, turns: Iterable<OrchestrationRu
         if (!turn || !matchesTurn(expected, turn)) continue;
         claimed.add(id);
         joinedTurns++;
+        if (turn.billing_complete === false) incompleteBills++;
         if (turn.cost != null) { measuredCost += turn.cost; costSamples++; }
         // Only a later observation of this accepted implementation qualifies.
         // Reviewer notes and candidate-vs-base failures are different metrics.
@@ -168,7 +169,7 @@ export function measureTasks(cohort: TaskCohort, turns: Iterable<OrchestrationRu
     humanInterventionRate: ratio(humanInterventions, eligible),
     avgTimeToPatchMs: ratio(timeToPatchMs, patchSamples), avgTimeToVerifiedMs: ratio(timeToVerifiedMs, verifiedSamples),
     costPerVerifiedTask: !cohort.page.budgetLimited && !incompleteTasks && !missingEvidence && !stale && !expiredEvidence
-      && costSamples && costSamples === expectedTurns ? ratio(measuredCost, eventualResolved) : null,
+      && !incompleteBills && costSamples && costSamples === expectedTurns ? ratio(measuredCost, eventualResolved) : null,
   };
 }
 

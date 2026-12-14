@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { immutableRevision } from "./provenance.js";
+import { canonicalSha256 } from "../shared/canonical-json.js";
 
 // Profiles are intentionally observational. The scheduler never consumes their scores.
 export interface ShadowCandidate {
@@ -6,6 +8,7 @@ export interface ShadowCandidate {
   provider: string;
   model: string;
   modelRevision?: string;
+  adapterVersion?: string;
   host: string;
   eligible: boolean;
   subscription?: boolean;
@@ -26,6 +29,17 @@ export interface ShadowSample extends Cohort, Omit<ShadowCandidate, "eligible"> 
   revision: number;
   at: number;
   passed: boolean;
+  submitted?: boolean;
+  verified?: boolean;
+  uncertain?: boolean;
+  incomparable?: boolean;
+  configuration?: string;
+  cancelled?: boolean;
+  blocked?: boolean;
+  interrupted?: boolean;
+  executionFailed?: boolean;
+  externalFailure?: boolean;
+  tokens?: number | null;
   rework?: boolean;
   latencyMs: number | null;
   cost: number | null;
@@ -42,14 +56,25 @@ const sparse = "Insufficient recent, comparable verified tasks";
 const unavailable = "No qualified alternative with current resource and model evidence";
 const conflicting = "Conflicting outcomes for the same task revision";
 const unchanged = "No clear advantage over the selected worker";
+const biased = "Assignment resolution and conditional verification disagree";
+const incomplete = "Incomplete or incomparable assignment evidence";
 const quality = "Stronger verified success evidence without more rework";
 const economy = "Lower observed cost with equally reliable verification and no added delay";
 const capacity = "More subscription capacity before reset with equally reliable verification";
 const rate = z.number().min(0).max(1).nullable();
 const id = z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/);
+const count = z.number().int().nonnegative();
+const profileSchema = z.object({
+  workerId: id, samples: count, assignments: count, submitted: count, noPatch: count, executionFailed: count,
+  assignmentResolution: rate, externalFailure: count, implementationTokens: z.number().nonnegative().nullable(),
+  cancelled: count, blocked: count, interrupted: count, unknown: count, coverage: rate, submissionRate: rate,
+  conditionalPassRate: rate, firstAttemptResolution: rate, eventualResolution: rate, passRate: rate,
+  reworkRate: rate, meanCost: z.number().finite().nonnegative().nullable(), latencyMs: z.number().finite().nonnegative().nullable(),
+}).strict();
 const recommendation = z.object({
   actual: id, recommended: id,
-  reason: z.enum([sparse, unavailable, conflicting, unchanged, quality, economy, capacity]),
+  profiles: z.array(profileSchema).max(128).optional(),
+  reason: z.enum([biased, incomplete, sparse, unavailable, conflicting, unchanged, quality, economy, capacity]),
   confidence: z.enum(["insufficient", "limited", "moderate"]),
   compared: z.number().int().nonnegative(),
   samples: z.number().int().nonnegative(),
@@ -74,30 +99,44 @@ function mean(values: (number | null)[]): number | null {
   return values.reduce<number>((sum, x) => sum + x!, 0) / values.length;
 }
 
-// One terminal observation per underlying task. Revisions never increase n.
+// Use each worker’s first assignment per task for ranking and retain all retries for recovery and cost.
 // Only use resource measurements for which every observation is known.
 export function capabilityProfile(input: ShadowInput, candidate: ShadowCandidate) {
-  const tasks = new Map<string, ShadowSample>();
+  const tasks = new Map<string, ShadowSample[]>();
   const revisions = new Map<string, ShadowSample>();
   for (const sample of input.samples) {
     if (sample.workerId !== candidate.workerId || sample.provider !== candidate.provider
       || sample.model !== candidate.model || sample.modelRevision !== candidate.modelRevision
-      || sample.host !== candidate.host || sample.taskClass !== input.taskClass || sample.role !== input.role
+      || sample.adapterVersion !== candidate.adapterVersion || sample.host !== candidate.host || sample.taskClass !== input.taskClass || sample.role !== input.role
       || sample.repository !== input.repository || sample.policy !== input.policy
       || !sample.taskId || !Number.isSafeInteger(sample.revision) || sample.revision < 1
       || !Number.isFinite(sample.at) || sample.at > input.now || input.now - sample.at > SHADOW_AGE_MS) continue;
     const key = JSON.stringify([sample.taskId, sample.revision]);
     const prior = revisions.get(key);
-    if (prior && (prior.passed !== sample.passed || prior.cost !== sample.cost
-      || prior.rework !== sample.rework || prior.latencyMs !== sample.latencyMs)) return;
+    if (prior) {
+      if (canonicalSha256(prior) !== canonicalSha256(sample)) return;
+      continue;
+    }
     revisions.set(key, sample);
-    if ((tasks.get(sample.taskId)?.revision ?? 0) < sample.revision) tasks.set(sample.taskId, sample);
+    const history = tasks.get(sample.taskId) ?? [];
+    history.push(sample);
+    tasks.set(sample.taskId, history);
   }
 
-  const rows = [...tasks.values()];
+  const histories = [...tasks.values()].map(rows => rows.sort((a, b) => a.revision - b.revision));
+  const rows = histories.map(history => history[0]);
+  const attempts = [...revisions.values()];
   const samples = rows.length;
-  const passRate = mean(rows.map(s => Number(s.passed)));
-  const reworkRate = mean(rows.map(s => Number(s.rework ?? s.revision > 1)));
+  const submitted = attempts.filter(s => s.submitted !== false);
+  const uncertain = (s: ShadowSample) => s.uncertain || s.cancelled || s.blocked || s.interrupted || s.externalFailure;
+  const unknown = attempts.filter(uncertain).length;
+  const solved = (s: ShadowSample) => s.passed && s.submitted !== false && !s.executionFailed && !uncertain(s);
+  const passRate = mean(rows.map(s => Number(solved(s))));
+  const reworkRate = mean(histories.map(h => Number(h.length > 1 || !!h[0].rework || h[0].revision > 1)));
+  const sum = (history: ShadowSample[], field: "cost" | "latencyMs") => {
+    const average = mean(history.map(s => s[field]));
+    return average == null ? null : average * history.length;
+  };
   // Wilson score bounds, used as a conservative separation heuristic.
   // Observational samples aren't randomized trials or proof of superiority.
   const z = 1.96;
@@ -105,9 +144,25 @@ export function capabilityProfile(input: ShadowInput, candidate: ShadowCandidate
   const center = (samples * p + z * z / 2) / (samples + z * z);
   const margin = z * Math.sqrt(samples * p * (1 - p) + z * z / 4) / (samples + z * z);
   return {
-    candidate, lower: center - margin, upper: center + margin,
+    incomparable: !immutableRevision(candidate.modelRevision)
+      || attempts.some(s => s.incomparable) || new Set(attempts.map(s => s.configuration)).size > 1,
+    candidate: { ...candidate, subscription: candidate.subscription ?? (attempts.length > 0 && attempts.every(s => s.subscription)) },
+    lower: center - margin, upper: center + margin,
     metrics: { samples, passRate, reworkRate,
-      meanCost: mean(rows.map(s => s.cost)), latencyMs: mean(rows.map(s => s.latencyMs)) },
+      meanCost: mean(histories.map(h => sum(h, "cost"))), latencyMs: mean(histories.map(h => sum(h, "latencyMs"))) },
+    detail: {
+      workerId: candidate.workerId, assignments: attempts.length, submitted: submitted.length, noPatch: attempts.length - submitted.length,
+      submissionRate: attempts.length ? submitted.length / attempts.length : null, unknown,
+      assignmentResolution: mean(attempts.map(s => Number(solved(s)))),
+      externalFailure: attempts.filter(s => s.externalFailure).length,
+      implementationTokens: attempts.length && attempts.every(s => s.tokens != null)
+        ? attempts.reduce((sum, s) => sum + s.tokens!, 0) : null,
+      coverage: attempts.length ? 1 - unknown / attempts.length : null,
+      conditionalPassRate: mean(submitted.map(s => Number(s.verified ?? s.passed))),
+      firstAttemptResolution: passRate, eventualResolution: mean(histories.map(h => Number(h.some(solved)))),
+      executionFailed: attempts.filter(s => s.executionFailed).length, cancelled: attempts.filter(s => s.cancelled).length,
+      interrupted: attempts.filter(s => s.interrupted).length, blocked: attempts.filter(s => s.blocked).length,
+    },
   };
 }
 
@@ -141,6 +196,7 @@ export function recommendShadowRoute(input: ShadowInput): ShadowRecommendation {
   const compared = profiles.filter(p => p && p.metrics.samples >= MIN_TASKS).length;
   const result = (reason: ShadowRecommendation["reason"], profile = current,
     confidence: ShadowRecommendation["confidence"] = "insufficient"): ShadowRecommendation => ({
+    profiles: profiles.flatMap(p => p ? [{ ...p.metrics, ...p.detail }] : []),
     actual, recommended: profile?.candidate.workerId ?? actual, reason, confidence, compared,
     ...(profile?.metrics ?? { samples: 0, passRate: null, reworkRate: null, meanCost: null, latencyMs: null }),
   });
@@ -148,6 +204,16 @@ export function recommendShadowRoute(input: ShadowInput): ShadowRecommendation {
   if (!current || candidates.length < 2) return result(unavailable);
   if (!input.taskClass || !input.role || !input.policy || !input.repository || !Number.isFinite(now)) return result(sparse);
   if (current.metrics.samples < MIN_TASKS || compared < 2) return result(sparse);
+
+  for (const p of profiles) {
+    if (!p || p.metrics.samples < MIN_TASKS) continue;
+    const a = current.detail, b = p.detail;
+    if (current.incomparable || p.incomparable || a.unknown || b.unknown || a.conditionalPassRate == null || b.conditionalPassRate == null) return result(incomplete);
+    const delta = b.firstAttemptResolution! - a.firstAttemptResolution!;
+    const differences = [delta, b.assignmentResolution! - a.assignmentResolution!,
+      b.conditionalPassRate - a.conditionalPassRate, b.eventualResolution! - a.eventualResolution!];
+    if (Math.min(...differences) < 0 && Math.max(...differences) > 0) return result(biased);
+  }
 
   // Preserve the caller's qualification order for equal evidence.
   const alternatives = profiles.flatMap(p => {

@@ -26,6 +26,8 @@ export interface ModelInfo {
   supportsEffort: boolean;
   /** Valid effort levels for THIS model (empty when supportsEffort is false). */
   effortLevels: string[];
+  /** Optional snapshot confirmed by the provider during discovery. */
+  modelRevision?: string;
   /** Context window size in tokens (for the UI context meter). Omit if unknown. */
   contextWindow?: number;
 }

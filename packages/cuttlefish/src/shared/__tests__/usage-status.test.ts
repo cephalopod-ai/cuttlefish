@@ -27,7 +27,8 @@ beforeEach(() => {
 describe("statusFromInputs (actual-usage snapshot)", () => {
   const low = 15;
   it("ok when remaining is healthy", () => {
-    const s = M.statusFromInputs("codex", { lowPercent: low, snapshot: { available: true, windows: [{ usedPercent: 40 }] } });
+    const s = M.statusFromInputs("codex", { lowPercent: low, snapshot: { available: true, windows: [{ usedPercent: 40, resetsAt: inHours(2) }] } });
+    expect(s.resetsAt).toBe(inHours(2));
     expect(s).toMatchObject({ state: "ok", remainingPercent: 60, source: "live" });
   });
   it("low when remaining <= threshold → drives a switch", () => {

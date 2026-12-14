@@ -27,6 +27,7 @@ export class ContractAttempt {
   private role?: { lease: Lease; session: string };
   private implementation?: Receipt;
   private initialDigest?: string;
+  priorFindings?: import("./review-findings.js").PriorFindings;
 
   constructor(private db: Database.Database, private boot: number,
     readonly bound: BoundContract & { runId: string }, private allocation: string) {}
@@ -50,7 +51,9 @@ export class ContractAttempt {
       this.drift = "Source changed since admission";
     }
     this.heartbeat();
-    const initialPatch = contract.review ? revisionPatch(this.db, this.bound) ?? source.patch : source.patch;
+    const revision = contract.review ? revisionPatch(this.db, this.bound) : undefined;
+    const initialPatch = revision?.patch ?? source.patch;
+    this.priorFindings = revision?.prior;
     this.initialDigest = patchDigest(initialPatch);
     if (initialPatch.length) applyPatchToGitWorkspace(handle.path, initialPatch);
     if (!patchWorktree(handle).equals(initialPatch)) throw Error("Cannot reproduce source in isolated worktree");
@@ -132,7 +135,13 @@ export class ContractAttempt {
 
   finishReview(worker: OrchestrationRunSession, reviewer: OrchestrationRunSession, failed: boolean): Verification | undefined {
     const receipt = this.implementation!;
-    const blocker = failed ? "Review execution failed" : reviewBlocker(this.bound.contract.review!, worker, reviewer, receipt.patch);
+    if (!retainedPatchIntact(receipt)) throw Error("Stale review patch");
+    const bytes = fs.readFileSync(receipt.path);
+    if (patchDigest(bytes) !== receipt.patch) throw Error("Stale review patch");
+    if (this.priorFindings && canonicalSha256(revisionPatch(this.db, this.bound)?.prior ?? null) !== canonicalSha256(this.priorFindings)) {
+      throw Error("Prior review evidence changed");
+    }
+    const blocker = failed ? "Review execution failed" : reviewBlocker(this.bound.contract.review!, worker, reviewer, bytes, this.priorFindings);
     this.db.transaction(() => {
       this.finish({ ...receipt, attempt: this.attempt, stage: this.stage, session: reviewer.sessionId,
         provenance: reviewer.provenance, execution: failed ? "failed" : undefined, reason: blocker }, !blocker);
