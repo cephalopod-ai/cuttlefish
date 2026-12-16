@@ -44,7 +44,7 @@ import { wrapScreenedUntrustedMessage } from "../sessions/untrusted-input.js";
 import { initStt } from "../stt/stt.js";
 import { shutdownTalkTts } from "../talk/tts-stream.js";
 import { loadJobs } from "../cron/jobs.js";
-import { reloadScheduler, startScheduler, stopScheduler } from "../cron/scheduler.js";
+import { reloadScheduler, setSchedulerConfig, startScheduler, stopScheduler } from "../cron/scheduler.js";
 import { maybeAutoDispatchNext, startBoardWorker } from "./board-worker.js";
 import { startStuckTicketWatchdog } from "./stuck-ticket-watchdog.js";
 import { logBoardSummary } from "./board-service.js";
@@ -79,6 +79,7 @@ import { handleApiRequest, resumePendingWebQueueItems, type ApiContext } from ".
 import { dispatchSessionNotification, dispatchPendingWebQueueHeadForSessionKey } from "./api/session-dispatch.js";
 import { startConfiguredConnectors } from "./server/connectors.js";
 import { createGatewayCleanup, type GatewayCleanup } from "./server/cleanup.js";
+import { resetGatewayShutdown } from "./shutdown-state.js";
 import { createSleepGuard } from "./sleep-guard.js";
 import { serveStatic, isAllowedCorsOrigin } from "./server/http-static.js";
 import { bindOrchestrationRuntimeHandlers } from "./server/orchestration.js";
@@ -113,6 +114,7 @@ function configuredConnectorNames(config: CuttlefishConfig): string[] {
 
 export async function startGateway(config: CuttlefishConfig): Promise<GatewayCleanup> {
   const bootId = randomUUID().slice(0, 8);
+  resetGatewayShutdown();
   const browserBootstrapToken = process.env.CUTTLEFISH_BROWSER_BOOTSTRAP_TOKEN;
   delete process.env.CUTTLEFISH_BROWSER_BOOTSTRAP_TOKEN;
   const browserBootstrap = browserBootstrapToken
@@ -207,7 +209,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
   const claudeCfg = normalizeClaudeEngineConfig(config.engines.claude);
   const oldInfo = readGatewayInfo(GATEWAY_INFO_FILE);
   if (oldInfo) {
-    for (const pid of staleGatewayPids(oldInfo)) {
+    for (const pid of staleGatewayPids(oldInfo, process.pid, GATEWAY_INFO_FILE)) {
       try {
         process.kill(pid, "SIGTERM");
         logger.info(`Reaping stale pid ${pid} from prior gateway`);
@@ -662,6 +664,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
       emailService.setConfig(currentConfig.email);
       emailService.start();
       sessionManager.setConfig(currentConfig);
+      setSchedulerConfig(currentConfig);
       knowledgeSink = buildKnowledgeSink(currentConfig);
       knowledgeReadProvider = buildKnowledgeReadProvider(currentConfig);
       apiContext.knowledgeSink = knowledgeSink;

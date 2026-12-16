@@ -112,3 +112,29 @@ describe("remote transfer response bounds", () => {
     expect(payload.results[0].error).toMatch(/exceeded 1048576 bytes/);
   });
 });
+
+describe("resolveFileSpec by managed file id", () => {
+  it("finds a file stored under a session upload directory", async () => {
+    const registry = await import("../../sessions/registry.js");
+    const paths = await import("../../shared/paths.js");
+    registry.initDb();
+    const stored = path.join(paths.UPLOADS_DIR, "2026-01-01", "sess", "file-1", "report.txt");
+    fs.mkdirSync(path.dirname(stored), { recursive: true });
+    fs.writeFileSync(stored, "session upload");
+    registry.insertFile({ id: "file-1", filename: "report.txt", size: 14, mimetype: "text/plain", path: stored });
+
+    const resolved = transfer.resolveFileSpec({ file: "file-1" }, fakeContext());
+    expect(resolved.filename).toBe("report.txt");
+    expect(resolved.buffer.toString("utf-8")).toBe("session upload");
+  });
+
+  it("never reads a recorded path outside managed storage", async () => {
+    const registry = await import("../../sessions/registry.js");
+    registry.initDb();
+    const outside = path.join(tmpHome, "outside.txt");
+    fs.writeFileSync(outside, "private");
+    registry.insertFile({ id: "file-2", filename: "outside.txt", size: 7, mimetype: "text/plain", path: outside });
+
+    expect(() => transfer.resolveFileSpec({ file: "file-2" }, fakeContext())).toThrow(/not on disk/);
+  });
+});

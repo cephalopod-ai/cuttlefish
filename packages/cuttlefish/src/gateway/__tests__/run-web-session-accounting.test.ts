@@ -83,6 +83,29 @@ describe("web-session turn accounting (PT-SC-04)", () => {
     expect(reg.getSession(session.id)).toMatchObject({ totalCost: 0.25, totalTurns: 2, status: "idle" });
   });
 
+  it("stops the running heartbeat when turn preparation fails", async () => {
+    vi.doMock("../../sessions/context-manager/index.js", async (importOriginal) => ({
+      ...await importOriginal<typeof import("../../sessions/context-manager/index.js")>(),
+      contextManagerMode: () => { throw new Error("context preparation failed"); },
+    }));
+    try {
+      const { reg, runWebSession } = await setup();
+      const engine = fakeEngine(vi.fn<Engine["run"]>());
+      const config = { gateway: {}, engines: { default: "claude", claude: { model: "opus" } } } as unknown as CuttlefishConfig;
+      const context = { getConfig: () => config, emit: vi.fn(), connectors: new Map(),
+        sessionManager: { getEngine: () => engine, getEngines: () => new Map(), getQueue: () => new SessionQueue() } } as any;
+      const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:heartbeat", prompt: "go" });
+      vi.useFakeTimers();
+      await runWebSession(session, "go", engine, config, context);
+      expect(reg.getSession(session.id)).toMatchObject({ status: "error", lastError: "context preparation failed" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reg.getSession(session.id)?.status).toBe("error");
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock("../../sessions/context-manager/index.js");
+    }
+  });
+
   it.each(["automatic", "approved", "legacy"])("uses the reviewed history for a %s synthetic fallback", async mode => {
     const { reg, runWebSession } = await setup();
     const { buildOllamaPrompt } = await import("../../engines/ollama.js");

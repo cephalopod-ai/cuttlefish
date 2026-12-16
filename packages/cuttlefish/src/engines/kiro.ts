@@ -3,6 +3,8 @@ import { execFileCompat, killProcessTree, spawnCompat } from "../shared/windows-
 import type { EngineRunOpts, EngineResult, InterruptibleEngine, CuttlefishConfig } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { resolveBin } from "../shared/resolve-bin.js";
+import { promptArgument } from "../shared/prompt-arg.js";
+import { createUtf8ChunkDecoder } from "../shared/utf8-chunks.js";
 import { nextKiroCreditResetAt, recordKiroCreditUsage } from "../shared/usage-status.js";
 import { buildEngineEnv } from "../shared/engine-env.js";
 import { stripDisallowedCliFlags } from "../shared/cli-flag-policy.js";
@@ -211,14 +213,16 @@ export class KiroEngine implements InterruptibleEngine {
       }, TURN_TIMEOUT_MS);
       hardTimeout.unref?.();
 
+      const decodeStdout = createUtf8ChunkDecoder();
+      const decodeStderr = createUtf8ChunkDecoder();
       proc.stdout.on("data", (d: Buffer) => {
         opts.onActivity?.();
-        stdout = capAppend(stdout, d.toString(), OUTPUT_MAX);
+        stdout = capAppend(stdout, decodeStdout(d), OUTPUT_MAX);
       });
 
       proc.stderr.on("data", (d: Buffer) => {
         opts.onActivity?.();
-        const chunk = d.toString();
+        const chunk = decodeStderr(d);
         stderr = capAppend(stderr, chunk, STDERR_MAX);
         for (const line of chunk.trim().split("\n").filter(Boolean)) logger.debug(`[kiro stderr] ${line}`);
       });
@@ -296,7 +300,7 @@ export class KiroEngine implements InterruptibleEngine {
     if (opts.effortLevel && opts.effortLevel !== "default") args.push("--effort", opts.effortLevel);
     if (opts.resumeSessionId) args.push("--resume-id", opts.resumeSessionId);
     if (opts.cliFlags?.length) args.push(...stripDisallowedCliFlags(opts.cliFlags));
-    args.push(prompt);
+    args.push(promptArgument(prompt));
     return args;
   }
 

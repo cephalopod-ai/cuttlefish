@@ -9,6 +9,38 @@
   supplies it. Dispatch requires a verified subscription and native sandbox.
 
 ### Fixed
+- **Tool-call policy covers large calls.** The gateway refused hook payloads over
+  64 KB and the hook relay treated that as approval, so a padded Bash command or
+  a large `Write` skipped every check, including the one protecting
+  `config.yaml`. Payloads up to 32 MB are now checked, and a larger tool call is
+  blocked. Control-plane paths also match regardless of letter case and cover
+  `NotebookEdit`.
+- **Replies no longer block an inbox.** An email whose `References` header named
+  exactly one message failed the whole poll, every time. A message that cannot
+  be read is now recorded as an error while the rest are processed.
+- **Attachments with the same name are all kept.** Files attached to a new chat
+  overwrote each other when they shared a name, as pasted screenshots do.
+- **Messages that start with a dash work.** Claude, Codex, Grok, Kiro and Pi read
+  a message such as a bullet list as a command-line option and failed the turn.
+- **Rate-limit fallback uses a model its engine has.** Follow-up turns passed the
+  original engine's model to the fallback engine. The original model returns
+  with the original engine.
+- **Graceful restarts keep interrupted work.** A turn stopped by shutdown was
+  saved as idle, so it was not offered for resume, and the next queued message
+  could start an engine that outlived the gateway.
+- **Stale PID files no longer reach unrelated programs.** After a crash or reboot,
+  startup, `stop` and `nuke` could signal whichever program had received a
+  recorded PID, and a reused PID in `daemon.lock` prevented startup.
+- **Scheduled runs pick the right model and report timeouts.** A run could send
+  one engine's model to another, kept using old configuration after a reload,
+  and sent no alert when it timed out.
+- A mention inside a Slack thread starts one turn instead of two. WhatsApp keeps
+  reconnecting after a failed attempt and reports a dropped connection.
+- Non-ASCII engine output split across reads is no longer corrupted. Hermes and
+  Vibe processes end after 30 idle minutes instead of accumulating.
+- A turn that fails during preparation stays failed instead of returning to
+  "running". File transfer by id finds session uploads.
+- Employee `cliFlags` can no longer disable the Codex sandbox.
 - **Worktree exports keep non-UTF-8 text intact.** A patch from an isolated or
   dual-lane run replaced bytes in files such as Latin-1 sources, passed its own
   digest check, and the worktree was then removed. Patches are now handled as

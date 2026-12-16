@@ -45,7 +45,7 @@ export function fileIdsToMedia(fileIds: unknown): MessageMedia[] {
 
 export function rehomeAttachmentsToSession(fileIds: unknown, sessionId: string): void {
   if (!Array.isArray(fileIds)) return;
-  const destDir = uploadDir(sessionId);
+  const sessionDir = uploadDir(sessionId);
   const ids = fileIds.filter((id): id is string => typeof id === "string" && !!id.trim());
   const byId = new Map(getFilesByIds(ids).map((meta) => [meta.id, meta]));
   for (const id of ids) {
@@ -56,6 +56,10 @@ export function rehomeAttachmentsToSession(fileIds: unknown, sessionId: string):
     // `current` escape FILES_DIR and turn the rename below into an arbitrary move.
     const current = path.join(FILES_DIR, meta.id, sanitizeUploadFilename(meta.filename));
     if (!fs.existsSync(current)) continue;
+    // One directory per file id, the same layout saveFile uses. Browsers name
+    // every pasted screenshot "image.png", and a rename replaces silently, so a
+    // shared directory would destroy all but the last of them.
+    const destDir = path.join(sessionDir, meta.id);
     fs.mkdirSync(destDir, { recursive: true });
     const dest = path.join(destDir, sanitizeUploadFilename(meta.filename));
     try {

@@ -23,6 +23,8 @@ const inFlight = new Set<string>();
  *  (or its watchdog) cannot clear a newer run's guard (audit E2). */
 const activeRunId = new Map<string, string>();
 const DEFAULT_CRON_MAX_RUN_MS = 6 * 60 * 60 * 1000;
+/** Longest delay setTimeout supports. Anything larger fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export type CronRunStart =
   | { started: true; runId: string; promise: Promise<CronRunEntry> }
@@ -50,6 +52,11 @@ export function reloadScheduler(jobs: CronJob[], config?: CuttlefishConfig, conn
   if (connectors) currentConnectors = connectors;
   stopScheduler();
   scheduleJobs(jobs);
+}
+
+/** Adopt a reloaded configuration. Schedules are unchanged; the next run uses it. */
+export function setSchedulerConfig(config: CuttlefishConfig): void {
+  currentConfig = config;
 }
 
 export function stopScheduler(): void {
@@ -102,6 +109,18 @@ function killStuckCronSession(sessionManager: SessionManager, sessionKey: string
   if (!engine || !isInterruptibleEngine(engine)) return false;
   engine.kill(session.id, reason);
   return true;
+}
+
+function sendTimeoutAlert(job: CronJob, config: CuttlefishConfig, connectors: Map<string, Connector>, maxRunMs: number): void {
+  const { alertConnector, alertChannel } = config?.cron ?? {};
+  const target = alertConnector && alertChannel ? connectors.get(alertConnector) : undefined;
+  if (!target || !alertChannel) return;
+  void Promise.resolve(target.sendMessage(
+    { channel: alertChannel },
+    `⚠️ Cron job "${job.name}" timed out after ${Math.round(maxRunMs / 60_000)} min.`,
+  )).catch((err) => {
+    logger.error(`Failed to send cron timeout alert: ${err instanceof Error ? err.message : err}`);
+  });
 }
 
 export function startCronJobRun(
@@ -170,7 +189,9 @@ export function startCronJobRun(
         error: `Run exceeded maxRunMs (${maxRunMs}ms); overlap guard retained pending termination${killed ? " after requesting engine interruption" : ""}`,
         resultPreview: null,
       });
-    }, maxRunMs);
+      // The run's own alert path is skipped once this outcome is recorded.
+      sendTimeoutAlert(job, config, connectors, maxRunMs);
+    }, Math.min(maxRunMs, MAX_TIMER_MS));
     watchdog.unref?.();
   }
 

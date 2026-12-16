@@ -1,6 +1,7 @@
 import type { IPty } from "node-pty";
 import { neutralizeForPaste } from "../shared/skill-commands.js";
 import { stripDisallowedCliFlags } from "../shared/cli-flag-policy.js";
+import { promptArgument } from "../shared/prompt-arg.js";
 
 export interface InteractiveArgsOpts {
   prompt: string;
@@ -30,7 +31,7 @@ export function buildInteractiveArgs(o: InteractiveArgsOpts): string[] {
   if (o.attachments?.length) {
     prompt += "\n\nAttached files:\n" + o.attachments.map((a) => `- ${a}`).join("\n");
   }
-  args.push(prompt); // positional — MUST precede variadic --mcp-config
+  args.push(promptArgument(prompt)); // positional — MUST precede variadic --mcp-config
 
   args.push("--chrome");
   if (o.effortLevel && o.effortLevel !== "default") args.push("--effort", o.effortLevel);

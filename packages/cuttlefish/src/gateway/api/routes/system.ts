@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { IncomingMessage as HttpRequest, ServerResponse } from "node:http";
 import * as yaml from "js-yaml";
-import { ENGINE_NAMES, getModelRegistry, isKnownEngine, invalidateModelRegistry, refreshAntigravityModels, refreshCodexModels, refreshGrokModels, refreshHermesModels, refreshMuseModels, refreshOllamaModels, refreshPiModels } from "../../../shared/models.js";
+import { ENGINE_NAMES, getModelRegistry, isKnownEngine, invalidateModelRegistry, refreshAiderModels, refreshAntigravityModels, refreshCodexModels, refreshGrokModels, refreshHermesModels, refreshMuseModels, refreshOllamaModels, refreshPiModels } from "../../../shared/models.js";
 import { collectEngineLimits } from "../../../shared/engine-limits.js";
 import { CONFIG_PATH, CUTTLEFISH_HOME, LOGS_DIR, TMP_DIR } from "../../../shared/paths.js";
 import { saveConfigAtomic, validateConfigShape } from "../../../shared/config.js";
@@ -43,6 +43,7 @@ export async function handleSystemRoutes(
     await refreshHermesModels(config);
     await refreshMuseModels(config);
     await refreshOllamaModels(config);
+    await refreshAiderModels(config);
     context.emit("engines:updated", {});
     json(res, { default: config.engines.default, engines: getModelRegistry(config) });
     return true;
@@ -204,7 +205,8 @@ export async function handleSystemRoutes(
 
     const personalizeManual = (filePath: string) => {
       let md = fs.readFileSync(filePath, "utf-8");
-      md = md.replace(/^You are \*\*[^*]+\*\*/m, `You are **${effectiveName}**`);
+      // A function, because "$&" and "$1" in a replacement string are patterns.
+      md = md.replace(/^You are \*\*[^*]+\*\*/m, () => `You are **${effectiveName}**`);
       md = md.replace(/\n\n## Language\nAlways respond in .+\. All communication with the user must be in .+\./m, "");
       if (languageSection) md = md.trimEnd() + languageSection + "\n";
       safeWriteFile(filePath, md);

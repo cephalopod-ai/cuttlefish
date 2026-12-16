@@ -11,6 +11,7 @@ import type { CuttlefishConfig } from "../shared/types.js";
 import { startGateway } from "./server.js";
 import { loadConfig } from "../shared/config.js";
 import { installProcessErrorHandlers } from "./process-guards.js";
+import { pidReusedSince } from "../shared/pid.js";
 import { parseGatewayPid } from "./lifecycle-pid.js";
 
 const MIN_NODE_MAJOR = 24;
@@ -89,6 +90,11 @@ export function readDaemonStartupLogTail(maxBytes = 4000): string | null {
   }
 }
 
+/** True while the process that `file` recorded is alive, not merely its PID number. */
+function recordedProcessIsAlive(pid: number, file: string): boolean {
+  return pidIsAlive(pid) && !pidReusedSince(pid, file);
+}
+
 function pidIsAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -130,7 +136,7 @@ function acquireDaemonLock(): () => void {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     const stalePid = parseGatewayPid(fs.readFileSync(DAEMON_LOCK_FILE, "utf8"));
-    if (stalePid !== null && pidIsAlive(stalePid)) {
+    if (stalePid !== null && recordedProcessIsAlive(stalePid, DAEMON_LOCK_FILE)) {
       throw new Error(`Another cuttlefish daemon is already running (pid ${stalePid}). Stop it before starting a second instance.`);
     }
     fs.rmSync(DAEMON_LOCK_FILE, { force: true });
@@ -318,7 +324,7 @@ export function acquireRestartLock(lockPath = RESTART_LOCK_FILE): boolean {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     const ownerPid = parseGatewayPid(fs.readFileSync(lockPath, "utf8"));
-    if (ownerPid !== null && pidIsAlive(ownerPid)) return false;
+    if (ownerPid !== null && recordedProcessIsAlive(ownerPid, lockPath)) return false;
     fs.rmSync(lockPath, { force: true });
     return acquireRestartLock(lockPath);
   }
@@ -393,6 +399,9 @@ function signalGateway(port?: number): number | null {
     }
 
     try {
+      if (pidReusedSince(pid, PID_FILE)) {
+        throw Object.assign(new Error(`PID ${pid} now belongs to another process`), { code: "ESRCH" });
+      }
       process.kill(pid, "SIGTERM");
       logger.info(`Sent SIGTERM to gateway process ${pid}`);
       return pid;
@@ -567,6 +576,7 @@ export function getStatus(portOverride?: number): GatewayStatus {
     }
     try {
       process.kill(pid, 0);
+      if (pidReusedSince(pid, PID_FILE)) throw new Error("PID file is stale");
       return { running: true, pid };
     } catch {
       // Process not alive, stale PID file — fall back to port check.

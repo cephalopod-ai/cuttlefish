@@ -62,6 +62,10 @@ describe("searchSessions", () => {
 
   it("matches employee and id, and returns nothing for misses", () => {
     expect(reg.searchSessions("bob").length).toBeGreaterThanOrEqual(3);
+    // A backslash is literal text, not an escape for the wildcard that follows it.
+    const windowsPath = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:path", title: "fix C:\\temp\\logs" });
+    expect(reg.searchSessions("C:\\temp\\").map((r) => r.id)).toEqual([windowsPath.id]);
+    reg.deleteSession(windowsPath.id); // the fixture rows are shared by every test here
     expect(reg.searchSessions("alice-7").map((r) => r.id)).toEqual(["alice-7"]);
     expect(reg.searchSessions("nonexistent-zzz")).toEqual([]);
   });

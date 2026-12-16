@@ -6,6 +6,7 @@ import type { InterruptibleEngine, EngineRunOpts, EngineResult, StreamDelta } fr
 import { logger } from "../shared/logger.js";
 import { CUTTLEFISH_HOME } from "../shared/paths.js";
 import { resolveBin } from "../shared/resolve-bin.js";
+import { promptArgument } from "../shared/prompt-arg.js";
 import { neutralizeForPaste } from "../shared/skill-commands.js";
 import { PtyLifecycleManager, type PtyHandle } from "./pty-lifecycle.js";
 import { PtyStreamManager, createPtyHandle, setCapped, spawnPty } from "./pty-stream.js";
@@ -387,7 +388,7 @@ export class CodexInteractiveEngine implements InterruptibleEngine, PtyViewEngin
     args.push(...codexMcpConfigFlagsFromFile(opts.mcpConfigPath));
     args.push(...codexCliFlags(opts.cliFlags));
     if (resumeSessionId) args.push(resumeSessionId);
-    if (prompt) args.push(prompt);
+    if (prompt) args.push(promptArgument(prompt));
     return args;
   }
 

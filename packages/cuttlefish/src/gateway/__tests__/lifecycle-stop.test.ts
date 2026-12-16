@@ -170,3 +170,24 @@ describe("stop / stopAndWait PID-file race", () => {
     expect(fs.existsSync(PID_FILE)).toBe(false);
   });
 });
+
+describe.skipIf(process.platform === "win32")("PID file left behind by a crash or reboot", () => {
+  it("does not signal an unrelated process that now owns the PID", async () => {
+    const lifecycle = await import("../lifecycle.js");
+    const { PID_FILE } = await import("../../shared/paths.js");
+    const bystander = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      fs.writeFileSync(PID_FILE, String(bystander.pid));
+      const longAgo = new Date(Date.now() - 60 * 60 * 1000);
+      fs.utimesSync(PID_FILE, longAgo, longAgo);
+
+      expect(lifecycle.stop(1)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(bystander.exitCode).toBeNull();
+      expect(bystander.signalCode).toBeNull();
+      expect(fs.existsSync(PID_FILE)).toBe(false);
+    } finally {
+      bystander.kill("SIGKILL");
+    }
+  });
+});

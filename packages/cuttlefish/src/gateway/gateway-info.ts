@@ -1,14 +1,25 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
+import { pidReusedSince } from "../shared/pid.js";
 import { safeWriteFile } from "../shared/safe-write.js";
 
 export interface GatewayInfo { port: number; host?: string; secret: string; pid: number; token?: string; ptyPids?: number[]; }
 
-export function staleGatewayPids(info: Partial<GatewayInfo> | null | undefined, currentPid = process.pid): number[] {
+/**
+ * PIDs a previous gateway recorded and may have left running. Pass `infoFile`,
+ * the file they were read from, before signalling any of them: it excludes PIDs
+ * that now belong to an unrelated process.
+ */
+export function staleGatewayPids(
+  info: Partial<GatewayInfo> | null | undefined,
+  currentPid = process.pid,
+  infoFile?: string,
+): number[] {
   if (!info) return [];
   const candidates = [...(Array.isArray(info.ptyPids) ? info.ptyPids : []), info.pid];
   return candidates.filter((pid): pid is number =>
     typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 && pid !== currentPid
+    && !(infoFile && pidReusedSince(pid, infoFile))
   );
 }
 

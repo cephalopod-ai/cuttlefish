@@ -24,6 +24,9 @@ export class HermesRpc {
 
   constructor(private stdin: Writable, stdout: Readable, private strict?: StrictFraming) {
     stdout.on("data", (d: Buffer) => this.onData(d));
+    // A host that exits between turns makes the next write fail with EPIPE. With no
+    // listener that becomes an uncaught exception instead of one failed turn.
+    stdin.on("error", (error: Error) => this.rejectAll(error));
     if (strict) stdout.on("end", () => {
       if (this.frameBytes) this.failFraming("incomplete JSON-RPC frame");
     });

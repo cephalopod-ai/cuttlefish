@@ -204,3 +204,31 @@ describe("runCronJob — latency alerting", () => {
     expect(connector.sendMessage).not.toHaveBeenCalled();
   });
 });
+
+describe("runCronJob — engine and model selection", () => {
+  const engines = { default: "claude", claude: { model: "opus" }, codex: { model: "gpt-6-astra" } };
+  const route = async (job: Partial<CronJob>, employee?: Record<string, unknown>) => {
+    vi.mocked(getSession).mockReturnValue({ id: "sess-123", status: "idle", lastError: null } as any);
+    const org = await import("../../gateway/org.js");
+    vi.mocked(org.findEmployee).mockReturnValue(employee as any);
+    vi.mocked(org.isActiveEmployee).mockReturnValue(Boolean(employee));
+    const manager = makeMockSessionManager();
+    await runCronJob(makeJob(job), manager, { ...makeConfig(), engines } as any, new Map());
+    const { engine, model } = manager.route.mock.calls[0][2];
+    return { engine, model };
+  };
+
+  it("uses the default model of the employee's engine, not of the default engine", async () => {
+    expect(await route({ employee: "dev" }, { name: "dev", engine: "codex" })).toEqual({ engine: "codex", model: "gpt-6-astra" });
+  });
+
+  it("does not pass an employee's model to a different engine chosen by the job", async () => {
+    expect(await route({ employee: "dev", engine: "codex" }, { name: "dev", engine: "claude", model: "opus" }))
+      .toEqual({ engine: "codex", model: "gpt-6-astra" });
+  });
+
+  it("keeps the employee's model on the employee's engine and an explicit job model always", async () => {
+    expect(await route({ employee: "dev" }, { name: "dev", engine: "claude", model: "sonnet" })).toEqual({ engine: "claude", model: "sonnet" });
+    expect(await route({ engine: "codex", model: "gpt-6-sol" })).toEqual({ engine: "codex", model: "gpt-6-sol" });
+  });
+});

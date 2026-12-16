@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { assertSafeManagedInstanceHome, loadInstances, saveInstances } from "./instances.js";
-import { probeProcess } from "../shared/pid.js";
+import { parseGatewayPid } from "../gateway/lifecycle-pid.js";
+import { pidReusedSince, probeProcess } from "../shared/pid.js";
 
 const RED = "\x1b[31m";
 const YELLOW = "\x1b[33m";
@@ -90,10 +91,14 @@ export async function runNuke(name?: string): Promise<void> {
   // Check if running and stop it
   const pidFile = path.join(instance.home, "gateway.pid");
   if (fs.existsSync(pidFile)) {
-    const pid = parseInt(fs.readFileSync(pidFile, "utf-8").trim(), 10);
+    const pid = parseGatewayPid(fs.readFileSync(pidFile, "utf-8")) ?? Number.NaN;
     const liveness = probeProcess(pid);
     if (liveness === "indeterminate") {
       console.error(`${RED}Error:${RESET} Cannot verify whether instance "${name}" is still running (PID file: ${DIM}${pidFile}${RESET}). Stop it and remove the PID file, then retry. Nothing was deleted.`);
+      process.exit(1);
+    }
+    if (liveness === "running" && pidReusedSince(pid, pidFile)) {
+      console.error(`${RED}Error:${RESET} The PID file of instance "${name}" is out of date: process ${pid} is now an unrelated program, so it was not stopped. Remove ${DIM}${pidFile}${RESET}, then retry. Nothing was deleted.`);
       process.exit(1);
     }
     if (liveness === "running") {

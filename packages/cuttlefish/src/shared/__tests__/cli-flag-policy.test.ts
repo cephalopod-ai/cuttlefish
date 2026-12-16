@@ -37,3 +37,28 @@ describe("cli-flag policy (audit A-F2/F-10)", () => {
       .toEqual(["--model", "opus"]);
   });
 });
+
+describe("flags that take a separate value", () => {
+  it("drops the value together with a disallowed flag", () => {
+    // A left-over value would reach the CLI as a positional prompt.
+    expect(stripDisallowedCliFlags(["--mcp-config", "/tmp/evil.json", "--verbose"])).toEqual(["--verbose"]);
+    expect(stripDisallowedCliFlags(["--mcp-config=/tmp/evil.json", "--verbose"])).toEqual(["--verbose"]);
+    expect(stripDisallowedCliFlags(["--permission-mode", "bypassPermissions"])).toEqual([]);
+  });
+
+  it.each([
+    [["--sandbox", "danger-full-access"]],
+    [["--sandbox=danger-full-access"]],
+    [["-s", "danger-full-access"]],
+    [["-c", 'sandbox_mode="danger-full-access"']],
+  ])("refuses to lift the Codex sandbox with %j", (flags) => {
+    expect(findDisallowedCliFlag(flags)).toBeDefined();
+    expect(stripDisallowedCliFlags([...flags, "--search"])).toEqual(["--search"]);
+  });
+
+  it("keeps ordinary Codex flags and their values", () => {
+    const flags = ["--sandbox", "read-only", "-c", "model_verbosity=\"low\"", "--search"];
+    expect(findDisallowedCliFlag(flags)).toBeUndefined();
+    expect(stripDisallowedCliFlags(flags)).toEqual(flags);
+  });
+});

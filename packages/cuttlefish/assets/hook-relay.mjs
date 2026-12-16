@@ -20,6 +20,7 @@ function logBestEffort(err) {
 
 async function main() {
   let raw = "";
+  process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) raw += chunk;
   let payload;
   try { payload = JSON.parse(raw); } catch (err) { logBestEffort(err); return; }
@@ -36,6 +37,11 @@ async function main() {
   if (response && response.status === 451) {
     const text = await response.text().catch(() => "Command blocked by Cuttlefish security policy");
     process.stderr.write(text || "Command blocked by Cuttlefish security policy");
+    process.exitCode = 2;
+  } else if (response && response.status === 413 && payload?.hook_event_name === "PreToolUse") {
+    // The gateway is up but could not check this call. The agent controls the
+    // size, so letting it through would make padding a way around the policy.
+    process.stderr.write("Tool call is too large for the Cuttlefish security policy to check. Split it into smaller calls.");
     process.exitCode = 2;
   }
 }

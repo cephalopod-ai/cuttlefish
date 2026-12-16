@@ -367,4 +367,17 @@ describe("POST /api/onboarding — engine validation (DFI-005)", () => {
     expect((saved.engines as Record<string, unknown>).default).toBe("codex");
     expect((saved.portal as Record<string, unknown>).onboarded).toBe(true);
   });
+
+  it("writes a portal name containing replacement patterns literally", async () => {
+    const manual = path.join(tmpHome, "CLAUDE.md");
+    fs.writeFileSync(manual, "You are **Cuttlefish**, the COO.\n");
+    const ctx = {
+      getConfig: () => configModule.loadConfig(), reloadConfig: vi.fn(), emit: vi.fn(),
+      sessionManager: { getEngine: () => undefined },
+    } as unknown as ApiContext;
+    const cap = makeRes();
+    await api.handleApiRequest(makeReq("POST", "/api/onboarding", { portalName: "Cash$&Co" }), cap.res, ctx);
+    expect(cap.status).toBe(200);
+    expect(fs.readFileSync(manual, "utf-8")).toContain("You are **Cash$&Co**, the COO.");
+  });
 });

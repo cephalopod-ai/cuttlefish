@@ -3,6 +3,7 @@ import { killProcessTree, spawnCompat } from "../shared/windows-exec.js";
 import type { EngineHistoryMessage, InterruptibleEngine, EngineRunOpts, EngineResult } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { resolveBin } from "../shared/resolve-bin.js";
+import { createUtf8ChunkDecoder } from "../shared/utf8-chunks.js";
 import { buildEngineEnv } from "../shared/engine-env.js";
 import { getMessages } from "../sessions/registry/messages.js";
 import { isUntrustedSource, wrapUntrustedMessage } from "../sessions/untrusted-input.js";
@@ -200,8 +201,10 @@ export class OllamaEngine implements InterruptibleEngine {
       }, TURN_TIMEOUT_MS);
       hardTimeout.unref?.();
 
+      const decodeStdout = createUtf8ChunkDecoder();
+      const decodeStderr = createUtf8ChunkDecoder();
       proc.stdout.on("data", (chunk: Buffer | string) => {
-        const raw = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        const raw = decodeStdout(chunk);
         const text = outputSanitizer.push(raw);
         if (!text) return;
         opts.onActivity?.();
@@ -210,7 +213,7 @@ export class OllamaEngine implements InterruptibleEngine {
       });
 
       proc.stderr.on("data", (chunk: Buffer | string) => {
-        const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        const text = decodeStderr(chunk);
         if (!text) return;
         opts.onActivity?.();
         stderr = (stderr + text).slice(-STDERR_MAX);

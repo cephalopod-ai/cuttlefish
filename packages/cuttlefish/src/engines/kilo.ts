@@ -3,6 +3,7 @@ import { killProcessTree, spawnCompat } from "../shared/windows-exec.js";
 import type { InterruptibleEngine, EngineRunOpts, EngineResult } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { resolveBin } from "../shared/resolve-bin.js";
+import { createUtf8ChunkDecoder } from "../shared/utf8-chunks.js";
 import { buildEngineEnv } from "../shared/engine-env.js";
 import { getMessages } from "../sessions/registry/messages.js";
 import { buildOllamaPrompt } from "./ollama.js";
@@ -105,8 +106,10 @@ export class KiloEngine implements InterruptibleEngine {
       }, TURN_TIMEOUT_MS);
       hardTimeout.unref?.();
 
+      const decodeStdout = createUtf8ChunkDecoder();
+      const decodeStderr = createUtf8ChunkDecoder();
       proc.stdout.on("data", (chunk: Buffer | string) => {
-        const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        const text = decodeStdout(chunk);
         if (!text) return;
         opts.onActivity?.();
         stdout = capAppend(stdout, text, ENGINE_OUTPUT_MAX); // bound long-turn retention (AR-09)
@@ -114,7 +117,7 @@ export class KiloEngine implements InterruptibleEngine {
       });
 
       proc.stderr.on("data", (chunk: Buffer | string) => {
-        const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        const text = decodeStderr(chunk);
         if (!text) return;
         opts.onActivity?.();
         stderr = (stderr + text).slice(-STDERR_MAX);

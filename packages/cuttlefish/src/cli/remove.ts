@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { assertSafeManagedInstanceHome, loadInstances, saveInstances } from "./instances.js";
+import { parseGatewayPid } from "../gateway/lifecycle-pid.js";
 import { probeProcess } from "../shared/pid.js";
 
 const GREEN = "\x1b[32m";
@@ -39,7 +40,7 @@ export async function runRemove(name: string, opts: { force?: boolean }): Promis
   // never delete the home out from under a live gateway.
   const pidFile = path.join(instance.home, "gateway.pid");
   if (fs.existsSync(pidFile)) {
-    const pid = parseInt(fs.readFileSync(pidFile, "utf-8").trim(), 10);
+    const pid = parseGatewayPid(fs.readFileSync(pidFile, "utf-8")) ?? Number.NaN;
     const liveness = probeProcess(pid);
     if (liveness === "running") {
       console.error(`${RED}Error:${RESET} Legacy registry entry "${name}" is still running. Stop it before cleanup.`);

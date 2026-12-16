@@ -16,6 +16,7 @@ import type { SessionNotificationSink } from "./notification-sink.js";
 import type { CuttlefishConfig } from "../shared/types.js";
 import { markTranscriptSyncedThrough } from "../gateway/external-turns.js";
 import { currentSessionAttempt } from "../gateway/session-dispatch-authorization.js";
+import { isGatewayShuttingDown } from "../gateway/shutdown-state.js";
 
 export function maybeRevertEngineOverride(session: Session): Session {
   const meta = (session.transportMeta || {}) as Record<string, unknown>;
@@ -47,6 +48,8 @@ export function maybeRevertEngineOverride(session: Session): Session {
   delete nextMeta["engineOverride"];
   return updateSession(session.id, {
     engine: originalEngine,
+    // Overrides saved before originalModel was recorded carry no model to restore.
+    ...(typeof override.originalModel === "string" || override.originalModel === null ? { model: override.originalModel } : {}),
     engineSessionId: restoredSessionId,
     transportMeta: nextMeta as any,
     lastError: null,
@@ -131,6 +134,13 @@ export async function finalizeManagedSessionTurn(input: {
   let live = currentSessionAttempt(input.session);
   if (!live) {
     logger.warn(`Dropping engine result for deleted session ${input.session.id}`);
+    return;
+  }
+
+  if (input.wasInterrupted && isGatewayShuttingDown() && live.status === "interrupted") {
+    // Shutdown already marked this session for resume. Settling it as idle would
+    // hide it after the restart, and record an interrupted cron run as a success.
+    logger.info(`Session ${input.session.id} left interrupted for resume after restart`);
     return;
   }
 

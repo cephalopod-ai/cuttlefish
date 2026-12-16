@@ -16,6 +16,7 @@ import {
   listAllPendingQueueItems,
   listSessions,
   patchSessionTransportMeta,
+  retainQueueItemPending,
   updateSession,
   type QueueItem,
 } from "../../sessions/registry.js";
@@ -26,6 +27,7 @@ import { maybeEmitTalkGraph } from "../../talk/graph.js";
 import { acknowledgeConsumedReports, queueParentReport } from "../../sessions/report-queue.js";
 import { markEmailMessageRunFailed } from "../../email/store.js";
 import { runWebSession } from "../run-web-session.js";
+import { isGatewayShuttingDown } from "../shutdown-state.js";
 import type { ApiContext } from "./context.js";
 import { expireOperatorDelegationForPrompt } from "../../sessions/operator-delegation.js";
 import { admitSessionDispatch } from "../session-dispatch-authorization.js";
@@ -220,7 +222,8 @@ export async function redispatchPendingWebQueueItemsForSessionKey(
   context: ApiContext,
   sessionKey: string,
 ): Promise<number> {
-  if (!sessionKey || context.sessionManager.getQueue().isPaused(sessionKey)) return 0;
+  // Work started now would outlive the engines' shutdown. It stays pending.
+  if (!sessionKey || isGatewayShuttingDown() || context.sessionManager.getQueue().isPaused(sessionKey)) return 0;
   if (queueHasScheduled(context, sessionKey)) return 0;
 
   const pending = listPendingQueueItems(sessionKey);
@@ -310,6 +313,8 @@ export function maybeRevertEngineOverride(session: Session): Session {
   delete (nextMeta as Record<string, unknown>)["engineOverride"];
   return updateSession(session.id, {
     engine: originalEngine,
+    // Overrides saved before originalModel was recorded carry no model to restore.
+    ...(typeof override.originalModel === "string" || override.originalModel === null ? { model: override.originalModel } : {}),
     engineSessionId: restoredSessionId,
     transportMeta: nextMeta as any,
     lastError: null,
@@ -359,6 +364,11 @@ export function dispatchWebSessionRun(
           const current = getSession(session.id);
           const currentEngine = current && (context.ptyViewEngines?.[current.engine] === engine ? engine : context.sessionManager.getEngine(current.engine));
           if (!current || opts?.eligible?.() === false) return;
+          if (isGatewayShuttingDown()) {
+            // Claimed just before shutdown began, but no engine has seen it.
+            if (opts?.queueItemId) retainQueueItemPending(opts.queueItemId);
+            return;
+          }
           if (!admitSessionDispatch(current, prompt, currentEngine ?? engine, context, { queueItemId: opts?.queueItemId, authority })) {
             const mail = item?.dispatchAuthority?.mail;
             if (item && mail && getQueueItem(item.id)?.status === "denied") {
@@ -396,7 +406,11 @@ export function dispatchWebSessionRun(
       if (opts?.queueItemId) context.emit("queue:updated", { sessionId: session.id, sessionKey });
       // Checkpoint resumes have no queue item, but must release retained followups too.
       if (opts?.queueItemId || listPendingQueueItems(sessionKey).length > 0) {
-        dispatchPendingWebQueueHeadForSessionKey(context, sessionKey);
+        // Not awaited: the next item is its own turn. Its failure must not be lost
+        // as an unhandled rejection, which marks the whole gateway unhealthy.
+        void dispatchPendingWebQueueHeadForSessionKey(context, sessionKey).catch((err) => {
+          logger.error(`Could not start the next queued turn for ${sessionKey}: ${err instanceof Error ? err.message : String(err)}`);
+        });
       }
     }
   };

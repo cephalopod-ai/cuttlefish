@@ -44,7 +44,7 @@ vi.mock("../../shared/rateLimit.js", () => ({
   detectRateLimit: vi.fn(() => ({ limited: false })),
 }));
 
-import { getMessages } from "../registry.js";
+import { getMessages, patchSessionTransportMeta } from "../registry.js";
 import { buildOllamaPrompt } from "../../engines/ollama.js";
 import { handleRateLimit, type RateLimitHandlerOpts } from "../rate-limit-handler.js";
 import { computeNextRetryDelayMs, computeRateLimitDeadlineMs } from "../../shared/rateLimit.js";
@@ -196,6 +196,26 @@ describe("handleRateLimit — fallback guard (#40)", () => {
       lastError: expect.stringContaining("Grok"),
     }));
     expect(outcome.kind).toBe("fallback");
+  });
+
+  it("stores the fallback model on the session and remembers the original one", async () => {
+    engineAvailableMock.mockReturnValue(true);
+    const fallbackRun = vi.fn(async () => ({ result: "from-grok", sessionId: "grok-4" }) as EngineResult);
+
+    await handleRateLimit(makeOpts(fallbackRun, { engine: "claude", model: "opus" }));
+
+    // Follow-up turns read session.model. Leaving "opus" there would hand a
+    // Claude model id to Grok for the rest of the fallback window.
+    expect(updateSessionMock).toHaveBeenCalledWith("sess-1", expect.objectContaining({ engine: "grok", model: "grok-build" }));
+    const patch = vi.mocked(patchSessionTransportMeta).mock.calls[0]![1] as (m: object) => { engineOverride: object };
+    expect(patch({}).engineOverride).toMatchObject({ originalEngine: "claude", originalModel: "opus" });
+  });
+
+  it("restores the original model when the fallback engine throws", async () => {
+    engineAvailableMock.mockReturnValue(true);
+    const fallbackRun = vi.fn(async () => { throw new Error("fallback engine crashed"); });
+    await expect(handleRateLimit(makeOpts(fallbackRun, { engine: "claude", model: "opus" }))).rejects.toThrow();
+    expect(updateSessionMock).toHaveBeenLastCalledWith("sess-1", expect.objectContaining({ engine: "claude", model: "opus" }));
   });
 
   it("reverts the engineOverride to the source engine when the fallback engine throws", async () => {

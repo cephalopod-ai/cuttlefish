@@ -63,6 +63,14 @@ export async function runCronJob(
       if (!employee || !isActiveEmployee(employee)) throw new Error(`Scheduled employee "${job.employee}" is missing or inactive`);
     }
 
+    const engine = job.engine || employee?.engine || config.engines.default;
+    // A model id belongs to one engine: an employee's model applies only on that
+    // employee's engine, and the configured default is the resolved engine's own.
+    const engineDefaults = config.engines as unknown as Record<string, { model?: string } | undefined>;
+    const model = job.model
+      || (employee?.engine === engine ? employee?.model : undefined)
+      || engineDefaults[engine]?.model;
+
     const routeResult = await sessionManager.route(
       {
         connector: connector.name,
@@ -94,8 +102,8 @@ export async function runCronJob(
       {
         ingressOrigin: "scheduler",
         employee,
-        engine: job.engine || employee?.engine || config.engines.default,
-        model: job.model || employee?.model || config.engines[(job.engine || config.engines.default) as "claude" | "codex" | "antigravity" | "grok" | "pi" | "kiro" | "hermes" | "ollama" | "kilo"]?.model,
+        engine,
+        model,
         title: job.name,
       },
     );

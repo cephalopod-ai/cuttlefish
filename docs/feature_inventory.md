@@ -475,6 +475,11 @@ operational readiness for every standing scenario.
 - A cron session whose engine exits with an interrupted raw result is recorded as an
   error. Quiet preemption cleanup cannot erase that engine failure from the
   operator-visible cron outcome.
+- A timed-out run sends the alert configured in `cron.alertConnector` and
+  `cron.alertChannel`, like any other failed run. A reloaded `config.yaml`
+  applies to the next run without a restart.
+- Without an explicit job model, a run uses the employee's model only on the
+  employee's own engine, then the default model of the engine that will run.
 - When `maxRunMs` expires, the scheduler records one `timed_out` outcome and
   requests engine interruption. Its non-overlap guard remains active until the
   original run promise actually settles, preventing a second run from racing a

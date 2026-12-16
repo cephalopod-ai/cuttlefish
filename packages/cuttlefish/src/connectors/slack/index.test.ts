@@ -173,3 +173,38 @@ describe("SlackConnector attachment downloads", () => {
     expect(attachments).toHaveLength(10);
   });
 });
+
+describe("SlackConnector mention inside a thread", () => {
+  const mention = (over: Record<string, unknown> = {}) => ({
+    user: "U1", channel: "C1", channel_type: "channel", text: "<@U_BOT> ship it",
+    ts: `${Math.floor(Date.now() / 1000) + 60}.000200`, thread_ts: "1700000000.000100", ...over,
+  });
+
+  async function startConnector() {
+    const connector = new SlackConnector(config);
+    const received = vi.fn();
+    connector.onMessage(received);
+    await connector.start();
+    const app = (connector as unknown as { app: { message: ReturnType<typeof vi.fn>; event: ReturnType<typeof vi.fn> } }).app;
+    const onMessage = app.message.mock.calls[0]![0] as (arg: { event: unknown }) => Promise<void>;
+    const onMention = app.event.mock.calls.find(([name]) => name === "app_mention")![1] as (arg: { event: unknown }) => Promise<void>;
+    return { received, onMessage, onMention };
+  }
+
+  // Slack sends both a message event and an app_mention event for this message.
+  it.each([["message first", true], ["mention first", false]])("starts one turn, %s", async (_label, messageFirst) => {
+    const { received, onMessage, onMention } = await startConnector();
+    const event = mention();
+    const handlers = messageFirst ? [onMessage, onMention] : [onMention, onMessage];
+    await Promise.all(handlers.map((handler) => handler({ event })));
+    expect(received).toHaveBeenCalledOnce();
+  });
+
+  it("still handles two different messages in the same thread", async () => {
+    const { received, onMessage } = await startConnector();
+    const base = Math.floor(Date.now() / 1000) + 60;
+    await onMessage({ event: mention({ ts: `${base}.000300` }) });
+    await onMessage({ event: mention({ ts: `${base}.000400` }) });
+    expect(received).toHaveBeenCalledTimes(2);
+  });
+});

@@ -7,6 +7,8 @@ import type { InterruptibleEngine, EngineRunOpts, EngineResult, StreamDelta } fr
 import { logger } from "../shared/logger.js";
 import { buildEngineEnv } from "../shared/engine-env.js";
 import { resolveBin } from "../shared/resolve-bin.js";
+import { promptArgument } from "../shared/prompt-arg.js";
+import { createUtf8ChunkDecoder } from "../shared/utf8-chunks.js";
 import { tailTranscriptLines, type TranscriptTailer } from "./transcript-tailer.js";
 import { stripDisallowedCliFlags } from "../shared/cli-flag-policy.js";
 import { capAppend, ENGINE_LINE_BUF_MAX, ENGINE_OUTPUT_MAX } from "../shared/cap-append.js";
@@ -59,7 +61,7 @@ export function buildGrokHeadlessArgs(opts: EngineRunOpts, prompt: string, sessi
   if (opts.resumeSessionId) args.push("--resume", sessionId);
   args.push("--always-approve", "--output-format", "streaming-json");
   args.push(...grokCliFlags(opts.cliFlags));
-  args.push("-p", prompt);
+  args.push("-p", promptArgument(prompt));
   return args;
 }
 
@@ -666,17 +668,19 @@ export class GrokEngine implements InterruptibleEngine {
       }, TRANSCRIPT_DISCOVER_POLL_MS);
       transcriptDiscover.unref?.();
 
+      const decodeStdout = createUtf8ChunkDecoder();
+      const decodeStderr = createUtf8ChunkDecoder();
       proc.stdout.on("data", (d: Buffer) => {
         // Cap the unterminated-line buffer so a stream that never emits a newline
         // cannot grow it without bound (AR-09).
-        lineBuf = capAppend(lineBuf, d.toString(), ENGINE_LINE_BUF_MAX);
+        lineBuf = capAppend(lineBuf, decodeStdout(d), ENGINE_LINE_BUF_MAX);
         const lines = lineBuf.split("\n");
         lineBuf = lines.pop() || "";
         for (const line of lines) handleParsed(parseGrokJsonLine(line));
       });
 
       proc.stderr.on("data", (d: Buffer) => {
-        const chunk = d.toString();
+        const chunk = decodeStderr(d);
         stderr = (stderr + chunk).slice(-STDERR_MAX);
         for (const line of chunk.trim().split("\n").filter(Boolean)) logger.debug(`[grok stderr] ${line}`);
       });

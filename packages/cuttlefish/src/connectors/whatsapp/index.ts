@@ -80,7 +80,13 @@ export class WhatsAppConnector implements Connector {
     this.handler = handler;
   }
 
+  /** Read through a method: `stop()` can run during any `await` in `connect()`. */
+  private isStopped(): boolean {
+    return this.connectionStatus === "stopped";
+  }
+
   async start(): Promise<void> {
+    this.connectionStatus = "starting";
     try {
       await this.connect();
     } catch (err) {
@@ -101,7 +107,12 @@ export class WhatsAppConnector implements Connector {
     logger.info(`WhatsApp reconnecting in ${delay / 1000}s (attempt ${this.reconnectAttempts})`);
     this.reconnectTimer = setTimeout(() => {
       void this.connect().catch((err) => {
-        logger.error(`WhatsApp reconnect failed: ${err instanceof Error ? err.message : String(err)}`);
+        if (this.isStopped()) return;
+        this.connectionStatus = "error";
+        this.lastError = err instanceof Error ? err.message : String(err);
+        logger.error(`WhatsApp reconnect failed: ${this.lastError}`);
+        // No socket was created, so no "close" event will schedule the next try.
+        this.scheduleReconnect();
       });
     }, delay);
   }
@@ -111,6 +122,10 @@ export class WhatsAppConnector implements Connector {
 
     // Fetch latest WA Web version to avoid 405 rejections from outdated version
     const { version } = await fetchLatestWaWebVersion().catch(() => ({ version: undefined }));
+
+    // Stopped while preparing, for example by a config reload. A socket opened now
+    // would have no owner and would compete with the new connector for the account.
+    if (this.isStopped()) return;
 
     this.sock = makeWASocket({
       auth: state,
@@ -145,7 +160,9 @@ export class WhatsAppConnector implements Connector {
           clearInterval(interval);
         }
         this.typingIntervals.clear();
-        if (!isLoggedOut && this.connectionStatus !== "stopped") {
+        if (!isLoggedOut && !this.isStopped()) {
+          this.connectionStatus = "error";
+          this.lastError = `Connection closed${statusCode ? ` (${statusCode})` : ""}; reconnecting`;
           this.scheduleReconnect();
         } else {
           this.connectionStatus = "stopped";
