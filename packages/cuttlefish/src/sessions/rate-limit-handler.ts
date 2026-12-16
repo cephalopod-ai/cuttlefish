@@ -239,12 +239,15 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
         nextMeta.engineOverride = {
           originalEngine: sourceEngine,
           originalEngineSessionId: session.engineSessionId,
+          originalModel: session.model ?? null,
           until: until.toISOString(),
           syncSince,
         };
 
         updateSession(session.id, {
           engine: fallbackName,
+          // Later turns run with session.model, and a model id belongs to one engine.
+          model: fallbackConfig.model ?? null,
           // Keep the original engine_session_id intact for later restore; the fallback engine will return its own thread id.
           status: "running",
           lastActivity: new Date().toISOString(),
@@ -307,7 +310,7 @@ export async function handleRateLimit(opts: RateLimitHandlerOpts): Promise<RateL
           // expired — every subsequent turn routed to the wrong engine. Revert the
           // override immediately so the next turn retries on the original engine,
           // then rethrow for the caller's normal error handling.
-          updateSession(session.id, { engine: sourceEngine, engineSessionId: session.engineSessionId });
+          updateSession(session.id, { engine: sourceEngine, model: session.model ?? null, engineSessionId: session.engineSessionId });
           patchSessionTransportMeta(session.id, (current) => {
             const next = { ...current };
             delete (next as Record<string, unknown>).engineOverride;

@@ -20,7 +20,7 @@ Credentials and provider configuration live in `~/.hermes` (`.env` and/or `auth.
 
 ### Chat Mode — `HermesAcpEngine`
 
-The primary work engine. Cuttlefish spawns `hermes acp` once per session and communicates with it over **ndjson JSON-RPC 2.0** (the Agent Client Protocol, ACP). The process is kept warm across turns so context and Hermes's own memory survive between messages.
+The primary work engine. Cuttlefish spawns `hermes acp` once per session and communicates with it over **ndjson JSON-RPC 2.0** (the Agent Client Protocol, ACP). The process is kept warm across turns so context and Hermes's own memory survive between messages. After 30 minutes without a turn the process ends, and the next turn reloads the conversation in a new one through `session/load`. The Vibe engine follows the same rule.
 
 - Real token streaming via `session/update` notifications
 - Auto-approves all permission requests (see [Auto-approve](#auto-approve))

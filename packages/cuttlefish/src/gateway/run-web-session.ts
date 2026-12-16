@@ -38,6 +38,7 @@ import { maybeEmitTalkGraph } from "../talk/graph.js";
 import { createModelFallbackHandoff, isQueuedHandoff } from "./model-fallback.js";
 import { connectorReplyOptions, deliverConnectorReply } from "./connector-reply.js";
 import { isTurnSuperseded, clearSupersededTurnMeta } from "./session-turn-state.js";
+import { isGatewayShuttingDown } from "./shutdown-state.js";
 import { resultAlreadyInStreamedBlocks, shouldPreserveStreamedBlocks } from "./streamed-blocks.js";
 import type { ApiContext } from "./api/context.js";
 import { parseLeaseTransportMeta } from "../orchestration/lease-meta.js";
@@ -191,6 +192,10 @@ export async function runWebSession(
     });
     if (telemetry) logger.debug(`manager_delegation ${JSON.stringify(telemetry)}`);
   };
+
+  // Declared here so every exit can stop it: left running, it would put a failed
+  // session back to "running" every few seconds.
+  let runHeartbeat: ReturnType<typeof setInterval> | undefined;
 
   // Let the manager read the task and prepare bounded child briefs through
   // the normal delegation API. Keyword-only fan-out supplied roles without
@@ -442,7 +447,7 @@ export async function runWebSession(
       ?? config.orchestration?.leaseDurationMs);
     const heartbeatMs = ttl ? Math.min(10_000, Math.max(1, Math.floor(ttl / 3))) : 10_000;
     let lastHeartbeatAt = 0;
-    const runHeartbeat = setInterval(() => {
+    runHeartbeat = setInterval(() => {
       const live = getSession(currentSession.id);
       if (!live || live.executionBoundary?.cancelled || live.transportMeta?.latestRunId !== currentSession.transportMeta?.latestRunId) {
         clearInterval(runHeartbeat);
@@ -1008,6 +1013,12 @@ export async function runWebSession(
     const latestBeforeCompletion = getSession(currentSession.id);
     if (!latestBeforeCompletion || latestBeforeCompletion.executionBoundary?.cancelled
       || latestBeforeCompletion.transportMeta?.latestRunId !== currentSession.transportMeta?.latestRunId) return;
+    if (quietPreempted && isGatewayShuttingDown() && latestBeforeCompletion.status === "interrupted") {
+      // Shutdown already marked this session for resume. Settling it as idle would
+      // drop it from the list the next gateway offers to the operator.
+      logger.info(`Web session ${currentSession.id} left interrupted for resume after restart`);
+      return;
+    }
     const checkpointPaused = isHumanCheckpointPaused(latestBeforeCompletion);
     const completedSession = updateSession(currentSession.id, {
       engineOutcome: quietPreempted ? undefined : result,
@@ -1099,6 +1110,8 @@ export async function runWebSession(
     });
     if (!provisional) maybeEmitTalkGraph(currentSession.id, "completed", { getSession, emit: context.emit });
     logger.error(`Web session ${currentSession.id} error: ${errMsg}`);
+  } finally {
+    clearInterval(runHeartbeat);
   }
 }
 

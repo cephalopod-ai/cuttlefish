@@ -12,6 +12,9 @@ import { capAppend, ENGINE_OUTPUT_MAX } from "../shared/cap-append.js";
 
 const TURN_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000;
 const HANDSHAKE_TIMEOUT_MS = 60_000;
+/** End a session's host process after this long without a turn. The next turn
+ *  starts a new one and reloads the conversation with session/load. */
+const IDLE_PROCESS_MS = 30 * 60_000;
 const ALLOW_ALWAYS = { outcome: { outcome: "selected", optionId: "allow_always" } };
 
 interface ProcHandle {
@@ -26,6 +29,9 @@ interface VibeProc {
   handle: ProcHandle;
   alive: boolean;
   vibeSessionId?: string;
+  /** Reason passed to kill(), reported instead of the generic exit error. */
+  terminationReason?: string;
+  idleTimer?: ReturnType<typeof setTimeout>;
   modelSelection: AcpModelSelection;
   initialized: Promise<void>;
 }
@@ -45,6 +51,8 @@ export class VibeAcpEngine implements InterruptibleEngine {
   private active = new Set<string>();
   /** Overridable in tests to shorten the handshake timeout. */
   protected handshakeTimeoutMs = HANDSHAKE_TIMEOUT_MS;
+  /** Overridable in tests to shorten the idle limit. */
+  protected idleProcessMs = IDLE_PROCESS_MS;
 
   /** Test seam — overridden in unit tests to inject a fake server. */
   protected spawnProc(bin: string, cwd: string): ProcHandle {
@@ -105,6 +113,7 @@ export class VibeAcpEngine implements InterruptibleEngine {
     this.active.add(cuttlefishId);
     const bin = resolveBin("vibe-acp", opts.bin);
     const p = this.getOrSpawn(cuttlefishId, bin, opts.cwd);
+    clearTimeout(p.idleTimer);
     const { rpc } = p.handle;
 
     let freshSession = false;
@@ -155,7 +164,7 @@ export class VibeAcpEngine implements InterruptibleEngine {
         }),
       ]);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = p.terminationReason ?? (e instanceof Error ? e.message : String(e));
       logger.warn(`[vibe-acp] handshake error for ${cuttlefishId}: ${msg}`);
       p.alive = false;
       try { p.handle.killProc(); } catch { /* ignore */ }
@@ -213,7 +222,7 @@ export class VibeAcpEngine implements InterruptibleEngine {
         error,
       };
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = p.terminationReason ?? (e instanceof Error ? e.message : String(e));
       logger.warn(`[vibe-acp] turn error for ${cuttlefishId}: ${msg}`);
       this.active.delete(cuttlefishId);
       return {
@@ -224,13 +233,27 @@ export class VibeAcpEngine implements InterruptibleEngine {
       };
     } finally {
       if (watchdog) clearTimeout(watchdog);
+      this.scheduleIdleExit(cuttlefishId, p);
     }
   }
 
-  kill(sessionId: string): void {
+  /** Without this, every session ever used would keep its own host process. */
+  private scheduleIdleExit(sessionId: string, p: VibeProc): void {
+    if (!p.alive || this.procs.get(sessionId) !== p) return;
+    p.idleTimer = setTimeout(() => {
+      if (this.active.has(sessionId) || this.procs.get(sessionId) !== p) return;
+      logger.info(`[vibe-acp] ending idle process for ${sessionId}`);
+      this.kill(sessionId);
+    }, this.idleProcessMs);
+    p.idleTimer.unref?.();
+  }
+
+  kill(sessionId: string, reason = "Interrupted"): void {
     const p = this.procs.get(sessionId);
     if (!p) return;
     p.alive = false;
+    p.terminationReason = reason;
+    clearTimeout(p.idleTimer);
     try { p.handle.killProc(); } catch { /* ignore */ }
     this.procs.delete(sessionId);
   }
@@ -241,14 +264,10 @@ export class VibeAcpEngine implements InterruptibleEngine {
   }
 
   killAll(): void {
-    for (const p of this.procs.values()) {
-      p.alive = false;
-      try { p.handle.killProc(); } catch { /* ignore */ }
-    }
-    this.procs.clear();
+    for (const sessionId of [...this.procs.keys()]) this.kill(sessionId, "Interrupted: gateway shutting down");
   }
 
-  /** No shared idle pool — per-session procs recycle via kill on org reload. */
+  /** No shared idle pool. Idle hosts end by themselves; see scheduleIdleExit. */
   killIdle(): void {
     /* no-op */
   }

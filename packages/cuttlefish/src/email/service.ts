@@ -7,6 +7,8 @@ import { logger } from "../shared/logger.js";
 import { sanitizeUploadFilename } from "../gateway/files/storage.js";
 import { emailMessageId, getEmailMessage, listEmailInboxHealth, listEmailMessages, persistEmailMessageWithState, resolveEmailIngestState, setEmailInboxHealth } from "./store.js";
 
+const UNPROCESSABLE_PREFIX = "message could not be read: ";
+
 /** Default hard cap on a single raw message's size (25 MiB). Overridable per inbox. */
 const DEFAULT_MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
 
@@ -181,6 +183,38 @@ export class EmailService {
     return getEmailMessage(messageId);
   }
 
+  /** Store a message that could not be read as a visible error. A record already
+   *  cached from an earlier poll keeps its content and ingest state. */
+  private recordUnprocessable(
+    inboxId: string,
+    providerMessageId: string,
+    reason: string,
+    existing?: EmailMessageRecord,
+  ): EmailMessageRecord {
+    if (existing) return { ...existing, status: "error", error: reason };
+    const id = emailMessageId(inboxId, providerMessageId);
+    return persistEmailMessageWithState({
+      id,
+      inboxId,
+      providerMessageId,
+      messageIdHeader: null,
+      threadKey: id,
+      fromAddress: null,
+      toAddresses: [],
+      ccAddresses: [],
+      subject: null,
+      receivedAt: null,
+      textBody: "",
+      htmlBody: null,
+      headers: {},
+      authResults: null,
+      attachments: [],
+      status: "error",
+      sessionId: null,
+      error: reason,
+    }, { status: "error", sessionId: null, error: reason });
+  }
+
   async checkAll(): Promise<EmailCheckResult[]> {
     const results: EmailCheckResult[] = [];
     for (const inbox of this.config.inboxes ?? []) {
@@ -205,28 +239,8 @@ export class EmailService {
         // Resource bound: never parse/persist an oversized raw message — mailparser
         // would load the whole buffer into memory. Record it as a visible error.
         if (message.raw.length > maxBytes) {
-          const id = emailMessageId(inbox.id, message.providerMessageId);
           const reason = `message exceeds size limit (${message.raw.length} > ${maxBytes} bytes)`;
-          results.push(persistEmailMessageWithState({
-            id,
-            inboxId: inbox.id,
-            providerMessageId: message.providerMessageId,
-            messageIdHeader: null,
-            threadKey: id,
-            fromAddress: null,
-            toAddresses: [],
-            ccAddresses: [],
-            subject: null,
-            receivedAt: null,
-            textBody: "",
-            htmlBody: null,
-            headers: {},
-            authResults: null,
-            attachments: [],
-            status: "error",
-            sessionId: null,
-            error: reason,
-          }, { status: "error", sessionId: null, error: reason }));
+          results.push(this.recordUnprocessable(inbox.id, message.providerMessageId, reason));
           await this.client.markSeen(inbox, message.providerMessageId).catch(() => {});
           continue;
         }
@@ -235,21 +249,35 @@ export class EmailService {
         // introduced the UIDVALIDITY-namespaced identity does not re-ingest the backlog.
         const existing = resolveEmailIngestState(inbox.id, message.providerMessageId);
         const existingMessage = existing?.emailMessageId ? getEmailMessage(existing.emailMessageId) : undefined;
-        const normalized = await normalizeEmail(inbox, message.providerMessageId, message.raw);
+        let normalized: Awaited<ReturnType<typeof normalizeEmail>>;
+        try {
+          normalized = await normalizeEmail(inbox, message.providerMessageId, message.raw);
+        } catch (err) {
+          // One message that cannot be read must not stop the poll: it stays
+          // unread, so it would fail every later poll and hold back all mail.
+          // Storage failures below still do, because they affect every message.
+          const reason = `${UNPROCESSABLE_PREFIX}${err instanceof Error ? err.message : String(err)}`;
+          logger.warn(`[email] Inbox "${inbox.id}": ${reason}`);
+          results.push(this.recordUnprocessable(inbox.id, message.providerMessageId, reason, existingMessage));
+          continue;
+        }
         const persistedAttachments: EmailAttachmentRecord[] = existingMessage?.attachments?.length
           ? existingMessage.attachments
           : await persistAttachments(normalized.record.id, normalized.attachments);
         // Preserve the prior lifecycle status (never downgrade error -> cached) and
         // write the message + its ingest/dedup state atomically so the two tables
         // cannot diverge.
-        const baseStatus = existing?.status ?? normalized.record.status;
+        // An earlier read failure is not a lifecycle status: this read succeeded.
+        const unreadBefore = existing?.error?.startsWith(UNPROCESSABLE_PREFIX) === true;
+        const baseStatus = (unreadBefore ? undefined : existing?.status) ?? normalized.record.status;
+        const baseError = unreadBefore ? null : existing?.error ?? null;
         const persisted = persistEmailMessageWithState({
           ...normalized.record,
           attachments: persistedAttachments,
           status: baseStatus,
           sessionId: existing?.sessionId ?? null,
-          error: existing?.error ?? null,
-        }, { status: baseStatus, sessionId: existing?.sessionId ?? null, error: existing?.error ?? null });
+          error: baseError,
+        }, { status: baseStatus, sessionId: existing?.sessionId ?? null, error: baseError });
         // Fail-closed: auto-ingest of untrusted external mail requires explicit opt-in.
         // `dispatching` and `ingested` are already-claimed states that must never be
         // re-dispatched (at-most-once across a crash/replay).

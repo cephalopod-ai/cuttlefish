@@ -84,3 +84,30 @@ describe("fileIdsToMedia", () => {
     expect(files.fileIdsToMedia("nope")).toEqual([]);
   });
 });
+
+describe("rehomeAttachmentsToSession with repeated filenames", () => {
+  // Browsers name every pasted screenshot "image.png".
+  it("keeps both files when two uploads share a name", () => {
+    seedFilesDirUpload("paste-1", "image.png", Buffer.from("FIRST"));
+    seedFilesDirUpload("paste-2", "image.png", Buffer.from("SECOND"));
+    files.rehomeAttachmentsToSession(["paste-1", "paste-2"], "sess-pastes");
+
+    const first = reg.getFile("paste-1")!.path!;
+    const second = reg.getFile("paste-2")!.path!;
+    expect(first).not.toBe(second);
+    expect(fs.readFileSync(first, "utf-8")).toBe("FIRST");
+    expect(fs.readFileSync(second, "utf-8")).toBe("SECOND");
+    expect(path.basename(first)).toBe("image.png");
+    expect(path.basename(second)).toBe("image.png");
+  });
+
+  it("does not replace a file attached to the session by an earlier message", () => {
+    seedFilesDirUpload("early", "notes.zip", Buffer.from("EARLY"));
+    files.rehomeAttachmentsToSession(["early"], "sess-two-turns");
+    seedFilesDirUpload("late", "notes.zip", Buffer.from("LATE"));
+    files.rehomeAttachmentsToSession(["late"], "sess-two-turns");
+
+    expect(fs.readFileSync(reg.getFile("early")!.path!, "utf-8")).toBe("EARLY");
+    expect(fs.readFileSync(reg.getFile("late")!.path!, "utf-8")).toBe("LATE");
+  });
+});

@@ -10,6 +10,8 @@ import { buildEngineEnv } from "../shared/engine-env.js";
 import { readFirstLineSync } from "../shared/first-line.js";
 import { codexMcpConfigFlagsFromFile } from "../mcp/resolver.js";
 import { stripDisallowedCliFlags } from "../shared/cli-flag-policy.js";
+import { promptArgument } from "../shared/prompt-arg.js";
+import { createUtf8ChunkDecoder } from "../shared/utf8-chunks.js";
 
 const CODEX_SESSIONS_DIR = path.join(os.homedir(), ".codex", "sessions");
 
@@ -321,8 +323,10 @@ export class CodexEngine implements InterruptibleEngine {
       }, TURN_TIMEOUT_MS);
       hardTimeout.unref?.();
 
+      const decodeStdout = createUtf8ChunkDecoder();
+      const decodeStderr = createUtf8ChunkDecoder();
       proc.stdout.on("data", (d: Buffer) => {
-        lineBuf += d.toString();
+        lineBuf += decodeStdout(d);
         const lines = lineBuf.split("\n");
         lineBuf = lines.pop() || "";
         for (const line of lines) {
@@ -374,7 +378,7 @@ export class CodexEngine implements InterruptibleEngine {
       });
 
       proc.stderr.on("data", (d: Buffer) => {
-        const chunk = d.toString();
+        const chunk = decodeStderr(d);
         stderr += chunk;
         // Keep only the last 10KB of stderr to bound memory usage
         if (stderr.length > STDERR_MAX) {
@@ -490,7 +494,7 @@ export class CodexEngine implements InterruptibleEngine {
     if (opts.cwd) args.push("-C", opts.cwd);
     args.push(...codexMcpConfigFlagsFromFile(opts.mcpConfigPath));
     args.push(...codexCliFlags(opts.cliFlags));
-    args.push(prompt);
+    args.push(promptArgument(prompt));
     return args;
   }
 
@@ -502,7 +506,7 @@ export class CodexEngine implements InterruptibleEngine {
     args.push(...codexMcpConfigFlagsFromFile(opts.mcpConfigPath));
     args.push(...codexCliFlags(opts.cliFlags));
     args.push(opts.resumeSessionId!);
-    args.push(prompt);
+    args.push(promptArgument(prompt));
     return args;
   }
 

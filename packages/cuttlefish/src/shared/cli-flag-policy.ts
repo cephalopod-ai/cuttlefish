@@ -41,27 +41,45 @@ const DISALLOWED_CLI_FLAGS = new Set<string>([
 /** Any flag beginning with one of these (case-insensitive) is disallowed. */
 const DISALLOWED_PREFIXES = ["--dangerously"];
 
+/** Values that lift an engine's sandbox whichever flag carries them, for example
+ *  Codex `--sandbox danger-full-access` or `-c sandbox_mode="danger-full-access"`. */
+const DISALLOWED_VALUE = "danger-full-access";
+
 /** Normalize `--flag=value` / `--Flag` to a comparable bare flag token. */
 function bareFlag(flag: string): string {
   return flag.split("=")[0].trim().toLowerCase();
 }
 
-/** Returns the first disallowed flag in the list, or undefined if all are allowed. */
-export function findDisallowedCliFlag(flags: readonly string[]): string | undefined {
-  for (const flag of flags) {
-    const bare = bareFlag(flag);
-    if (DISALLOWED_CLI_FLAGS.has(bare)) return flag;
-    if (DISALLOWED_PREFIXES.some((prefix) => bare.startsWith(prefix))) return flag;
-  }
-  return undefined;
+interface FlagGroup {
+  tokens: string[];
+  disallowed: boolean;
 }
 
-/** Drop any disallowed flags (spawn-path defense-in-depth). Returns the kept flags. */
+/** Pair each flag with the separate values that follow it, so that both are judged
+ *  and removed together. */
+function groupFlags(flags: readonly string[]): FlagGroup[] {
+  const groups: FlagGroup[] = [];
+  for (const token of flags) {
+    const current = groups.at(-1);
+    const isValue = !token.startsWith("-") && current !== undefined;
+    const group = isValue ? current : { tokens: [], disallowed: false };
+    if (!isValue) groups.push(group);
+    group.tokens.push(token);
+    const bare = bareFlag(token);
+    group.disallowed ||= token.toLowerCase().includes(DISALLOWED_VALUE)
+      || DISALLOWED_CLI_FLAGS.has(bare)
+      || DISALLOWED_PREFIXES.some((prefix) => bare.startsWith(prefix));
+  }
+  return groups;
+}
+
+/** Returns the first disallowed flag in the list, or undefined if all are allowed. */
+export function findDisallowedCliFlag(flags: readonly string[]): string | undefined {
+  return groupFlags(flags).find((group) => group.disallowed)?.tokens[0];
+}
+
+/** Drop any disallowed flags and their values (spawn-path defense-in-depth). Returns
+ *  the kept flags. A value left behind would reach the CLI as a positional prompt. */
 export function stripDisallowedCliFlags(flags: readonly string[]): string[] {
-  return flags.filter((flag) => {
-    const bare = bareFlag(flag);
-    if (DISALLOWED_CLI_FLAGS.has(bare)) return false;
-    if (DISALLOWED_PREFIXES.some((prefix) => bare.startsWith(prefix))) return false;
-    return true;
-  });
+  return groupFlags(flags).filter((group) => !group.disallowed).flatMap((group) => group.tokens);
 }

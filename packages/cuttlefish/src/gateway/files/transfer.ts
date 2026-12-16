@@ -8,7 +8,7 @@ import { logger } from "../../shared/logger.js";
 import { readResponseJson, readResponseText } from "../../shared/fetch-response.js";
 import { badRequest, BodyTooLargeError, json, readBody } from "./responses.js";
 import { readFileUnderPolicy } from "./read-security.js";
-import { FILES_DIR, expandPath } from "./storage.js";
+import { FILES_DIR, expandPath, isServablePath } from "./storage.js";
 
 interface TransferSpec {
   file: string;
@@ -60,8 +60,11 @@ export function resolveFileSpec(spec: TransferSpec, context: ApiContext): { buff
 
   const meta = getFile(spec.file);
   if (meta) {
-    const filePath = path.join(FILES_DIR, meta.id, meta.filename);
-    if (!fs.existsSync(filePath)) {
+    // Session uploads live under UPLOADS_DIR and only their recorded path says
+    // where. Same candidates and containment rule as GET /api/files/:id.
+    const filePath = [path.join(FILES_DIR, meta.id, meta.filename), meta.path]
+      .find((candidate): candidate is string => !!candidate && isServablePath(candidate) && fs.existsSync(candidate));
+    if (!filePath) {
       throw new Error(`Managed file ${spec.file} exists in DB but not on disk`);
     }
     const stat = fs.statSync(filePath);

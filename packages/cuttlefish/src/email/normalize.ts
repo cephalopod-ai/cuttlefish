@@ -15,13 +15,16 @@ interface ParsedAttachment {
   cid?: string | null;
 }
 
+/** mailparser returns a bare value for one entry and an array for several. */
+type OneOrMany<T> = T | T[];
+
 interface ParsedMailLike {
-  references?: string[];
+  references?: OneOrMany<string>;
   inReplyTo?: string | null;
   messageId?: string | null;
   from?: ParsedAddressList;
-  to?: ParsedAddressList;
-  cc?: ParsedAddressList;
+  to?: OneOrMany<ParsedAddressList>;
+  cc?: OneOrMany<ParsedAddressList>;
   subject?: string | null;
   date?: Date | null;
   text?: string | null;
@@ -51,8 +54,16 @@ export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAX_TEXT_BODY_CHARS = 200_000;
 
-function cleanAddressList(value: ParsedAddressList | undefined): string[] {
-  return value?.value?.map((entry) => entry.address).filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0) ?? [];
+function asArray<T>(value: OneOrMany<T> | null | undefined): T[] {
+  if (value === null || value === undefined) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function cleanAddressList(value: OneOrMany<ParsedAddressList> | undefined): string[] {
+  return asArray(value)
+    .flatMap((list) => list.value ?? [])
+    .map((entry) => entry.address)
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
 }
 
 function headerMap(mail: ParsedMailLike): Record<string, string> {
@@ -64,7 +75,7 @@ function headerMap(mail: ParsedMailLike): Record<string, string> {
 }
 
 function threadKey(mail: ParsedMailLike, providerMessageId: string): string {
-  const refs = mail.references?.map((entry) => entry.trim()).filter(Boolean) ?? [];
+  const refs = asArray(mail.references).map((entry) => entry.trim()).filter(Boolean);
   const inReplyTo = typeof mail.inReplyTo === "string" ? mail.inReplyTo.trim() : "";
   const messageId = typeof mail.messageId === "string" ? mail.messageId.trim() : "";
   const seed = refs[0] || inReplyTo || messageId || providerMessageId;

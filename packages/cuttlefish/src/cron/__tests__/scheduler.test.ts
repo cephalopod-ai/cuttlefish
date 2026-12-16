@@ -183,3 +183,50 @@ describe("startCronJobRun", () => {
     await first;
   });
 });
+
+describe("cron failure visibility and configuration", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    appendRunLog.mockReset();
+    runCronJob.mockReset();
+    getSessionBySessionKey.mockReset();
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("sends the configured failure alert when a run times out", async () => {
+    vi.useFakeTimers();
+    const { startCronJobRun } = await import("../scheduler.js");
+    runCronJob.mockReturnValueOnce(new Promise<CronRunEntry>(() => {}));
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    const config = { cron: { maxRunMs: 1000, alertConnector: "slack", alertChannel: "#ops" } } as any;
+
+    startCronJobRun(makeJob(), { getEngine: vi.fn() } as any, config, new Map([["slack", { sendMessage }]]) as any, "scheduled");
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(sendMessage).toHaveBeenCalledWith({ channel: "#ops" }, expect.stringContaining("timed out"));
+  });
+
+  it("does not expire a run at once when maxRunMs exceeds the timer range", async () => {
+    vi.useFakeTimers();
+    const { startCronJobRun } = await import("../scheduler.js");
+    runCronJob.mockReturnValueOnce(new Promise<CronRunEntry>(() => {}));
+    startCronJobRun(makeJob(), { getEngine: vi.fn() } as any, { cron: { maxRunMs: 60 * 24 * 60 * 60 * 1000 } } as any, new Map(), "scheduled");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(appendRunLog).not.toHaveBeenCalled();
+  });
+
+  it("runs the next job with a configuration reloaded after startup", async () => {
+    const { loadJobs } = await import("../jobs.js");
+    vi.mocked(loadJobs).mockReturnValue([makeJob()]);
+    const { startScheduler, setSchedulerConfig, triggerCronJob, stopScheduler } = await import("../scheduler.js");
+    runCronJob.mockResolvedValue(makeRun("success"));
+    const before = { engines: { default: "claude" } } as any;
+    const after = { engines: { default: "codex" } } as any;
+    startScheduler([], {} as any, before, new Map());
+    setSchedulerConfig(after);
+    await triggerCronJob("job-1");
+    expect(runCronJob.mock.calls[0]![2]).toBe(after);
+    stopScheduler();
+  });
+});

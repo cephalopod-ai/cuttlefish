@@ -7,6 +7,7 @@ import type { HookRegistry } from "../hook-registry.js";
 import type { PtyLifecycleManager } from "../../engines/pty-lifecycle.js";
 import type { OrchestrationRuntime } from "../../orchestration/runtime.js";
 import type { GatewayWebSocket } from "./transports.js";
+import { beginGatewayShutdown } from "../shutdown-state.js";
 
 export type GatewayCleanup = () => Promise<void>;
 
@@ -73,6 +74,7 @@ export function createGatewayCleanup({
 }: GatewayCleanupDeps): GatewayCleanup {
   return async () => {
     logger.info("Gateway cleanup starting...");
+    beginGatewayShutdown();
 
     try {
       stopStatusReconciler();

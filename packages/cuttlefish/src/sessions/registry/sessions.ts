@@ -475,7 +475,7 @@ export function listSessionsForGroup(
 
 export function searchSessions(query: string, limit = 100): Session[] {
   const db = initDb();
-  const like = `%${query.replace(/[%_]/g, (m) => `\\${m}`)}%`;
+  const like = `%${query.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
   const rows = db
     .prepare(
       `SELECT * FROM sessions

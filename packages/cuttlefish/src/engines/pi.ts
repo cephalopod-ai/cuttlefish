@@ -6,6 +6,7 @@ import readline from "node:readline";
 import type { InterruptibleEngine, EngineRunOpts, EngineResult } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { resolveBin } from "../shared/resolve-bin.js";
+import { promptArgument } from "../shared/prompt-arg.js";
 import { CUTTLEFISH_HOME } from "../shared/paths.js";
 import { buildEngineEnv } from "../shared/engine-env.js";
 import { acquirePiMessageSlot, DEFAULT_PI_MESSAGES_PER_MINUTE } from "../shared/pi-throttle.js";
@@ -139,7 +140,7 @@ export class PiEngine implements InterruptibleEngine {
     }
     args.push("--session-id", piSessionId, "--session-dir", sessionDir);
     if (opts.cliFlags?.length) args.push(...stripDisallowedCliFlags(opts.cliFlags));
-    args.push(prompt);
+    args.push(promptArgument(prompt));
 
     logger.info(
       `Pi engine starting: ${bin} --provider ${provider ?? "(default)"} --model ${model}` +

@@ -4,7 +4,7 @@ import { logger } from "../shared/logger.js";
 import { handleTalkApi } from "../talk/routes.js";
 import { handleFilesRequest } from "./files.js";
 import { readJsonBody } from "./http-helpers.js";
-import { handleHookPost, isLoopback } from "./hook-endpoint.js";
+import { handleHookPost, hookSecretMatches, isLoopback } from "./hook-endpoint.js";
 import { openSecurityCheckpoint } from "./security-review.js";
 import { scanOrg } from "./org.js";
 import { resolveEffectiveExecution } from "./employee-execution.js";
@@ -42,7 +42,11 @@ export { isSensitiveConfigKey, sanitizeConfigForApi, deepMerge } from "./config-
 export { resolveUserHeader, deliverConnectorReply } from "./connector-reply.js";
 export { loadRawTranscript, scheduleTranscriptBackfill } from "./transcript-backfill.js";
 
-const HOOK_BODY_MAX_BYTES = 64 * 1024;
+// Hook payloads carry whole file contents and answers. The relay lets a tool call
+// through when the gateway gives no verdict, so a small cap was a policy bypass:
+// a padded command or a large write was never checked. Only a caller holding the
+// hook secret gets this allowance.
+const HOOK_BODY_MAX_BYTES = 32 * 1024 * 1024;
 const SESSION_LIST_PER_GROUP = 50;
 
 /** maxToolCalls is resolved here for the hook endpoint's PreToolUse counter,
@@ -114,6 +118,12 @@ export async function handleApiRequest(
         json(res, { message: "forbidden" }, 403);
         return;
       }
+      const hookSecret = req.headers["x-cuttlefish-hook-secret"];
+      const providedSecret = Array.isArray(hookSecret) ? hookSecret[0] : hookSecret;
+      if (!hookSecretMatches(context.hookSecret, providedSecret)) {
+        json(res, { message: "forbidden" }, 403);
+        return;
+      }
       const contentLength = Number(req.headers["content-length"] ?? NaN);
       if (Number.isFinite(contentLength) && contentLength > HOOK_BODY_MAX_BYTES) {
         json(res, { error: "Payload too large" }, 413);
@@ -130,7 +140,7 @@ export async function handleApiRequest(
           onSecurityReview: (input) => openSecurityCheckpoint(input, context),
           getMaxToolCalls: resolveMaxToolCallsForSession,
         },
-        req.headers["x-cuttlefish-hook-secret"] as string | undefined,
+        providedSecret,
         hookBody,
       );
       if (

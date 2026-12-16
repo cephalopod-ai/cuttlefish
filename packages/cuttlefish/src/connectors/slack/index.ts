@@ -32,6 +32,9 @@ export class SlackConnector implements Connector {
   private stopping = false;
   private channelNameCache = new Map<string, { name: string; cachedAt: number }>();
   private botUserId: string | null = null;
+  /** `channel:ts` of messages already accepted, oldest first. */
+  private readonly acceptedMessages = new Set<string>();
+  private static ACCEPTED_MESSAGES_MAX = 1000;
   private static CHANNEL_CACHE_TTL_MS = 3600_000; // 1 hour
   private static CHANNEL_CACHE_MAX_ENTRIES = 1000;
 
@@ -149,6 +152,24 @@ export class SlackConnector implements Connector {
     });
   }
 
+  /**
+   * Claim a message for one turn. Slack sends both a `message` and an
+   * `app_mention` event when the bot is mentioned inside a thread, and either may
+   * arrive first. Call this before the first `await`, so that the second event
+   * cannot pass while the first one is still fetching context.
+   */
+  private acceptOnce(channel: string, ts: string | undefined): boolean {
+    if (!ts) return true;
+    const key = `${channel}:${ts}`;
+    if (this.acceptedMessages.has(key)) return false;
+    this.acceptedMessages.add(key);
+    if (this.acceptedMessages.size > SlackConnector.ACCEPTED_MESSAGES_MAX) {
+      const oldest = this.acceptedMessages.values().next().value;
+      if (oldest !== undefined) this.acceptedMessages.delete(oldest);
+    }
+    return true;
+  }
+
   private async resolveChannelName(channelId: string): Promise<string | undefined> {
     const cached = this.channelNameCache.get(channelId);
     if (cached && Date.now() - cached.cachedAt < SlackConnector.CHANNEL_CACHE_TTL_MS) {
@@ -203,6 +224,10 @@ export class SlackConnector implements Connector {
       // Root channel messages are handled by app_mention instead.
       if ((event as any).channel_type !== "im" && !(event as any).thread_ts) {
         logger.debug(`[slack] Skipping root channel message (use @mention instead)`);
+        return;
+      }
+      if (!this.acceptOnce((event as any).channel, (event as any).ts)) {
+        logger.debug(`[slack] Message ${(event as any).ts} was already handled as a mention`);
         return;
       }
 
@@ -288,6 +313,10 @@ export class SlackConnector implements Connector {
       const mentionText = (event.text || "").replace(/<@[A-Z0-9]+>/g, "").trim();
       if (!mentionText) {
         logger.debug(`[slack] Empty mention text after stripping @, ignoring`);
+        return;
+      }
+      if (!this.acceptOnce(event.channel, event.ts)) {
+        logger.debug(`[slack] Mention ${event.ts} was already handled as a thread reply`);
         return;
       }
 

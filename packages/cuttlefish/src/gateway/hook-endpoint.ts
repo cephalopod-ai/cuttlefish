@@ -24,7 +24,9 @@ function realResolve(targetPath: string): string {
   // Bounded by path depth.
   for (let i = 0; i < 64; i += 1) {
     try {
-      const real = fs.realpathSync(current);
+      // The native call also returns the on-disk letter case. Without it,
+      // "CONFIG.yaml" names config.yaml on macOS yet fails the comparison.
+      const real = fs.realpathSync.native(current);
       return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
     } catch {
       const parent = path.dirname(current);
@@ -88,13 +90,15 @@ function controlPlaneReferenceFragments(): string[] {
 
 export function bashReferencesControlPlane(command: string): boolean {
   if (!command) return false;
-  const fragments = controlPlaneReferenceFragments();
-  return fragments.some((fragment) => command.includes(fragment));
+  // Compared without letter case: macOS and Windows filesystems ignore it.
+  const text = command.toLowerCase();
+  return controlPlaneReferenceFragments().some((fragment) => text.includes(fragment.toLowerCase()));
 }
 
 function extractFilePath(toolInput: unknown): string | null {
   if (!toolInput || typeof toolInput !== "object") return null;
-  const value = (toolInput as { file_path?: unknown }).file_path;
+  const input = toolInput as { file_path?: unknown; notebook_path?: unknown };
+  const value = input.file_path ?? input.notebook_path;
   return typeof value === "string" && value ? value : null;
 }
 
@@ -190,6 +194,12 @@ export function isLoopback(addr: string | undefined): boolean {
   return m !== null && m.slice(1).every((o) => Number(o) <= 255);
 }
 
+export function hookSecretMatches(expected: string, provided: string | undefined): boolean {
+  const a = Buffer.from(provided ?? "", "utf-8");
+  const b = Buffer.from(expected, "utf-8");
+  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
+}
+
 export function handleHookPost(
   ctx: HookEndpointCtx,
   providedSecret: string | undefined,
@@ -205,9 +215,7 @@ export function handleHookPost(
   if (!ctx.secret || ctx.secret.length === 0) {
     return { status: 401, body: "unauthorized" };
   }
-  const a = Buffer.from(providedSecret ?? "", "utf-8");
-  const b = Buffer.from(ctx.secret, "utf-8");
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  if (!hookSecretMatches(ctx.secret, providedSecret)) {
     return { status: 403, body: "forbidden" };
   }
   if (!body.cuttlefishSessionId || !body.hook?.hook_event_name) {

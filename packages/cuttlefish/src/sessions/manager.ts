@@ -54,6 +54,7 @@ import { SessionDispatcher, type RouteOptions } from "./session-dispatcher.js";
 import { queueDispatchAuthority } from "./execution-boundary.js";
 import { currentSessionAttempt, sessionDispatchDenial } from "../gateway/session-dispatch-authorization.js";
 import { isHumanCheckpointPaused } from "./human-checkpoint-state.js";
+import { isGatewayShuttingDown } from "../gateway/shutdown-state.js";
 export { mergeTransportMeta } from "./manager-helpers.js";
 export type { RouteOptions } from "./session-dispatcher.js";
 
@@ -188,6 +189,16 @@ export class SessionManager {
       return;
     }
     session = liveSession;
+    if (isGatewayShuttingDown()) {
+      // The engines are already stopped. One started now would outlive the gateway.
+      if (session.source === "cron") {
+        // No one can resend a scheduled run. Without an error it counts as a success.
+        updateSession(session.id, { status: "error", lastError: "Not started: the gateway was shutting down" });
+        return;
+      }
+      await replyMessageLogged(connector, target, "The gateway is restarting, so this message was not accepted. Please resend it in a moment.", session.id);
+      return;
+    }
 
     const engine = this.engines.get(session.engine);
     if (!engine) {

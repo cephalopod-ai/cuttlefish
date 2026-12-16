@@ -4,6 +4,7 @@ import fs from "node:fs";
 import type { InterruptibleEngine, EngineRunOpts, EngineResult } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { resolveBin } from "../shared/resolve-bin.js";
+import { createUtf8ChunkDecoder } from "../shared/utf8-chunks.js";
 import { buildAiderEngineEnv } from "./aider-env.js";
 import { getMessages } from "../sessions/registry/messages.js";
 import { buildOllamaPrompt } from "./ollama.js";
@@ -131,8 +132,10 @@ export class AiderEngine implements InterruptibleEngine {
       }, TURN_TIMEOUT_MS);
       hardTimeout.unref?.();
 
+      const decodeStdout = createUtf8ChunkDecoder();
+      const decodeStderr = createUtf8ChunkDecoder();
       proc.stdout.on("data", (chunk: Buffer | string) => {
-        const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        const text = decodeStdout(chunk);
         if (!text) return;
         // Keep the stall watchdog alive, but DON'T stream aider's stdout chrome as chat
         // text — the clean per-turn result comes from the chat-history file on close.
@@ -141,7 +144,7 @@ export class AiderEngine implements InterruptibleEngine {
       });
 
       proc.stderr.on("data", (chunk: Buffer | string) => {
-        const text = typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+        const text = decodeStderr(chunk);
         if (!text) return;
         opts.onActivity?.();
         stderr = (stderr + text).slice(-STDERR_MAX);
