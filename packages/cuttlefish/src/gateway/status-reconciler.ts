@@ -1,3 +1,4 @@
+import { waitingForRunPermit } from "../sessions/run-permit.js";
 import type { Engine } from "../shared/types.js";
 import { listSessions, updateSession } from "../sessions/registry.js";
 import { notifyParentSession } from "../sessions/callbacks.js";
@@ -9,11 +10,8 @@ const DEFAULT_INTERVAL_MS = 15_000;
  *  in flight. A "running" session whose heartbeat is older than this has no
  *  live turn driving it — the completion event was lost.
  *
- *  Queued-but-not-started turns are safe: the POST handler sets
- *  status:"running" + lastActivity synchronously at enqueue, and runWebSession
- *  re-sets both when the queued turn actually starts (and the 5s heartbeat
- *  takes over). Worst case a long-delayed queue item gets its spinner cleared
- *  here and re-armed by session:started when the turn begins. */
+ *  Waiting for global capacity can exceed this window. Both reconcilers
+ *  consult sessionHasLiveTurn before reporting a dead worker. */
 export const DEFAULT_STALE_MS = 45_000;
 
 export interface StatusReconcilerDeps {
@@ -37,6 +35,7 @@ export function sessionHasLiveTurn(
   session: Pick<import("../shared/types.js").Session, "id" | "engine">,
   engines: Map<string, Engine>,
 ): boolean {
+  if (waitingForRunPermit(session.id)) return true;
   const engine = engines.get(session.engine);
   return !!engine && (
     "isTurnRunning" in engine

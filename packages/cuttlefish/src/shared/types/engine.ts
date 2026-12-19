@@ -127,6 +127,7 @@ export interface GlobalModelFallbackConfig {
   defaultMode?: ModelFallbackMode;
   globalChain?: ModelFallbackTarget[];
   triggers?: Partial<Record<EngineFailureReason, boolean>>;
+  /** Compatibility only. The gateway uses a fixed handoff format. */
   handoff?: {
     createSummary?: boolean;
     includeArtifacts?: boolean;
@@ -134,6 +135,7 @@ export interface GlobalModelFallbackConfig {
     includeOpenQuestions?: boolean;
     includeRecentTranscriptTurns?: number;
   };
+  /** Compatibility only. No automatic return policy is applied. */
   returnPolicy?: { whenPrimaryAvailable?: "ask_user" | "auto" | "never" | "stay_on_fallback" };
 }
 

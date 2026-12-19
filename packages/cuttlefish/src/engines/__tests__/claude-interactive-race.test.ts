@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { findTranscriptForSession } from "../claude-transcript.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { withTempCuttlefishHome } from "../../test-utils/cuttlefish-home.js";
 
@@ -60,7 +63,8 @@ import { spawnPty } from "../pty-stream.js";
 
 const flush = () => new Promise((r) => setTimeout(r, 15));
 
-withTempCuttlefishHome("cuttlefish-claude-race-");
+vi.mock("../claude-transcript.js", () => ({ findTranscriptForSession: vi.fn() }));
+const testHome = withTempCuttlefishHome("cuttlefish-claude-race-");
 
 describe("InteractiveClaudeEngine — kill->respawn race (Item C)", () => {
   let lifecycle: PtyLifecycleManager;
@@ -76,6 +80,19 @@ describe("InteractiveClaudeEngine — kill->respawn race (Item C)", () => {
       unregister: () => {},
     } as any;
     engine = new InteractiveClaudeEngine(lifecycle, hookRegistry);
+  });
+
+  it("bills only usage appended after a cold resume", async () => {
+    const file = path.join(testHome.home(), "native.jsonl");
+    const usage = JSON.stringify({ type: "assistant", message: { role: "assistant", usage: { input_tokens: 1_000_000, output_tokens: 0 } } }) + "\n";
+    fs.writeFileSync(file, usage);
+    vi.mocked(findTranscriptForSession).mockReturnValueOnce(file);
+    const result = engine.run({ sessionId: "resumed", resumeSessionId: "native", model: "sonnet", prompt: "go", cwd: testHome.home() });
+    await flush();
+    hookCb!({ hook_event_name: "SessionStart", session_id: "native" });
+    fs.appendFileSync(file, usage);
+    hookCb!({ hook_event_name: "Stop", last_assistant_message: "done", transcript_path: file });
+    expect(await result).toMatchObject({ cost: 3, numTurns: 1 });
   });
 
   it("a stale PTY's exit does not kill or poison the freshly-respawned turn", async () => {

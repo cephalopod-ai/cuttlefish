@@ -146,15 +146,23 @@ describe("resolveModelEscalation (default ladder)", () => {
     expect(got).toEqual({ engine: "claude", model: "claude-sonnet-5", via: "higher" });
   });
 
-  it("unknown current model is treated as lowest tier and climbs into tier 1", () => {
+  it("does not assume a custom model belongs to the lowest tier", () => {
     const got = resolveModelEscalation({
       fromEngine: "codex",
       fromModel: "some-custom-model-not-on-ladder",
       triedRungs: new Set([rungKey("codex", "some-custom-model-not-on-ladder")]),
       isAvailable: allAvailable,
     });
-    expect(got?.via).toBe("higher");
-    expect(got).toEqual({ engine: "codex", model: "gpt-5.6-sol", via: "higher" });
+    expect(got).toBeNull();
+  });
+
+  it.each([
+    ["claude-fable-5-2", "gpt-6-astra", "sibling"],
+    ["claude-sonnet-5-5", "gpt-6-astra", "higher"],
+    ["claude-haiku-5-5", "gpt-5.6-sol", "higher"],
+  ])("routes %s at its family tier", (fromModel, model, via) => {
+    expect(resolveModelEscalation({ fromEngine: "claude", fromModel, triedRungs: new Set(), isAvailable: allAvailable }))
+      .toEqual({ engine: "codex", model, via });
   });
 
   it("honors a custom ladder override", () => {

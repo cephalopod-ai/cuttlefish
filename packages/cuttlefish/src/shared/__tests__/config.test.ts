@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import * as yaml from "js-yaml";
 import {
+  inactiveConfigKeys,
   normalizeBoardWorkerConfig,
   normalizeClaudeEngineConfig,
   loadConfig,
@@ -59,6 +60,18 @@ describe("normalizeBoardWorkerConfig", () => {
 });
 
 describe("validateConfigShape", () => {
+  it("identifies accepted compatibility settings without logging their values", () => {
+    const config = {
+      modelFallback: { handoff: { includeLogs: false, includeRecentTranscriptTurns: 2 }, returnPolicy: { whenPrimaryAvailable: "auto" as const } },
+      connectors: { slack: { appToken: "secret", botToken: "secret", shareSessionInChannel: true } },
+    };
+    expect(inactiveConfigKeys(config)).toEqual([
+      "modelFallback.returnPolicy", "modelFallback.handoff.includeLogs",
+      "modelFallback.handoff.includeRecentTranscriptTurns", "connectors.slack.shareSessionInChannel",
+    ]);
+    expect(inactiveConfigKeys({ connectors: {} })).toEqual([]);
+  });
+
   it("accepts a minimal valid config", () => {
     expect(validateConfigShape({
       gateway: { port: 8888, host: "127.0.0.1" },
@@ -512,6 +525,18 @@ describe("validateConfigShape", () => {
       },
     });
     expect(problems.some((p) => p.includes("unknown engines.aider config keys: effortLevel"))).toBe(true);
+  });
+
+  it("validates monthly budgets, session controls and cron timeout together", () => {
+    const engines = { claude: { bin: "claude", model: "opus" } };
+    const sessions = { maxDurationMinutes: 30, maxCostUsd: 10, maxModelEscalations: 0,
+      modelLadder: [[{ engine: "claude", model: "opus" }]] };
+    expect(validateConfigShape({ engines, budgets: { employees: { alice: 5 } }, sessions, cron: { maxRunMs: 0 } })).toEqual([]);
+    for (const invalid of [
+      { budgets: { employees: { alice: -1 } } }, { budgets: { employees: [] } },
+      { sessions: { maxModelEscalations: 1.5 } }, { sessions: { modelLadder: [[{ engine: "claude" }]] } },
+      { sessions: { modelLadder: [null] } }, { cron: { maxRunMs: -1 } },
+    ]) expect(validateConfigShape({ engines, ...invalid }).length).toBeGreaterThan(0);
   });
 
   it("validates sessions.autoResumeOnBoot as an optional boolean", () => {

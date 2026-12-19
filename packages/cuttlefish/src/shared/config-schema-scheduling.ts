@@ -103,7 +103,10 @@ export function validateCron(problems: string[], value: unknown): void {
     problems.push("cron must be a mapping");
     return;
   }
-  pushUnknownKeys(problems, value, ["defaultDelivery", "alertChannel", "alertConnector", "alertThresholdMs"], "cron");
+  pushUnknownKeys(problems, value, ["defaultDelivery", "alertChannel", "alertConnector", "alertThresholdMs", "maxRunMs"], "cron");
+  if (value.maxRunMs !== undefined && (typeof value.maxRunMs !== "number" || !Number.isSafeInteger(value.maxRunMs) || value.maxRunMs < 0)) {
+    problems.push("cron.maxRunMs must be a non-negative integer");
+  }
   if (value.defaultDelivery !== undefined) {
     if (!isPlainObject(value.defaultDelivery)) {
       problems.push("cron.defaultDelivery must be a mapping");

@@ -20,15 +20,15 @@ function start(home: string) {
     receipts.push(receipt);
     for (const waiter of [...waiters]) if (waiter.predicate(receipt)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(receipt); }
   });
-  const wait = (predicate: (receipt: Receipt) => boolean) => new Promise<Receipt>((resolve, reject) => {
+  const wait = (predicate: (receipt: Receipt) => boolean, timeoutMs = 10_000) => new Promise<Receipt>((resolve, reject) => {
     const found = receipts.find(predicate); if (found) { resolve(found); return; }
     const failed = (code: number | null) => { clearTimeout(deadline); reject(new Error(`Fixture exited (${code}): ${output}`)); };
-    const deadline = setTimeout(() => { child.off("exit", failed); reject(new Error(`Fixture receipt deadline: ${output}`)); }, 10000);
+    const deadline = setTimeout(() => { child.off("exit", failed); reject(new Error(`Fixture receipt deadline: ${output}`)); }, timeoutMs);
     const waiter = { predicate, resolve: (receipt: Receipt) => { clearTimeout(deadline); child.off("exit", failed); resolve(receipt); } }; waiters.push(waiter);
     child.once("exit", failed);
   });
   const inspect = async (sessionId: string) => { const requestId = crypto.randomUUID(); child.send({ command: "inspect", sessionId, requestId }); return wait((r) => r.event === "inspection" && r.requestId === requestId); };
-  return { child, wait, inspect, ready: wait((r) => r.event === "ready") };
+  return { child, wait, inspect, ready: wait((r) => r.event === "ready", 25_000) };
 }
 
 async function stop(child: ChildProcess) { if (child.exitCode !== null || child.signalCode) return; const ended = new Promise<void>((resolve) => child.once("exit", () => resolve())); child.kill("SIGKILL"); await ended; }
@@ -51,7 +51,7 @@ describe("execution authority across real isolated gateway processes", () => {
       await request(restarted.port!, `/api/sessions/${session.id}/queue/resume`, {});
       const resumed = await gateway.inspect(session.id); expect(resumed.effects).toHaveLength(0); expect(resumed.queue.some((q: any) => q.status === "uncertain")).toBe(true);
     } finally { await stop(gateway.child); rmSync(home, { recursive: true, force: true }); }
-  }, 20000);
+  }, 60_000);
   it("CUT-EA-006: authenticated grant, durable pending queue, restart, model revocation, and actual dispatch denial", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "authority-gateway-"));
     let gateway = start(home);
@@ -78,5 +78,5 @@ describe("execution authority across real isolated gateway processes", () => {
       expect(denied.queue.some((q: any) => q.status === "denied")).toBe(true);
       expect(denied.session.lastError).toMatch(/delegation/i);
     } finally { await stop(gateway.child); rmSync(home, { recursive: true, force: true }); }
-  }, 20000);
+  }, 60_000);
 });

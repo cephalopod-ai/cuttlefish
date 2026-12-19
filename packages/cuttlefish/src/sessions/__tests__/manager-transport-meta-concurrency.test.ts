@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { Semaphore } from "../../shared/async-lock.js";
 import { describe, expect, it, vi } from "vitest";
 import { withStaticTempCuttlefishHome } from "../../test-utils/cuttlefish-home.js";
 import type {
@@ -7,7 +10,7 @@ import type {
   Target,
 } from "../../shared/types.js";
 
-withStaticTempCuttlefishHome("cuttlefish-manager-meta-race-");
+const { home } = withStaticTempCuttlefishHome("cuttlefish-manager-meta-race-");
 
 vi.mock("../../shared/resolve-bin.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/resolve-bin.js")>(),
@@ -24,6 +27,65 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe("SessionManager transport metadata concurrency", () => {
+  it.each(["slack", "cron"])("shares the web permit with %s and clears refused downloads", async source => {
+    reg.initDb();
+    const sem = new Semaphore(1);
+    const held = await sem.acquire();
+    const run = vi.fn(async () => ({ sessionId: "e", result: "ok" }));
+    const engine = { name: "ollama", run };
+    const manager = new SessionManager({
+      gateway: {}, engines: { default: "ollama", ollama: { model: "local" } }, connectors: {}, mcp: {},
+    } as any, new Map([[engine.name, engine]]), [], undefined, sem);
+    const connector = {
+      name: "fixture", getCapabilities: () => ({}), reconstructTarget: () => ({ channel: "channel" }),
+      replyMessage: vi.fn().mockResolvedValue(undefined),
+    } as unknown as Connector;
+    const msg = {
+      connector: "fixture", source, sessionKey: "permit-" + source, replyContext: {}, channel: "channel",
+      user: "user", userId: "id", text: "go", attachments: [], raw: null,
+    } as IncomingMessage;
+    if (source === "cron") {
+      const watchdog = new AbortController();
+      const expired = manager.route({ ...msg, sessionKey: "cron-expired" }, connector, { runSignal: watchdog.signal });
+      await vi.waitFor(() => expect(reg.getSessionBySessionKey("cron-expired")).toBeDefined());
+      watchdog.abort(new Error("Cron run timed out"));
+      try {
+        await vi.waitFor(() => expect(reg.getSessionBySessionKey("cron-expired")?.status).toBe("error"));
+      } catch (err) {
+        held();
+        await expired;
+        throw err;
+      }
+      await expired;
+      expect(run).not.toHaveBeenCalled();
+      expect(reg.getSessionBySessionKey("cron-expired")?.lastError).toMatch(/timed out/i);
+      expect(sem.inFlightCount).toBe(1);
+    }
+    const pending = manager.route(msg, connector);
+    await vi.waitFor(() => expect(reg.getSessionBySessionKey(msg.sessionKey)).toBeDefined());
+    await new Promise(resolve => setImmediate(resolve));
+    expect(run).not.toHaveBeenCalled();
+    held();
+    await pending;
+    expect(run).toHaveBeenCalledOnce();
+    expect(sem.inFlightCount).toBe(0);
+
+    const live = reg.getSessionBySessionKey(msg.sessionKey)!;
+    reg.accumulateSessionCost(live.id, 1, 1);
+    manager.setConfig({ gateway: {}, engines: { default: "ollama", ollama: { model: "local" } },
+      connectors: {}, mcp: {}, sessions: { maxCostUsd: 1 } } as any);
+    await manager.route(msg, connector);
+    expect(run).toHaveBeenCalledOnce();
+    expect(reg.getSession(live.id)?.lastError).toContain("Session cost limit");
+    manager.getQueue().pauseQueue(msg.sessionKey);
+    fs.mkdirSync(path.join(home, "tmp"), { recursive: true });
+    const localPath = path.join(home, "tmp", "download");
+    fs.writeFileSync(localPath, "temp");
+    await manager.route({ ...msg, attachments: [{ localPath, name: "download", url: "test", mimeType: "text/plain" }] }, connector);
+    expect(fs.existsSync(localPath)).toBe(false);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it.each(["off", "on"])("preserves an interleaved writer and screened prompt with context manager %s", async mode => {
     reg.initDb();
     const session = reg.createSession({

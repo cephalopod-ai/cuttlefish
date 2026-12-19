@@ -9,6 +9,7 @@ const { home } = withStaticTempCuttlefishHome("cuttlefish-rate-limit-guard-");
 // engineAvailable is the guard under test — fully controllable per case.
 const engineAvailableMock = vi.fn<(...args: unknown[]) => boolean>();
 vi.mock("../../shared/models.js", () => ({
+  getModelRegistry: () => ({ ollama: { effortMechanism: "none" } }),
   engineAvailable: (...args: unknown[]) => engineAvailableMock(...args),
   isKnownEngine: vi.fn((name: string) => ["claude", "codex", "antigravity", "grok", "pi", "kiro", "ollama", "kilo", "aider"].includes(name)),
   effortLevelsForModel: vi.fn(() => ["low", "medium", "high"]),
@@ -20,6 +21,7 @@ const updateSessionMock = vi.fn();
 vi.mock("../registry.js", () => ({
   getSession: (...a: unknown[]) => getSessionMock(...a),
   getMessages: vi.fn(() => []),
+  accumulateSessionCost: vi.fn(),
   updateSession: (...a: unknown[]) => updateSessionMock(...a),
   patchSessionTransportMeta: vi.fn(),
 }));
@@ -152,6 +154,17 @@ describe("handleRateLimit — fallback guard (#40)", () => {
     expect(turn.source).toBe("slack");
   });
 
+  it("filters source effort flags against the fallback engine", async () => {
+    engineAvailableMock.mockReturnValue(true);
+    const fallback = vi.fn().mockResolvedValue({ result: "done", sessionId: "e" });
+    await handleRateLimit({ ...makeOpts(fallback), cliFlags: ["--effort", "high"],
+      engines: new Map([["ollama", { name: "ollama", run: fallback }]]),
+      config: { sessions: { rateLimitStrategy: "fallback", fallbackEngine: "ollama" },
+        engines: { ollama: { model: "local" } } } as unknown as RateLimitHandlerOpts["config"] });
+    expect(fallback.mock.calls[0][0].cliFlags ?? []).toEqual([]);
+    expect(fallback.mock.calls[0][0].effortLevel).toBeUndefined();
+  });
+
   it("uses the configured fallback when the fallback engine IS installed", async () => {
     engineAvailableMock.mockReturnValue(true);
     const fallbackRun = vi.fn(async () => ({ result: "from-grok", sessionId: "grok-1" }) as EngineResult);
@@ -240,6 +253,109 @@ describe("handleRateLimit — fallback guard (#40)", () => {
 describe("handleRateLimit — wait cancellation", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("gives a peer the only slot during a reset and reacquires it for retry", async () => {
+    const { Semaphore } = await import("../../shared/async-lock.js");
+    const { RunPermit } = await import("../run-permit.js");
+    const opts = makeOpts(vi.fn());
+    const sem = new Semaphore(1);
+    const permit = new RunPermit(opts.session.id, sem, () => opts.config);
+    await permit.acquire();
+    engineAvailableMock.mockReturnValue(false);
+    getSessionMock.mockImplementation(() => makeSession({ status: "waiting" }));
+    vi.mocked(computeRateLimitDeadlineMs).mockReturnValueOnce(Date.now() + 60_000);
+    const order: string[] = [];
+    const peer = sem.withPermit(() => { order.push("peer"); });
+    vi.mocked(opts.engine.run).mockImplementationOnce(async () => {
+      expect(sem.inFlightCount).toBe(1);
+      order.push("retry");
+      return { result: "done", sessionId: "thread" };
+    });
+    try {
+      await handleRateLimit({ ...opts, runPermit: permit });
+      expect(order).toEqual(["peer", "retry"]);
+    } finally {
+      permit.release();
+      await peer;
+    }
+    expect(sem.inFlightCount).toBe(0);
+  });
+
+  it("releases a stopped retry from the queue while the peer is still running", async () => {
+    const { Semaphore } = await import("../../shared/async-lock.js");
+    const { RunPermit, waitingForRunPermit } = await import("../run-permit.js");
+    const opts = makeOpts(vi.fn());
+    const sem = new Semaphore(1);
+    const permit = new RunPermit(opts.session.id, sem, () => opts.config);
+    const release = await sem.acquire();
+    engineAvailableMock.mockReturnValue(false);
+    let status: Session["status"] = "waiting";
+    getSessionMock.mockImplementation(() => makeSession({ status }));
+    vi.useFakeTimers();
+    vi.mocked(computeRateLimitDeadlineMs).mockReturnValueOnce(Date.now() + 60_000);
+    const retry = handleRateLimit({ ...opts, runPermit: permit });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(waitingForRunPermit(opts.session.id)).toBe(true);
+    status = "idle";
+    await vi.advanceTimersByTimeAsync(5000);
+    const queued = waitingForRunPermit(opts.session.id);
+    release();
+    expect(await retry).toEqual({ kind: "cancelled" });
+    permit.release();
+    expect(queued).toBe(false);
+    expect(sem.inFlightCount).toBe(0);
+    expect(opts.engine.run).not.toHaveBeenCalled();
+  });
+
+  it("expires a retry waiting for another session to release its slot", async () => {
+    const { Semaphore } = await import("../../shared/async-lock.js");
+    const { RunPermit } = await import("../run-permit.js");
+    const opts = makeOpts(vi.fn());
+    const sem = new Semaphore(1);
+    const permit = new RunPermit(opts.session.id, sem, () => opts.config);
+    const release = await sem.acquire();
+    engineAvailableMock.mockReturnValue(false);
+    getSessionMock.mockImplementation(() => makeSession({ status: "waiting" }));
+    vi.useFakeTimers();
+    vi.mocked(computeRateLimitDeadlineMs).mockReturnValueOnce(Date.now() + 1000);
+    const retry = handleRateLimit({ ...opts, runPermit: permit });
+    await vi.advanceTimersByTimeAsync(1100);
+    release();
+    try {
+      expect(await retry).toEqual({ kind: "timeout" });
+      expect(opts.engine.run).not.toHaveBeenCalled();
+    } finally {
+      permit.release();
+    }
+    expect(sem.inFlightCount).toBe(0);
+  });
+
+  it("exposes an active cron retry to its watchdog and rejects late completion", async () => {
+    const opts = makeOpts(vi.fn(), { source: "cron" });
+    const watchdog = new AbortController();
+    const onRetrySuccess = vi.fn();
+    engineAvailableMock.mockReturnValue(false);
+    getSessionMock.mockImplementation(() => makeSession({ source: "cron", status: "waiting" }));
+    vi.mocked(computeRateLimitDeadlineMs).mockReturnValueOnce(Date.now() + 60_000);
+    vi.mocked(opts.engine.run).mockImplementationOnce(async () => {
+      expect(updateSessionMock).toHaveBeenLastCalledWith(opts.session.id, expect.objectContaining({ status: "running" }));
+      watchdog.abort(new Error("Cron run timed out"));
+      return { result: "late", sessionId: "thread" };
+    });
+    await expect(handleRateLimit({ ...opts, runSignal: watchdog.signal, hooks: { onRetrySuccess } }))
+      .rejects.toThrow("Cron run timed out");
+    expect(onRetrySuccess).not.toHaveBeenCalled();
+  });
+
+  it("checks fresh limits even on the retry path", async () => {
+    const opts = makeOpts(vi.fn());
+    engineAvailableMock.mockReturnValue(false);
+    getSessionMock.mockImplementation(() => makeSession({ status: "waiting", totalCost: 2 }));
+    vi.mocked(computeRateLimitDeadlineMs).mockReturnValueOnce(Date.now() + 60_000);
+    await expect(handleRateLimit({ ...opts, getConfig: () => ({ ...opts.config, sessions: { maxCostUsd: 1 } }) }))
+      .rejects.toThrow("Session cost limit");
+    expect(opts.engine.run).not.toHaveBeenCalled();
   });
 
   it("uses the screened connector prompt when retrying the original engine", async () => {

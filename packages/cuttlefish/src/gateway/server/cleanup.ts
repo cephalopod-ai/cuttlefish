@@ -20,6 +20,7 @@ interface GatewayCleanupDeps {
   hookRegistry: HookRegistry;
   interruptSession: (sessionId: string) => void;
   killEngines: () => void;
+  drainEngines?: () => Promise<void>;
   getOrchestrationRuntime: () => OrchestrationRuntime | undefined;
   ptyWss: WebSocketServer;
   server: http.Server;
@@ -52,6 +53,7 @@ export function createGatewayCleanup({
   hookRegistry,
   interruptSession,
   killEngines,
+  drainEngines,
   getOrchestrationRuntime,
   ptyWss,
   server,
@@ -161,11 +163,15 @@ export function createGatewayCleanup({
       logger.error(`Failed to kill engines: ${err instanceof Error ? err.message : err}`);
     }
 
+    // Give adapter kill timers time to fire while orchestration drains.
+    const draining = drainEngines?.();
     try {
-      await getOrchestrationRuntime()?.prepareForShutdown("Interrupted: gateway shutting down gracefully");
+      await getOrchestrationRuntime()?.prepareForShutdown("Interrupted: gateway shutting down gracefully", 3000);
     } catch (err) {
       logger.warn(`Failed to prepare orchestration runtime for shutdown: ${err instanceof Error ? err.message : err}`);
     }
+
+    await draining;
 
     try {
       getOrchestrationRuntime()?.close();

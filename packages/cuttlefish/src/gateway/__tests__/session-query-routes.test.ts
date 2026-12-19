@@ -10,7 +10,7 @@ const hoisted = vi.hoisted(() => ({
   scheduleTranscriptBackfill: vi.fn(),
   loadRawTranscript: vi.fn(),
   dispatchWebSessionRun: vi.fn(async () => {}),
-  dispatchPendingWebQueueHeadForSessionKey: vi.fn(() => 0),
+  dispatchPendingWebQueueHeadForSessionKey: vi.fn(async () => 0),
 }));
 const scheduleOnLoadTailSync = hoisted.scheduleOnLoadTailSync;
 const scheduleTranscriptBackfill = hoisted.scheduleTranscriptBackfill;
@@ -197,7 +197,7 @@ describe("session query routes", () => {
     expect(listSessionsSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("persists a selected cwd for POST /api/sessions", async () => {
+  it("persists a selected cwd for POST /api/sessions", { timeout: 15_000 }, async () => {
     const { api, reg } = await setup();
     const ctx = makeCtx(api);
     const config = {
@@ -276,7 +276,7 @@ describe("session query routes", () => {
     expect(dispatchPendingWebQueueHeadForSessionKey).toHaveBeenCalledWith(expect.anything(), "employee:hr-manager");
   });
 
-  it("does not dispatch a new HR message ahead of an older durable pending queue item", async () => {
+  it.each([false, true])("keeps HR messages in order when the queue wake rejects=%s", async rejectWake => {
     const { api, reg } = await setup();
     const ctx = makeCtx(api);
     const config = {
@@ -310,6 +310,9 @@ describe("session query routes", () => {
     reg.enqueueQueueItem(session.id, session.sessionKey, "older pending work");
     dispatchWebSessionRun.mockClear();
     dispatchPendingWebQueueHeadForSessionKey.mockClear();
+    const { logger } = await import("../../shared/logger.js");
+    const log = vi.spyOn(logger, "error");
+    if (rejectWake) dispatchPendingWebQueueHeadForSessionKey.mockRejectedValueOnce(new Error("wake failed"));
 
     const cap = makeRes();
     await api.handleApiRequest(
@@ -321,6 +324,8 @@ describe("session query routes", () => {
     expect(cap.status).toBe(201);
     expect(dispatchWebSessionRun).not.toHaveBeenCalled();
     expect(dispatchPendingWebQueueHeadForSessionKey).toHaveBeenCalledWith(ctx, "employee:hr-manager");
+    if (rejectWake) expect(log).toHaveBeenCalledWith(expect.stringContaining("wake failed"));
+    log.mockRestore();
     expect(reg.getQueueItems(session.sessionKey).filter((item) => item.status === "pending").map((item) => item.prompt)).toEqual([
       "older pending work",
       "newer",

@@ -3,7 +3,17 @@ import crypto from "node:crypto";
 import { pidReusedSince } from "../shared/pid.js";
 import { safeWriteFile } from "../shared/safe-write.js";
 
-export interface GatewayInfo { port: number; host?: string; secret: string; pid: number; token?: string; ptyPids?: number[]; }
+export interface EngineProcessRecord { pid: number; terminal: boolean; identity: string | null }
+
+export interface GatewayInfo {
+  port: number;
+  host?: string;
+  secret: string;
+  pid: number;
+  token?: string;
+  ptyPids?: number[];
+  engineProcesses?: EngineProcessRecord[];
+}
 
 /**
  * PIDs a previous gateway recorded and may have left running. Pass `infoFile`,
@@ -16,7 +26,9 @@ export function staleGatewayPids(
   infoFile?: string,
 ): number[] {
   if (!info) return [];
-  const candidates = [...(Array.isArray(info.ptyPids) ? info.ptyPids : []), info.pid];
+  // New records are reaped separately, only after checking process identity.
+  const legacyPtys = !Array.isArray(info.engineProcesses) && Array.isArray(info.ptyPids) ? info.ptyPids : [];
+  const candidates = [...legacyPtys, info.pid];
   return candidates.filter((pid): pid is number =>
     typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 && pid !== currentPid
     && !(infoFile && pidReusedSince(pid, infoFile))
@@ -64,9 +76,10 @@ export function gatewayBaseUrl(info: Pick<GatewayInfo, "port" | "host">, fallbac
   return `http://${formatHttpHost(host)}:${info.port}`;
 }
 
-export function updateGatewayPtyPids(file: string, ptyPids: number[]): void {
+export function updateGatewayEngineProcesses(file: string, records: EngineProcessRecord[]): void {
   const info = readGatewayInfo(file);
-  if (!info) return;
-  info.ptyPids = ptyPids;
+  if (!info || info.pid !== process.pid) return;
+  info.ptyPids = records.filter(record => record.terminal).map(record => record.pid);
+  info.engineProcesses = records;
   safeWriteFile(file, JSON.stringify(info, null, 2), { mode: 0o600 });
 }

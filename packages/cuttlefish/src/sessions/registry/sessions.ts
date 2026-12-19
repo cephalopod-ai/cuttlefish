@@ -541,10 +541,29 @@ export function getInterruptedSessions(): Session[] {
   return rows.map(rowToSession);
 }
 
-export function accumulateSessionCost(id: string, cost: number, turns: number): void {
+/** Commit lifetime totals and their dated increment together, including on retries. */
+export function accumulateSessionCost(id: string, cost: number, turns: number, durationMs = 0, billingEmployee?: string): void {
+  if (!Number.isFinite(cost) || cost < 0) throw new Error("Invalid engine cost");
   const db = initDb();
-  db.prepare('UPDATE sessions SET total_cost = total_cost + ?, total_turns = total_turns + ? WHERE id = ?')
-    .run(cost, turns, id);
+  db.transaction(() => {
+    db.prepare(`INSERT INTO session_usage (session_id, employee, completed_at, cost, turns, duration_ms)
+      SELECT id, COALESCE(?, employee), ?, ?, ?, ? FROM sessions WHERE id = ?`)
+      .run(billingEmployee ?? null, new Date().toISOString(), cost, turns, durationMs, id);
+    db.prepare('UPDATE sessions SET total_cost = total_cost + ?, total_turns = total_turns + ? WHERE id = ?')
+      .run(cost, turns, id);
+  })();
+}
+
+export function getSessionRuntimeMs(id: string): number {
+  const row = initDb().prepare('SELECT COALESCE(SUM(duration_ms), 0) AS ms FROM session_usage WHERE session_id = ?')
+    .get(id) as { ms: number };
+  return row.ms;
+}
+
+export function getEmployeeUsageSince(since: string) {
+  return initDb().prepare(`SELECT employee, session_id AS sessionId, SUM(cost) AS cost, SUM(turns) AS turns
+    FROM session_usage WHERE employee IS NOT NULL AND completed_at >= ? GROUP BY employee, session_id`)
+    .all(since) as Array<{ employee: string; sessionId: string; cost: number; turns: number }>;
 }
 
 export function duplicateSession(sourceId: string, newTitle?: string): { session: Session; messageCount: number } {
@@ -750,7 +769,7 @@ export function deleteSessionTreeAtomically(input: {
 
 export function getEmployeeSpendSince(employee: string, sinceIsoDate: string): number {
   const row = initDb()
-    .prepare("SELECT COALESCE(SUM(total_cost), 0) as spend FROM sessions WHERE employee = ? AND created_at >= ?")
+    .prepare("SELECT COALESCE(SUM(cost), 0) as spend FROM session_usage WHERE employee = ? AND completed_at >= ?")
     .get(employee, sinceIsoDate) as { spend: number };
   return Number(row.spend ?? 0);
 }

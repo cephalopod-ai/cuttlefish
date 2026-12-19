@@ -1,4 +1,5 @@
 import {
+  SECURITY_REVIEWER_EMPLOYEE_NAME,
   SECURITY_REVIEW_TRIGGERS,
   type ContentScreeningResult,
   type Employee,
@@ -22,7 +23,7 @@ import {
 } from "./autonomous-mode.js";
 import { requestDualModelVerdict, type DualModelVerdictResult } from "./dual-model-verdict.js";
 
-export const SECURITY_REVIEWER_EMPLOYEE_NAME = "senior-security-officer";
+export { SECURITY_REVIEWER_EMPLOYEE_NAME };
 export const SECURITY_REVIEW_SESSION_KEY = `employee:${SECURITY_REVIEWER_EMPLOYEE_NAME}`;
 
 export interface SecurityReviewRequest {

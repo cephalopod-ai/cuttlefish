@@ -117,7 +117,6 @@ export interface Config {
     slack?: {
       appToken?: string
       botToken?: string
-      shareSessionInChannel?: boolean
       allowFrom?: string | string[]
       ignoreOldMessagesOnBoot?: boolean
     }

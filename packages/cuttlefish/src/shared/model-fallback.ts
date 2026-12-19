@@ -1,5 +1,5 @@
 import type { AgentModelPolicy, EngineFailureReason, GlobalModelFallbackConfig, CuttlefishConfig, ModelFallbackMode, ModelFallbackTarget, Employee } from "./types.js";
-import { resolveModelEscalation, rungKey, type EscalationCandidate, type ModelLadder } from "./model-escalation.js";
+import { DEFAULT_MODEL_LADDER, findTier, resolveModelEscalation, rungKey, type EscalationCandidate, type ModelLadder } from "./model-escalation.js";
 
 export interface ModelFallbackCandidate {
   engine: string;
@@ -114,7 +114,12 @@ export function resolveModelFallbackPlan(opts: ResolveModelFallbackOpts): ModelF
     plan.push(c);
   };
   for (const c of policyCandidates(opts, policy?.fallback_chain, "agent")) push(c);
-  for (const c of policyCandidates(opts, global?.globalChain ?? DEFAULT_GLOBAL_CHAIN, "global")) push(c);
+  const ladder = opts.ladder?.length ? opts.ladder : DEFAULT_MODEL_LADDER;
+  const tier = findTier(ladder, opts.fromEngine, opts.fromModel ?? "");
+  for (const c of policyCandidates(opts, global?.globalChain ?? DEFAULT_GLOBAL_CHAIN, "global")) {
+    // Only an explicit policy can authorize an unranked or weaker backup.
+    if (global?.globalChain || (tier >= 0 && findTier(ladder, c.engine, c.model) >= tier)) push(c);
+  }
   push(ladderCandidate(opts));
   return plan;
 }

@@ -1,3 +1,4 @@
+import { RunPermit } from "../../sessions/run-permit.js";
 import fs from "node:fs";
 import path from "node:path";
 import { parseLeaseTransportMeta } from "../../orchestration/lease-meta.js";
@@ -357,9 +358,10 @@ export function dispatchWebSessionRun(
         // Acquire global capacity only after this session reaches the head of
         // its serialization queue. Same-session followers must not consume
         // permits while they are still ineligible to execute.
-        const release = context.runSemaphore
-          ? await context.runSemaphore.acquire(config.sessions?.maxConcurrentRuns)
+        const runPermit = context.runSemaphore
+          ? new RunPermit(session.id, context.runSemaphore, () => context.getConfig())
           : undefined;
+        if (runPermit) await runPermit.acquire();
         try {
           const current = getSession(session.id);
           const currentEngine = current && (context.ptyViewEngines?.[current.engine] === engine ? engine : context.sessionManager.getEngine(current.engine));
@@ -382,9 +384,9 @@ export function dispatchWebSessionRun(
           if (opts?.queueItemId) context.emit("queue:updated", { sessionId: session.id, sessionKey });
           const mail = item?.dispatchAuthority?.mail;
           const resources = mail && item ? resourceOptions(turn, item) : opts;
-          await runWebSession(turn, prompt, engine, config, observer, resources?.attachments, opts?.resourceContext, { queueItemId: opts?.queueItemId, authority });
+          await runWebSession(turn, prompt, engine, config, runPermit ? { ...observer, runPermit } : observer, resources?.attachments, opts?.resourceContext, { queueItemId: opts?.queueItemId, authority });
         } finally {
-          release?.();
+          runPermit?.release();
         }
         // Retain queue ownership while child roles use the released global permit.
         await opts?.afterTurn?.();

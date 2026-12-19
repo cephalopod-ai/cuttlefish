@@ -69,6 +69,8 @@ export interface ApiContext {
    *  that construct a minimal ApiContext keep working unchanged; absence means
    *  "no cap enforced" at the one call site that reads it. */
   runSemaphore?: Semaphore;
+  /** Only on the scoped context of a dispatched queue head. */
+  runPermit?: import("../../sessions/run-permit.js").RunPermit;
   /** Outbound A2A federation client, confined by configured destination origins and skills. */
   a2aOutbound?: import("../../a2a/outbound.js").OutboundA2AService;
 }

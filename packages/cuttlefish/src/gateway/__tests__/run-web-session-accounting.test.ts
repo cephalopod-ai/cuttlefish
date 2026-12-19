@@ -5,6 +5,9 @@ import type { CuttlefishConfig, Engine } from "../../shared/types.js";
 import fs from "node:fs";
 import path from "node:path";
 
+// The approval fixtures drive the persisted dispatch intent themselves.
+vi.mock("../approval-dispatch.js", () => ({ dispatchApprovedTurn: vi.fn() }));
+
 // Accounting uses fake engines; host CLI probes are outside this fixture.
 vi.mock("../../shared/resolve-bin.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/resolve-bin.js")>(),
@@ -28,6 +31,7 @@ function writeEmployee(name: string, executionYaml: string): void {
     "engine: claude",
     "model: opus",
     "persona: Test employee.",
+    "cliFlags: [--claude-only]",
     "execution:",
     executionYaml.split("\n").map((line) => `  ${line}`).join("\n"),
     "",
@@ -83,6 +87,33 @@ describe("web-session turn accounting (PT-SC-04)", () => {
     expect(reg.getSession(session.id)).toMatchObject({ totalCost: 0.25, totalTurns: 2, status: "idle" });
   });
 
+  it.each(["employee", "reviewer", "cost", "duration"])("checks cumulative %s limits on an older session before dispatch", async kind => {
+    writeEmployee("limited", "tier: solo");
+    const { reg, runWebSession } = await setup();
+    const parent = reg.createSession({ engine: "claude", employee: "limited", source: "web", sourceRef: "web:old" });
+    const session = kind === "reviewer" ? reg.createSession({
+      engine: "claude", source: "web", sourceRef: "mid-pair:review", parentSessionId: parent.id,
+      transportMeta: { executionDepth: 1, internalRole: "reviewer" },
+    }) : parent;
+    reg.initDb().prepare("UPDATE sessions SET created_at = ? WHERE id = ?").run("2020-01-01T00:00:00Z", session.id);
+    const run = vi.fn<Engine["run"]>(async () => ({ result: "done", sessionId: "e", cost: 1 }));
+    const engine = fakeEngine(run);
+    const config = {
+      gateway: {}, engines: { default: "claude", claude: { bin: "node", model: "opus" } },
+      ...(kind === "employee" || kind === "reviewer" ? { budgets: { employees: { limited: 1 } } } :
+        { sessions: kind === "cost" ? { maxCostUsd: 1 } : { maxDurationMinutes: 1 } }),
+    } as unknown as CuttlefishConfig;
+    const context = { getConfig: () => config, emit: vi.fn(), connectors: new Map(),
+      sessionManager: { getEngine: () => engine, getEngines: () => new Map([["claude", engine]]), getQueue: () => new SessionQueue() },
+    } as any;
+    if (kind === "duration") reg.accumulateSessionCost(session.id, 1, 1, 60_000);
+    else await runWebSession(session, "first", engine, config, context);
+    await runWebSession(reg.getSession(session.id)!, "second", engine, config, context);
+    expect(run).toHaveBeenCalledTimes(kind === "duration" ? 0 : 1);
+    expect(reg.getSession(session.id)).toMatchObject({ status: "error", totalCost: 1, lastError: expect.stringMatching(/budget|limit/i) });
+    expect(reg.getEmployeeSpendSince("limited", new Date().toISOString().slice(0, 7) + "-01")).toBe(1);
+  });
+
   it("stops the running heartbeat when turn preparation fails", async () => {
     vi.doMock("../../sessions/context-manager/index.js", async (importOriginal) => ({
       ...await importOriginal<typeof import("../../sessions/context-manager/index.js")>(),
@@ -109,12 +140,14 @@ describe("web-session turn accounting (PT-SC-04)", () => {
   it.each(["automatic", "approved", "legacy"])("uses the reviewed history for a %s synthetic fallback", async mode => {
     const { reg, runWebSession } = await setup();
     const { buildOllamaPrompt } = await import("../../engines/ollama.js");
-    const session = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:handoff", prompt: "finish" });
+    writeEmployee("handoff", "tier: solo");
+    const session = reg.createSession({ engine: "claude", employee: "handoff", source: "web", sourceRef: "web:handoff", prompt: "finish" });
     reg.insertMessage(session.id, "assistant", "earlier work API_KEY=private-value");
     reg.insertMessage(session.id, "user", "finish");
     const source = fakeEngine(async () => ({ result: "", sessionId: "source", error: "rate limit", rateLimit: { status: "rejected" } }));
     let delivered = "";
     const target = fakeEngine(async turn => {
+      expect(turn.cliFlags ?? []).not.toContain("--claude-only");
       delivered = buildOllamaPrompt(turn, turn.historyMessages ?? reg.getMessages(session.id));
       return { sessionId: "fallback", result: "done" };
     }, { name: "ollama" });
@@ -243,6 +276,61 @@ describe("web-session turn accounting (PT-SC-04)", () => {
       status: "error",
       lastError: expect.stringContaining("estimated cost $0.2500 is above limit $0.0100"),
     });
+  });
+
+  it.each(["tools", "clock", "duration", "stall", "stop", "superseded"])("settles an actual %s interrupt", async (kind) => {
+    writeEmployee("limited", "tier: solo\n" + (kind === "clock" ? "maxWallClockMs: 1000" : "maxToolCalls: 1"));
+    const { reg, runWebSession } = await setup();
+    const parent = reg.createSession({ engine: "claude", source: "web", sourceRef: "web:parent" });
+    const session = reg.createSession({
+      engine: "claude", source: "web", sourceRef: "web:child", employee: "limited",
+      parentSessionId: parent.id, prompt: "go",
+    });
+    const config = {
+      gateway: { turnStallInactivityMs: 1000 },
+      sessions: kind === "duration" ? { maxDurationMinutes: 0.1 } : {},
+      engines: { default: "claude", claude: { bin: "node", model: "opus" } },
+    } as unknown as CuttlefishConfig;
+    const sink = { sendSessionNotification: vi.fn(async () => {}), sendConnectorNotification: vi.fn(async () => {}) };
+    let interrupt: (reason: string) => void;
+    const run = vi.fn<Engine["run"]>((opts) => new Promise(resolve => {
+      interrupt = error => resolve({ result: "", error, sessionId: "e" });
+      if (kind === "tools") {
+        opts.onStream?.({ type: "tool_use", content: "one" });
+        opts.onStream?.({ type: "tool_use", content: "two" });
+      }
+      if (kind === "stop" || kind === "superseded") interrupt("Interrupted: " + kind);
+    }));
+    const engine = fakeEngine(run, {
+      kill: (_id: string, reason: string) => interrupt(reason),
+      isAlive: () => true, killAll: vi.fn(), killIdle: vi.fn(),
+      executionCapabilities: { readOnly: false, automaticReplay: kind !== "stall" },
+    } as any);
+    const context = {
+      emit: vi.fn(), getConfig: () => config, connectors: new Map(), notificationSink: sink,
+      sessionManager: { getEngine: () => engine, getEngines: () => new Map([["claude", engine]]), getQueue: () => new SessionQueue() },
+    } as any;
+    vi.useFakeTimers();
+    try {
+      const turn = runWebSession(session, "go", engine, config, context);
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(31_000);
+      await turn;
+      await vi.advanceTimersByTimeAsync(1);
+      if (kind === "stop" || kind === "superseded") {
+        expect(reg.getSession(session.id)).toMatchObject({ status: "idle", lastError: null });
+        expect(sink.sendSessionNotification).not.toHaveBeenCalled();
+      } else {
+        const error = expect.stringMatching(kind === "stall" ? /^Stalled/ : kind === "duration" ? /^Session duration limit/ : /^Execution budget exceeded/);
+        expect(reg.getSession(session.id)).toMatchObject({ status: "error", lastError: error });
+        expect(context.emit).toHaveBeenCalledWith("session:completed", expect.objectContaining({ error }));
+        run.mock.calls[0][0].onLateRecovery?.({ result: "too late", sessionId: "e" });
+        expect(reg.getSession(session.id)).toMatchObject({ status: "error", lastError: error });
+        expect(sink.sendSessionNotification).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("kills and errors a stream-visible turn that exceeds maxToolCalls", async () => {

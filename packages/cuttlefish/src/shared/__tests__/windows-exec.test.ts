@@ -10,6 +10,7 @@ import {
   isWindowsShim,
   killProcessTree,
   wrapCommand,
+  spawnCompat,
 } from "../windows-exec.js";
 
 const REAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -20,6 +21,22 @@ function asWindows(): void {
 
 afterEach(() => {
   Object.defineProperty(process, "platform", REAL_PLATFORM);
+});
+
+it("rejects an engine that finishes preparing after shutdown started", async () => {
+  const { beginGatewayShutdown, resetGatewayShutdown } = await import("../../gateway/shutdown-state.js");
+  beginGatewayShutdown();
+  try {
+    expect(() => spawnCompat(process.execPath, ["-e", ""], { detached: true })).toThrow(/shutting down/i);
+  } finally {
+    resetGatewayShutdown();
+  }
+});
+
+it("refuses a Linux argument at 128 KiB by UTF-8 bytes before launching anything", () => {
+  Object.defineProperty(process, "platform", { value: "linux" });
+  const oversized = "é".repeat(65_536);
+  expect(() => spawnCompat(process.execPath, ["-e", oversized], {})).toThrow(/argument.*128 KiB/i);
 });
 
 describe("isWindowsShim", () => {

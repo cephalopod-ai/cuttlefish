@@ -41,7 +41,7 @@ function hasLiveSession(ticket: BoardTicket, sessions: Session[], department: st
 
 function isStuck(ticket: BoardTicket, now: number, thresholdMs: number, sessions: Session[], department: string): boolean {
   if (ticket.status !== "blocked") return false;
-  if (ticket.manualOnly === true) return false;
+  if (ticket.manualOnly === true || ticket.source === "watchdog") return false;
   const updated = Date.parse(typeof ticket.updatedAt === "string" ? ticket.updatedAt : ticket.createdAt);
   if (!Number.isFinite(updated)) return false;
   if (now - updated < thresholdMs) return false;
@@ -86,14 +86,19 @@ async function runWatchdog(deps: StuckTicketWatchdogDeps, now: number): Promise<
     const thresholdMin = Math.round(threshold / 60_000);
     const timestamp = new Date(now).toISOString();
 
+    // Snapshot the board's last update before the flag changes it.
+    const stuckSummary = stuck
+      .map((t) => `- [${t.id}] ${t.title} (blocked, last updated: ${t.updatedAt ?? t.createdAt})`)
+      .join("\n");
+
     for (const ticket of stuck) {
       ticket.manualOnly = true;
       const note = `[watchdog ${timestamp}] Stuck blocked for >${thresholdMin}min — flagged for manual resolution.`;
-      if (typeof ticket.description === "string" && !ticket.description.includes("[watchdog")) {
-        ticket.description = ticket.description + "\n\n" + note;
-      } else {
-        ticket.description = note;
-      }
+      const description = typeof ticket.description === "string" ? ticket.description : "";
+      const previousNote = /^\[watchdog [\dT:.Z-]+\] Stuck blocked for >\d+min — flagged for manual resolution\.$/m;
+      ticket.description = previousNote.test(description)
+        ? description.replace(previousNote, note)
+        : [description, note].filter(Boolean).join("\n\n");
       ticket.updatedAt = timestamp;
       logger.info(`[watchdog] ${department}/${ticket.id}: marked manualOnly`);
     }
@@ -110,10 +115,6 @@ async function runWatchdog(deps: StuckTicketWatchdogDeps, now: number): Promise<
       logger.info(`[watchdog] ${department}: no manager to notify, skipping dispatch`);
       continue;
     }
-
-    const stuckSummary = stuck
-      .map((t) => `- [${t.id}] ${t.title} (blocked: ${t.updatedAt})`)
-      .join("\n");
 
     const alertId = watchdogTicketId(department, now);
     const alertTicket: BoardTicket = {

@@ -80,6 +80,41 @@ export function validateLogging(
   if (value.maxFiles !== undefined) validateNumber(problems, "logging.maxFiles", value.maxFiles);
 }
 
+export function validateBudgets(problems: string[], value: unknown): void {
+  if (!isPlainObject(value) || !isPlainObject(value.employees)) {
+    problems.push("budgets.employees must map employee names to monthly USD limits");
+    return;
+  }
+  pushUnknownKeys(problems, value, ["employees"], "budgets");
+  for (const [employee, limit] of Object.entries(value.employees)) {
+    if (!employee.trim() || typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) {
+      problems.push(`budgets.employees.${employee} must be a non-negative monthly USD limit`);
+    }
+  }
+}
+
+function validateModelLadder(problems: string[], ladder: unknown): void {
+  if (!Array.isArray(ladder) || !ladder.length) {
+    problems.push("sessions.modelLadder must be a non-empty array of tiers");
+    return;
+  }
+  ladder.forEach((tier, index) => {
+    const key = `sessions.modelLadder[${index}]`;
+    if (!Array.isArray(tier) || !tier.length) {
+      problems.push(`${key} must be a non-empty array`);
+      return;
+    }
+    tier.forEach((rung, i) => {
+      if (!isPlainObject(rung) || typeof rung.engine !== "string" || !rung.engine.trim()
+        || typeof rung.model !== "string" || !rung.model.trim()) {
+        problems.push(`${key}[${i}] requires non-empty engine and model strings`);
+        return;
+      }
+      pushUnknownKeys(problems, rung, ["engine", "model"], `${key}[${i}]`);
+    });
+  });
+}
+
 export function validateSessions(
   problems: string[],
   value: unknown,
@@ -88,9 +123,18 @@ export function validateSessions(
     problems.push("sessions must be a mapping");
     return;
   }
-  pushUnknownKeys(problems, value, ["maxDurationMinutes", "maxCostUsd", "interruptOnNewMessage", "rateLimitStrategy", "fallbackEngine", "autoResumeOnBoot", "maxConcurrentRuns"], "sessions");
-  if (value.maxDurationMinutes !== undefined) validateNumber(problems, "sessions.maxDurationMinutes", value.maxDurationMinutes);
-  if (value.maxCostUsd !== undefined) validateNumber(problems, "sessions.maxCostUsd", value.maxCostUsd);
+  pushUnknownKeys(problems, value, ["maxDurationMinutes", "maxCostUsd", "interruptOnNewMessage", "rateLimitStrategy", "fallbackEngine", "autoResumeOnBoot", "maxConcurrentRuns", "modelLadder", "maxModelEscalations"], "sessions");
+  if (value.modelLadder !== undefined) validateModelLadder(problems, value.modelLadder);
+  if (value.maxModelEscalations !== undefined && (typeof value.maxModelEscalations !== "number"
+    || !Number.isSafeInteger(value.maxModelEscalations) || value.maxModelEscalations < 0)) {
+    problems.push("sessions.maxModelEscalations must be a non-negative integer");
+  }
+  for (const key of ["maxDurationMinutes", "maxCostUsd"]) {
+    const limit = value[key];
+    if (limit !== undefined && (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0)) {
+      problems.push(`sessions.${key} must be a non-negative number`);
+    }
+  }
   if (value.interruptOnNewMessage !== undefined) validateBoolean(problems, "sessions.interruptOnNewMessage", value.interruptOnNewMessage);
   if (value.rateLimitStrategy !== undefined) validateString(problems, "sessions.rateLimitStrategy", value.rateLimitStrategy);
   if (value.fallbackEngine !== undefined) validateString(problems, "sessions.fallbackEngine", value.fallbackEngine);

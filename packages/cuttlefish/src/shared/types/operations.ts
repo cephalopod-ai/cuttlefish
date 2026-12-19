@@ -157,6 +157,8 @@ export const EMPLOYEE_APPROVAL_POLICIES: readonly EmployeeApprovalPolicy[] = [
   "checkpoint",
 ];
 
+export const SECURITY_REVIEWER_EMPLOYEE_NAME = "senior-security-officer";
+
 export const SECURITY_REVIEW_TRIGGERS: readonly SecurityReviewTrigger[] = [
   "destructive_shell",
   "privileged_shell",

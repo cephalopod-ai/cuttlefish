@@ -228,7 +228,8 @@ export async function continueSession(input: ContinueSessionInput): Promise<Cont
   // Keep followers durable until the active turn settles. It may open a
   // checkpoint after this request arrives; the drain then rechecks that wait.
   if (queueItemId && (scheduled || hasPendingQueueItemBefore(sessionKey, queueItemId))) {
-    dispatchPendingWebQueueHeadForSessionKey(input.context, sessionKey);
+    void dispatchPendingWebQueueHeadForSessionKey(input.context, sessionKey).catch(err =>
+      logger.error(`Could not wake queued turns for ${sessionKey}: ${String(err)}`));
   } else {
     let followUpEmployee;
     if (session.employee && (!session.parentSessionId || session.transportMeta?.crossRequest)) {

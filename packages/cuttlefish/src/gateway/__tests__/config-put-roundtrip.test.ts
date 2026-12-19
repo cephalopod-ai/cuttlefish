@@ -127,6 +127,22 @@ function makeReq(method: string, urlPath: string, body?: unknown) {
 }
 
 describe("PUT /api/config", () => {
+  it("round trips session admission, employee budgets and cron controls", async () => {
+    const currentConfig = configModule.loadConfig();
+    const ctx = { getConfig: () => currentConfig, reloadConfig: vi.fn(), emit: vi.fn(),
+      sessionManager: { getEngine: () => undefined } } as unknown as ApiContext;
+    const controls = {
+      budgets: { employees: { alice: 5 } },
+      sessions: { maxCostUsd: 2, maxDurationMinutes: 5, maxModelEscalations: 0,
+        modelLadder: [[{ engine: "claude", model: "opus" }]] },
+      cron: { maxRunMs: 3000 },
+    };
+    const response = makeRes();
+    await api.handleApiRequest(makeReq("PUT", "/api/config", { ...currentConfig, ...controls }), response.res, ctx);
+    expect(response.status).toBe(200);
+    expect(configModule.loadConfig()).toMatchObject(controls);
+  });
+
   it.each([
     ["malformed YAML", "gateway: [\n"],
     ["a sequence", "- unexpected\n"],

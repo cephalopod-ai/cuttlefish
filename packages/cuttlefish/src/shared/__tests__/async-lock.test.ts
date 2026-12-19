@@ -115,6 +115,28 @@ describe("Semaphore", () => {
     expect(order).toEqual([1, 2]);
   });
 
+  it("reserves increased capacity for existing waiters before new arrivals", async () => {
+    const sem = new Semaphore(1);
+    const release = await sem.acquire();
+    const waiting = sem.acquire();
+    expect(sem.tryAcquire(2)).toBeNull();
+    (await waiting)();
+    release();
+    expect(sem.inFlightCount).toBe(0);
+  });
+
+  it("drains down to a smaller cap before handing off", async () => {
+    const sem = new Semaphore(3);
+    const held = await Promise.all([sem.acquire(), sem.acquire(), sem.acquire()]);
+    const first = sem.acquire(1);
+    const second = sem.acquire(1);
+    held.forEach(release => release());
+    expect(sem.inFlightCount).toBe(1);
+    (await first)();
+    (await second)();
+    expect(sem.inFlightCount).toBe(0);
+  });
+
   it("release() is idempotent", async () => {
     const sem = new Semaphore(1);
     const release = sem.tryAcquire()!;

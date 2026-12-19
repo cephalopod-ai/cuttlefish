@@ -12,6 +12,13 @@ const baseConfig: any = {
 const available = () => true;
 
 describe("resolveModelFallback", () => {
+  it.each(["claude-fable-5-2", "unranked"])("does not implicitly downgrade %s to a mid-tier backup", fromModel => {
+    expect(resolveModelFallbackPlan({
+      config: baseConfig, failureReason: "timeout", fromEngine: "claude", fromModel, triedRungs: new Set(),
+      isAvailable: (_, model) => ["claude-sonnet-5", "gpt-5.4"].includes(model),
+    })).toEqual([]);
+  });
+
   it("prefers an agent fallback chain over global/default ladder", () => {
     const decision = resolveModelFallback({
       employee: { name: "writer", department: "docs", rank: "senior", engine: "claude", model: "opus", modelPolicy: {

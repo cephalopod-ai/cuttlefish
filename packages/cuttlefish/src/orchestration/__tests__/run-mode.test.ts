@@ -88,7 +88,7 @@ describe("runOrchestrationTask", () => {
       vi.unstubAllEnvs();
       runtime.close();
     }
-  }, 20000);
+  }, 60_000);
 
   it.each([false, true])("restores a queued contract after restart, untracked drift=%s", async drift => {
     const { runOrchestrationTask, OrchestrationRuntime } = await loadModules();

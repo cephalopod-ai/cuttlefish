@@ -380,6 +380,20 @@ export function installPostMigrationSchema(db: Database.Database): void {
   db.exec(CREATE_PARENT_INDEX);
   db.exec(CREATE_GROUP_ACTIVITY_INDEX);
   db.exec(CREATE_CWD_ACTIVITY_INDEX);
+  // Accounting survives archival of a conversation. Store no prompt or reply.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS session_usage (
+      session_id TEXT NOT NULL,
+      employee TEXT,
+      completed_at TEXT NOT NULL,
+      cost REAL NOT NULL,
+      turns INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_usage_employee ON session_usage (employee, completed_at);
+    CREATE INDEX IF NOT EXISTS idx_usage_session ON session_usage (session_id);
+    CREATE INDEX IF NOT EXISTS idx_usage_completed ON session_usage (completed_at);
+  `);
   db.exec(`
 CREATE TABLE IF NOT EXISTS queue_items (
       id TEXT PRIMARY KEY,

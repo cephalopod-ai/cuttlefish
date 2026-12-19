@@ -1,6 +1,6 @@
 # Qdrant Setup
 
-This document describes how to add a local Qdrant vector database to the Cuttlefish development environment.
+The optional Compose service provides a standalone vector database for development. The gateway has no Qdrant client or runtime dependency on this service.
 
 ## Docker Compose
 
@@ -46,59 +46,8 @@ interfaces, `0.0.0.0`) unless every one of the following is true:
 - the endpoint is fronted by a TLS-terminating, authenticating reverse proxy (or
   is confined to a trusted private network segment).
 
-For remote/managed deployments, prefer setting `QDRANT_URL` to the `https://`
-endpoint of that proxy rather than exposing the container port directly.
+## Connecting a development client
 
-## Environment variables
-
-Create a `.env` file (or copy from `.env.example`) and set:
-
-```
-QDRANT_HOST=localhost
-QDRANT_PORT=6333
-# Required whenever Qdrant is reachable beyond localhost; must match the server.
-QDRANT_API_KEY=<strong-secret>
-# Optional: full https URL behind an authenticating proxy (overrides HOST/PORT).
-# QDRANT_URL=https://qdrant.internal.example:6333
-```
-
-The helper `getQdrantClient()` in `packages/cuttlefish/src/shared/qdrant.ts` reads
-these variables (preferring `QDRANT_URL` when set) and returns a configured
-`QdrantClient` that sends `QDRANT_API_KEY` as its credential.
-
-## Basic usage example
-
-```ts
-import { getQdrantClient } from "./shared/qdrant";
-
-async function example() {
-  const client = getQdrantClient();
-  const collectionName = "demo";
-  // Create collection if it does not exist
-  await client.collections.create(collectionName, { vectors: { size: 128, distance: "Cosine" } }).catch(() => {});
-
-  // Insert a single vector
-  await client.points.upsert(collectionName, {
-    points: [{ id: 1, vector: new Array(128).fill(0.5) }],
-  });
-
-  // Search similar vectors
-  const result = await client.points.search(collectionName, {
-    vector: new Array(128).fill(0.5),
-    limit: 5,
-  });
-  console.log(result);
-}
-
-example();
-```
-
-## Integration points
-
-* Add the `@qdrant/js-client-rest` dependency is already listed in `packages/cuttlefish/package.json`.
-* Import `getQdrantClient()` wherever vector storage or similarity search is required.
-* Ensure the Docker container is running before invoking any Qdrant‑related code.
-
----
-
-For production deployments you may replace the Docker Compose service with a managed Qdrant instance and point `QDRANT_URL` (or `QDRANT_HOST`/`QDRANT_PORT`) at it — always over TLS with `QDRANT_API_KEY` set, per the security note above.
+Copy `.env.example` to `.env` and set `QDRANT_API_KEY` to configure the Compose
+service. Supply that key separately to your client. Configure the endpoint in
+the client itself. For remote deployments use the HTTPS endpoint of the proxy.

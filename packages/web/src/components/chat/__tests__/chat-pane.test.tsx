@@ -119,6 +119,14 @@ describe('ChatPane', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
+  it('offers a retry for the active session after a load error', () => {
+    liveSessionState.error = new Error('offline')
+    renderPane()
+    expect(screen.getByRole('alert').textContent).toContain('Could not load')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(liveSessionState.reload).toHaveBeenCalledWith('s1')
+  })
+
   it('routes existing-chat engine switching to the parent new-chat flow', () => {
     const onNewChat = vi.fn()
     renderPane({ onNewChat })

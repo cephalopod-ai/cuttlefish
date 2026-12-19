@@ -260,7 +260,10 @@ export interface CuttlefishConfig {
   mcp?: McpGlobalConfig;
   modelFallback?: GlobalModelFallbackConfig;
   orchestration?: OrchestrationRuntimeConfig;
+  budgets?: { employees: Record<string, number> };
   sessions?: {
+    modelLadder?: import("../model-escalation.js").ModelLadder;
+    maxModelEscalations?: number;
     maxDurationMinutes?: number;
     maxCostUsd?: number;
     interruptOnNewMessage?: boolean;

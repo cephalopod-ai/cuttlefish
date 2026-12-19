@@ -13,6 +13,7 @@ import { SsePtyProxy, MAIN_AGENT_SENTINEL, type SseDataEvent, type UpstreamActiv
 import { findTranscriptForSession } from "./claude-transcript.js";
 import { buildInteractiveArgs, isNativeClaudeCommand, pasteAndSubmit } from "./claude-interactive-args.js";
 import {
+  computeInteractiveTurnStats,
   computeInteractiveTurnStatsSinceAnchor,
   lastAssistantTextFromTranscript,
   stripReasoningBlocks,
@@ -78,7 +79,7 @@ export class InteractiveClaudeEngine implements InterruptibleEngine, PtyViewEngi
    *  transcript never gets diffed against a stale anchor from a different
    *  transcript. Survives PTY release like lastGeom (meaningful across
    *  respawns within the same session); growth bounded by setCapped. */
-  private turnStatsAnchor = new Map<string, InteractiveCumulativeStats & { transcriptPath: string }>();
+  private turnStatsAnchor = new Map<string, InteractiveCumulativeStats & { transcriptPath: string; nativeId?: string; model?: string }>();
   /** Per-session stall-watchdog liveness callback (opts.onActivity). Looked up
    *  dynamically from the PTY onData closure so a warm-reused PTY (wired once)
    *  always calls the CURRENT turn's callback. Any raw output = proof-of-life. */
@@ -143,6 +144,16 @@ export class InteractiveClaudeEngine implements InterruptibleEngine, PtyViewEngi
     // Guard: refuse a second concurrent turn for the same session.
     if (this.active.has(cuttlefishSessionId)) {
       return { sessionId: opts.resumeSessionId ?? "", result: "", error: "Interactive engine: a turn is already running for this session" };
+    }
+
+    // A daemon restart or cache eviction loses the previous snapshot. Read
+    // the existing transcript before --resume can append this turn. Reprice
+    // the baseline too if the model changed, keeping both sides comparable.
+    let anchor = this.turnStatsAnchor.get(cuttlefishSessionId);
+    if (opts.resumeSessionId && (anchor?.nativeId !== opts.resumeSessionId || anchor.model !== opts.model)) {
+      const file = findTranscriptForSession(opts.resumeSessionId, opts.cwd);
+      const baseline = file && computeInteractiveTurnStats(file, opts.model)?.cost;
+      anchor = file && baseline ? { transcriptPath: file, ...baseline } : undefined;
     }
 
     // A previous turn may have left a late-recovery listener armed; this new
@@ -334,12 +345,11 @@ export class InteractiveClaudeEngine implements InterruptibleEngine, PtyViewEngi
     // anchor captured at the end of the previous turn, then advance it.
     const transcriptPath = resolver.transcriptPath;
     if (transcriptPath && !result.error) {
-      const anchor = this.turnStatsAnchor.get(cuttlefishSessionId);
       const previousCumulative = anchor?.transcriptPath === transcriptPath ? anchor : undefined;
       const stats = computeInteractiveTurnStatsSinceAnchor(transcriptPath, opts.model, previousCumulative);
       if (stats?.cost) { result.cost = stats.cost.cost; result.numTurns = stats.cost.turns; }
       if (stats?.contextTokens) result.contextTokens = stats.contextTokens;
-      if (stats?.cumulative) setCapped(this.turnStatsAnchor, cuttlefishSessionId, { transcriptPath, ...stats.cumulative });
+      if (stats?.cumulative) setCapped(this.turnStatsAnchor, cuttlefishSessionId, { transcriptPath, nativeId: result.sessionId || opts.resumeSessionId, model: opts.model, ...stats.cumulative });
     }
     // Recover lost result text: if the turn settled with no text and no API-level
     // failure, the Stop hook (which carries last_assistant_message) was dropped —

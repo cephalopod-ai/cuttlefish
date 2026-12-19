@@ -12,7 +12,7 @@ const hoisted = vi.hoisted(() => ({
   loadRawTranscript: vi.fn(),
   dispatchWebSessionRun: vi.fn(async () => {}),
   dispatchEmployeeSessionRun: vi.fn(async () => {}),
-  dispatchPendingWebQueueHeadForSessionKey: vi.fn(() => 0),
+  dispatchPendingWebQueueHeadForSessionKey: vi.fn(async () => 0),
   killSessionEngines: vi.fn(() => ({ interruptible: 0 })),
 }));
 
@@ -133,7 +133,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("POST /api/sessions prompt validation (I-1)", () => {
+// Cold gateway imports and per-case SQLite setup can exceed 5s on busy workers.
+describe("POST /api/sessions prompt validation (I-1)", { timeout: 15_000 }, () => {
   it("rejects a whitespace-only prompt instead of dispatching a real engine turn", async () => {
     const { api } = await setup();
     const ctx = makeCtx(api);

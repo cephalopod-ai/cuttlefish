@@ -122,6 +122,34 @@ describe("stuck ticket watchdog", () => {
     expect(hoisted.dispatchTicketMock).toHaveBeenCalledOnce();
   });
 
+  it("preserves the operator description and original date on a second flag", async () => {
+    writeManager("delivery");
+    const description = "Do not remove [watchdog] notes.";
+    writeBoard("delivery", [{
+      id: "again", title: "Repeat", description, status: "blocked",
+      createdAt: iso(TWO_HOURS), updatedAt: iso(TWO_HOURS),
+    }]);
+    await runOneTick();
+    const [original, alert] = readBoard("delivery");
+    expect(alert.description).toContain(iso(TWO_HOURS));
+    writeBoard("delivery", [{ ...original, manualOnly: false, updatedAt: iso(TWO_HOURS) }]);
+    await runOneTick();
+    const [flagged] = readBoard("delivery");
+    expect(flagged.description).toContain(description);
+    expect(flagged.description.match(/flagged for manual resolution/g)).toHaveLength(1);
+  });
+
+  it("never raises a watchdog ticket for a blocked watchdog alert", async () => {
+    writeManager("delivery");
+    writeBoard("delivery", [{
+      id: "alert", title: "Alert", source: "watchdog", status: "blocked",
+      createdAt: iso(TWO_HOURS), updatedAt: iso(TWO_HOURS),
+    }]);
+    for (let hour = 0; hour < 5; hour++) await runOneTick();
+    expect(readBoard("delivery")).toHaveLength(1);
+    expect(hoisted.dispatchTicketMock).not.toHaveBeenCalled();
+  });
+
   it("leaves a blocked ticket alone while its session is still waiting on a human", async () => {
     // The alert text tells the manager these tickets have "no active session"
     // and invites re-assignment to a new agent. A model-fallback approval blocks

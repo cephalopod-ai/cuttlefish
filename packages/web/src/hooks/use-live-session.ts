@@ -655,9 +655,8 @@ export function useLiveSession(
     } catch (err) {
       if (myToken !== loadTokenRef.current) return
       setHydrating(false)
-      setMessages([])
-      setCurrentSession(null)
-      intermediateStartRef.current = -1
+      // A failed refresh says nothing about the last good transcript. The
+      // session-change effect already clears history for a cold selection.
       setLoadError(err instanceof Error ? err : new Error("Failed to load session"))
     }
   }, [])
@@ -665,6 +664,7 @@ export function useLiveSession(
   // Load on session change
   useEffect(() => {
     if (!sessionId) {
+      loadTokenRef.current += 1
       setMessages([])
       setLoading(false)
       setHydrating(false)
@@ -841,6 +841,8 @@ export function useLiveSession(
   }, [])
 
   const reset = useCallback(() => {
+    loadTokenRef.current += 1
+    setLoadError(null)
     setMessages([])
     setLoading(false)
     setHydrating(false)

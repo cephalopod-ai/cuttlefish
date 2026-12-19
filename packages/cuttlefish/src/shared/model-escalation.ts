@@ -30,7 +30,7 @@ export interface EscalationCandidate extends ModelRung {
 
 export interface ResolveEscalationOpts {
   fromEngine: string;
-  /** Current model; undefined/unknown is treated as the lowest tier so it climbs. */
+  /** Current model; unknown models require an explicit ladder or fallback policy. */
   fromModel?: string;
   /** Override ladder; defaults to DEFAULT_MODEL_LADDER. */
   ladder?: ModelLadder;
@@ -53,6 +53,7 @@ export const DEFAULT_MODEL_LADDER: ModelLadder = [
     { engine: "codex", model: "gpt-5.6-terra" },
     { engine: "codex", model: "gpt-5.6-luna" },
     { engine: "claude", model: "claude-haiku-4-5" },
+    { engine: "claude", model: "claude-haiku-5-5" },
     { engine: "antigravity", model: "gemini-3.8-flash-high" },
     { engine: "pi", model: "purdue/qwen3-coder:latest" },
     { engine: "codex", model: "gpt-5.4-mini" },
@@ -63,6 +64,7 @@ export const DEFAULT_MODEL_LADDER: ModelLadder = [
     { engine: "codex", model: "gpt-5.6-sol" },
     { engine: "codex", model: "gpt-5.4" },
     { engine: "claude", model: "claude-sonnet-5" },
+    { engine: "claude", model: "claude-sonnet-5-5" },
   ],
   // Tier 2 — large / most capable
   [
@@ -72,10 +74,9 @@ export const DEFAULT_MODEL_LADDER: ModelLadder = [
     { engine: "claude", model: "claude-opus-5" },
     { engine: "claude", model: "opus" },
     { engine: "antigravity", model: "gemini-3.1-pro-high" },
-    // Fable must be on the ladder: an unlisted model is treated as tier 0, so a
-    // stalled Fable worker would otherwise "escalate" down to the mid tier.
     // Listed last so escalating INTO this tier prefers the cheaper rungs.
     { engine: "claude", model: "claude-fable-5-1" },
+    { engine: "claude", model: "claude-fable-5-2" },
     { engine: "claude", model: "claude-fable-5" },
     { engine: "claude", model: "fable" },
   ],
@@ -89,7 +90,7 @@ export function rungKey(engine: string, model: string): string {
 }
 
 /** Tier index of (engine, model) in the ladder, or -1 if not present. */
-function findTier(ladder: ModelLadder, engine: string, model: string): number {
+export function findTier(ladder: ModelLadder, engine: string, model: string): number {
   const e = norm(engine);
   const m = norm(model);
   for (let t = 0; t < ladder.length; t++) {
@@ -108,19 +109,14 @@ export function resolveModelEscalation(opts: ResolveEscalationOpts): EscalationC
   const ladder = opts.ladder?.length ? opts.ladder : DEFAULT_MODEL_LADDER;
   const fromModel = opts.fromModel ?? "";
   const tier = fromModel ? findTier(ladder, opts.fromEngine, fromModel) : -1;
-  // Unknown current model → treat as tier 0 so we climb into tier 1+, never down
-  // into the cheap tier.
-  const baseTier = tier >= 0 ? tier : 0;
+  // A missing capability rank cannot justify an automatic upgrade.
+  if (tier < 0) return null;
 
   const candidates: EscalationCandidate[] = [];
-  for (let t = baseTier + 1; t < ladder.length; t++) {
+  for (let t = tier + 1; t < ladder.length; t++) {
     for (const rung of ladder[t]) candidates.push({ ...rung, via: "higher" });
   }
-  // Same-tier siblings (different engine) only when we actually know the current
-  // tier — handles engine exhaustion at the top of the ladder.
-  if (tier >= 0) {
-    for (const rung of ladder[tier]) candidates.push({ ...rung, via: "sibling" });
-  }
+  for (const rung of ladder[tier]) candidates.push({ ...rung, via: "sibling" });
 
   const curKey = rungKey(opts.fromEngine, fromModel);
   for (const c of candidates) {

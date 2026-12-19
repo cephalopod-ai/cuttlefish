@@ -8,6 +8,17 @@ import { validateConfigShape } from "./config-schema.js";
 import { TIME_OF_DAY_RE } from "./time-of-day.js";
 export { validateConfigShape } from "./config-schema.js";
 
+/** Old configs remain loadable. Report unsupported controls without exposing their values. */
+export function inactiveConfigKeys(config: Pick<CuttlefishConfig, "modelFallback" | "connectors">): string[] {
+  const keys: string[] = [];
+  const fallback = config.modelFallback;
+  if (fallback?.returnPolicy !== undefined) keys.push("modelFallback.returnPolicy");
+  for (const key of Object.keys(fallback?.handoff ?? {})) keys.push(`modelFallback.handoff.${key}`);
+  const slack = config.connectors?.slack;
+  if (slack && Object.hasOwn(slack, "shareSessionInChannel")) keys.push("connectors.slack.shareSessionInChannel");
+  return keys;
+}
+
 type ClaudeEngineConfig = CuttlefishConfig["engines"]["claude"];
 type NormalizedBoardWorkerConfig = Required<NonNullable<CuttlefishConfig["boardWorker"]>> & {
   schedule: {

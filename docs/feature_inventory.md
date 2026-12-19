@@ -1093,8 +1093,18 @@ operational readiness for every standing scenario.
 - `packages/cuttlefish/src/gateway/api/routes/status.ts`
 - `/command` is an executive summary page showing linked counts for agents, running agents, tickets, and cron jobs.
 - The manager panel exposes direct-chat launch buttons that reuse the existing chat deep-link shape `/?employee=<slug>` instead of a new messaging flow.
-- The agent usage panel rolls up per-agent session activity for day/week/month windows from persisted session fields: session count, accumulated cost, total turns, and summed `lastContextTokens` as an observed token-volume proxy.
+- `packages/cuttlefish/src/gateway/command-center-usage.ts` totals reported charges and turns by attempt completion time over the past 24 hours, 7 days and 30 days. It includes activity in older sessions and counts newly opened chats. Summed `lastContextTokens` remains a snapshot of context size. Dated usage begins with the upgrade.
 - Ticket status counts are board-derived and link back to `/kanban`; cron count links to `/cron`; agent counts link to `/org`.
+
+### Session limits and recovery (2026-12-19)
+
+- Web, connector and scheduled turns share `sessions.maxConcurrentRuns` (default 12). Quota waits release capacity. Queued turns stay eligible when the cap changes and both status and ticket reconciliation recognize them.
+- `sessions.maxDurationMinutes` measures cumulative engine time. `sessions.maxCostUsd` uses lifetime reported charges. `budgets.employees` maps employee names to monthly UTC limits in USD, including internal paired roles. Limits apply to retries and fallback attempts. See [upgrade notes](../README.md#run-limits-and-upgrade-notes).
+- `sessions.modelLadder` accepts tiers in ascending order, each containing engine and model pairs. `sessions.maxModelEscalations` defaults to two and zero disables escalation. Built-in choices require a known rank at least as high as the current model. Explicit agent and global chains retain priority. Employee CLI flags stay with the employee's engine. `cron.maxRunMs` sets the scheduled run watchdog in milliseconds and zero disables it.
+- The gateway warns on startup and reload about compatibility settings that have no effect. These include `modelFallback.returnPolicy`, `modelFallback.handoff` options and `connectors.slack.shareSessionInChannel`. The dashboard no longer offers the Slack toggle.
+- An engine interrupted by its execution budget or an unrecovered stall reports an error. Ordinary stops and superseded turns remain quiet. Linux launches reject individual arguments of 128 KiB or more with a message about reducing the prompt.
+- The gateway tracks terminal and headless engine PIDs until exit. On restart it checks process identity before signaling a recorded engine. Unverifiable identities are skipped.
+- Chat refresh failures keep the last transcript for the selected session and show a retry action. Kanban edits send one save per action. Watchdog alerts preserve the ticket description, show the last update before flagging, and exclude earlier watchdog alerts.
 
 ### Security-patch pass (2026-07-08)
 - `packages/cuttlefish/src/gateway/api/routes/session-write.ts`
