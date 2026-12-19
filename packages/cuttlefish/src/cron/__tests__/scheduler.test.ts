@@ -81,6 +81,7 @@ describe("startCronJobRun", () => {
     expect(getSessionBySessionKey).toHaveBeenCalledWith(expect.stringContaining("cron:job-1:"));
     expect(sessionManager.getEngine).toHaveBeenCalledWith("claude");
     expect(kill).toHaveBeenCalledWith("session-1", expect.stringContaining("exceeded maxRunMs"));
+    expect(runCronJob.mock.calls[0][4].runSignal.aborted).toBe(true);
     expect(appendRunLog).toHaveBeenCalledWith("job-1", expect.objectContaining({
       status: "timed_out",
       error: expect.stringContaining("overlap guard retained"),

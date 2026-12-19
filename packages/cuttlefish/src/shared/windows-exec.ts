@@ -1,4 +1,5 @@
 import path from "node:path";
+import { assertEngineLaunchAllowed, checkArgumentSize, noteEngineLaunch } from "./engine-launch.js";
 import {
   spawn,
   spawnSync,
@@ -116,7 +117,15 @@ export function spawnCompat(
 export function spawnCompat(file: string, args: readonly string[], options: SpawnOptions): ChildProcess;
 export function spawnCompat(file: string, args: readonly string[], options: SpawnOptions): ChildProcess {
   const cmd = wrapCommand(file, args);
-  return spawn(cmd.file, cmd.args, withVerbatim(cmd, options) ?? options);
+  if (options.detached !== undefined) assertEngineLaunchAllowed();
+  checkArgumentSize(cmd.args);
+  const child = spawn(cmd.file, cmd.args, withVerbatim(cmd, options) ?? options);
+  // Engine adapters explicitly request a process group (false on Windows).
+  // One-off model discovery probes omit this option.
+  if (options.detached !== undefined && child.pid) {
+    noteEngineLaunch(child.pid, false, remove => child.once("exit", remove));
+  }
+  return child;
 }
 
 /** Callback-style `child_process.execFile` that can launch Windows shims.

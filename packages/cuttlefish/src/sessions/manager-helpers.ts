@@ -5,7 +5,6 @@ import { emitSessionSummaryBestEffort, knowledgeRelayOptions } from "../knowledg
 import { notifyParentSession } from "./callbacks.js";
 import { isHumanCheckpointPaused } from "./human-checkpoint-state.js";
 import {
-  accumulateSessionCost,
   getMessages,
   getSession,
   getSessionBySessionKey,
@@ -145,9 +144,6 @@ export async function finalizeManagedSessionTurn(input: {
   }
 
   insertMessage(input.session.id, "assistant", responseText);
-  if (input.result.cost || input.result.numTurns) {
-    accumulateSessionCost(input.session.id, input.result.cost ?? 0, input.result.numTurns ?? 1);
-  }
   if (input.decorateMessages && input.connector.setTypingStatus) {
     await input.connector.setTypingStatus(input.target.channel, input.threadTs, "").catch(() => {});
   }

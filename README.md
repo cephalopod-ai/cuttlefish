@@ -322,7 +322,6 @@ engines:
 
 connectors:
   slack:
-    shareSessionInChannel: false
     ignoreOldMessagesOnBoot: true
   # Twilio account credentials stay in a local .env, never config.yaml.
   # See docs/TWILIO_SMS.md for the webhook and allowlist setup.
@@ -341,6 +340,36 @@ connectors:
 Everything is human-readable files you own - `cat` it, edit it, commit it. Set
 `CUTTLEFISH_HOME` before invoking the CLI to use an isolated runtime home;
 lifecycle commands and `cuttlefish list` use that same active home.
+
+### Run limits and upgrade notes
+
+**Check existing session limits before restarting.** The 0.3.0 migration supplied
+30 minutes and $10 in some configurations. The gateway now enforces positive
+values already present in `sessions.maxDurationMinutes` and `sessions.maxCostUsd`.
+Omit either setting or set it to zero to disable that limit.
+
+```yaml
+sessions:
+  maxConcurrentRuns: 12
+  maxDurationMinutes: 0
+  maxCostUsd: 0
+budgets:
+  employees:
+    writer: 25
+```
+
+- Dashboard, connector and cron turns share the run cap. Waiting for a provider
+  quota reset frees a slot. Retries wait for capacity again.
+- Duration counts cumulative engine time per session, excluding time queued or
+  waiting for quota. The gateway asks interruptible engines to stop at the limit.
+  Other engines can finish before the gateway records the timeout.
+- Session cost uses lifetime reported USD. Employee limits apply to charges
+  recorded in the current UTC calendar month. The example gives `writer` a $25
+  monthly budget. Zero disables an employee limit. Charges arrive after an
+  attempt, so work already in flight may exceed a limit.
+- Dated charges and engine time start with this upgrade. Existing lifetime totals
+  remain available. The gateway cannot reconstruct earlier monthly spending or
+  active time from those totals.
 
 ### External A2A federation
 

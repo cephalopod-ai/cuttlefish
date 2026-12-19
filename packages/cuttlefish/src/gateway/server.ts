@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { Engine, CuttlefishConfig } from "../shared/types.js";
-import { loadConfig, normalizeClaudeEngineConfig } from "../shared/config.js";
+import { inactiveConfigKeys, loadConfig, normalizeClaudeEngineConfig } from "../shared/config.js";
 import { seedTrust, cleanupSessionSettings } from "../shared/claude-settings.js";
 import { configureLogger, logger } from "../shared/logger.js";
 import { buildKnowledgeReadProvider } from "../knowledge/read/index.js";
@@ -70,7 +70,8 @@ import { startStatusReconciler } from "./status-reconciler.js";
 import { buildLeaderAckEscalationPrompt, resolveLeaderAckTriageModel, startLeaderAckReconciler, type LeaderAckEscalationDispatch } from "./leader-ack-reconciler.js";
 import { syncExternalTurn } from "./external-turns.js";
 import { HookRegistry } from "./hook-registry.js";
-import { gatewayBaseUrl, readGatewayInfo, staleGatewayPids, updateGatewayPtyPids, writeGatewayInfo } from "./gateway-info.js";
+import { monitorEngineProcesses, reapEngineProcesses } from "./engine-processes.js";
+import { gatewayBaseUrl, readGatewayInfo, staleGatewayPids, writeGatewayInfo } from "./gateway-info.js";
 import { startWatchers, stopWatchers, syncSkillSymlinks } from "./watcher.js";
 import { stopPolicyWatcher } from "../policy/loader.js";
 import { cleanupOldUploads, ensureFilesDir } from "./files.js";
@@ -133,6 +134,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
     maxFiles: config.logging.maxFiles,
   });
 
+  for (const key of inactiveConfigKeys(config)) logger.warn(`Config setting ${key} is accepted for compatibility and has no effect`);
   const gatewayName = config.portal?.portalName || "Cuttlefish";
   logger.info(`Starting ${gatewayName} gateway (boot ${bootId}, pid ${process.pid})...`);
 
@@ -209,6 +211,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
   const claudeCfg = normalizeClaudeEngineConfig(config.engines.claude);
   const oldInfo = readGatewayInfo(GATEWAY_INFO_FILE);
   if (oldInfo) {
+    if (Array.isArray(oldInfo.engineProcesses)) await reapEngineProcesses(oldInfo.engineProcesses);
     for (const pid of staleGatewayPids(oldInfo, process.pid, GATEWAY_INFO_FILE)) {
       try {
         process.kill(pid, "SIGTERM");
@@ -244,65 +247,33 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
     logger.warn(`Failed to seed Claude trust: ${err instanceof Error ? err.message : err}`);
   }
 
-  let codexLifecycle: PtyLifecycleManager | undefined;
-  let antigravityLifecycle: PtyLifecycleManager | undefined;
-  let grokLifecycle: PtyLifecycleManager | undefined;
-  let hermesLifecycle: PtyLifecycleManager | undefined;
-  let aiderLifecycle: PtyLifecycleManager | undefined;
-
-  function refreshPtyPids(): void {
-    try {
-      const pids = [
-        ...claudeLifecycle.livePids(),
-        ...(codexLifecycle ? codexLifecycle.livePids() : []),
-        ...(antigravityLifecycle ? antigravityLifecycle.livePids() : []),
-        ...(grokLifecycle ? grokLifecycle.livePids() : []),
-        ...(hermesLifecycle ? hermesLifecycle.livePids() : []),
-        ...(aiderLifecycle ? aiderLifecycle.livePids() : []),
-      ];
-      updateGatewayPtyPids(GATEWAY_INFO_FILE, pids);
-    } catch {
-    }
-  }
-
+  const engineProcesses = monitorEngineProcesses(GATEWAY_INFO_FILE);
   const claudeLifecycle = new PtyLifecycleManager({
     maxLivePtys: claudeCfg.maxLivePtys!,
-    onAdopt: () => refreshPtyPids(),
     onCleanup: (id) => {
       cleanupSessionSettings(CLAUDE_SETTINGS_DIR, id);
       hookRegistry.unregister(id);
-      refreshPtyPids();
     },
   });
   const interactiveClaudeEngine = new InteractiveClaudeEngine(claudeLifecycle, hookRegistry);
-  codexLifecycle = new PtyLifecycleManager({
+  const codexLifecycle = new PtyLifecycleManager({
     maxLivePtys: claudeCfg.maxLivePtys!,
-    onAdopt: () => refreshPtyPids(),
-    onCleanup: () => refreshPtyPids(),
   });
   const codexInteractiveEngine = new CodexInteractiveEngine(codexLifecycle);
-  antigravityLifecycle = new PtyLifecycleManager({
+  const antigravityLifecycle = new PtyLifecycleManager({
     maxLivePtys: claudeCfg.maxLivePtys!,
-    onAdopt: () => refreshPtyPids(),
-    onCleanup: () => refreshPtyPids(),
   });
   const antigravityEngine = new AntigravityEngine(antigravityLifecycle);
-  grokLifecycle = new PtyLifecycleManager({
+  const grokLifecycle = new PtyLifecycleManager({
     maxLivePtys: claudeCfg.maxLivePtys!,
-    onAdopt: () => refreshPtyPids(),
-    onCleanup: () => refreshPtyPids(),
   });
   const grokInteractiveEngine = new GrokInteractiveEngine(grokLifecycle);
-  hermesLifecycle = new PtyLifecycleManager({
+  const hermesLifecycle = new PtyLifecycleManager({
     maxLivePtys: claudeCfg.maxLivePtys!,
-    onAdopt: () => refreshPtyPids(),
-    onCleanup: () => refreshPtyPids(),
   });
   const hermesInteractiveEngine = new HermesInteractiveEngine(hermesLifecycle);
-  aiderLifecycle = new PtyLifecycleManager({
+  const aiderLifecycle = new PtyLifecycleManager({
     maxLivePtys: claudeCfg.maxLivePtys!,
-    onAdopt: () => refreshPtyPids(),
-    onCleanup: () => refreshPtyPids(),
   });
   const aiderInteractiveEngine = new AiderInteractiveEngine(aiderLifecycle);
   const piEngine = new PiEngine();
@@ -343,7 +314,9 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
 
   const connectorNames = configuredConnectorNames(config);
 
-  const sessionManager = new SessionManager(config, engines, connectorNames, gatewayAuthToken);
+  // Connector, cron and web queue heads share the same hot-reloadable cap.
+  const runSemaphore = new Semaphore(12);
+  const sessionManager = new SessionManager(config, engines, connectorNames, gatewayAuthToken, runSemaphore);
   // Self-heal a department rename left mid-flight by a crash before priming
   // the registry, so a stale rename marker never lingers unnoticed — DFI-002.
   recoverInterruptedDepartmentRename();
@@ -461,11 +434,6 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
     }
   });
 
-  // Ledger-0007 Finding 2: default cap on concurrent turn dispatches; a
-  // per-call `sessions.maxConcurrentRuns` override (hot-reloadable) takes
-  // precedence at each acquire() — see session-dispatch.ts.
-  const DEFAULT_MAX_CONCURRENT_RUNS = 12;
-  const runSemaphore = new Semaphore(DEFAULT_MAX_CONCURRENT_RUNS);
   apiContext = {
     config: currentConfig,
     sessionManager,
@@ -650,6 +618,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
         logger.error(`Refusing config reload: ${exposureOnReload.error}`);
         return;
       }
+      for (const key of inactiveConfigKeys(nextConfig)) logger.warn(`Config setting ${key} is accepted for compatibility and has no effect`);
       currentConfig = nextConfig;
       apiContext.config = currentConfig;
       sessionManager.setConnectorNames(configuredConnectorNames(currentConfig));
@@ -717,7 +686,8 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
   if (recoveredExternalA2ARequests > 0) {
     logger.info(`Resumed ${recoveredExternalA2ARequests} outbound A2A cross-request watcher(s)`);
   }
-  void resumePendingWebQueueItems(apiContext);
+  void resumePendingWebQueueItems(apiContext).catch(err =>
+    logger.error(`Could not resume queued turns at startup: ${String(err)}`));
   reconcileOrphanedTickets({ engines, orgDir: ORG_DIR, getSession, listSessions, emit, cause: "startup" });
   logBoardSummary(ORG_DIR, (msg) => logger.info(msg));
 
@@ -852,6 +822,7 @@ export async function startGateway(config: CuttlefishConfig): Promise<GatewayCle
         lastError: "Interrupted: gateway shutting down gracefully",
       });
     },
+    drainEngines: () => engineProcesses.drain(),
     killEngines: () => {
       interactiveClaudeEngine.killAll();
       codexEngine.killAll();

@@ -511,6 +511,20 @@ describe("useLiveSession (read-only)", () => {
     expect(result.current.streamingText).toBe("")
   })
 
+  it("keeps the transcript and metadata on refresh failure and clears the error after retry", async () => {
+    const { subscribe } = makeBus()
+    const session = { id: "s-refresh", status: "idle", messages: [{ id: "m1", role: "user", content: "keep me" }] }
+    getSession.mockResolvedValueOnce(session).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(session)
+    const { result } = renderHook(() => useLiveSession(session.id, { subscribe }))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await result.current.reload(session.id) })
+    expect(result.current.error?.message).toBe("offline")
+    expect(result.current.messages.map(m => m.content)).toEqual(["keep me"])
+    expect(result.current.session?.id).toBe(session.id)
+    await act(async () => { await result.current.reload(session.id) })
+    expect(result.current.error).toBeNull()
+  })
+
   it("surfaces a load error instead of hanging (modal anti-hang)", async () => {
     getSession.mockRejectedValue(new Error("boom"))
     const { subscribe } = makeBus()

@@ -39,7 +39,7 @@ those deliberate cases.
   names CHANGELOG.md's history note refers to).
 - `docs/USER_MANUAL.md`: maintained user manual for setup, workflows,
   persistence, recovery, and troubleshooting.
-- `docs/QDRANT_SETUP.md`: optional Qdrant setup and configuration.
+- `docs/QDRANT_SETUP.md`: optional standalone Qdrant container for development.
 - `docs/ARCHITECTURE.md`: current architecture summary, component map,
   persistence map, boundaries, risks, and extension points.
 - `docs/SPECIFICATION.md`: source-grounded product specification with
@@ -111,6 +111,7 @@ them, so a local report named here may be missing from your checkout.
 
 | Date | Pass | Outcome | Maintained reference |
 |---|---|---|---|
+| 2026-12-19 | Claude audit of 6be15b6 | Repaired turn outcomes, run limits, process cleanup, cost reporting, dashboard behavior and production dependencies. Focused validation only. | [Upgrade notes](../README.md#run-limits-and-upgrade-notes) and [test evidence](TEST_LEDGER.md) |
 | 2026-12-13 | Review of 57ac1b8 | Repaired revision replay, Git finding paths, shadow ranking conflicts and Vitest name handling. | [Test results](TEST_LEDGER.md) and [closed findings](TODO_HISTORY.md) |
 | 2026-12-13 | Phase 2 follow-up | Assignment coverage, billing and model identity, isolated Vitest, structured review and local recovery. Live and peer qualification pending. | [Operator guide](orchestration/README.md#isolated-vitest-suites) and [pilot protocol](orchestration/experiments.md#supervised-provider-pilot) |
 | 2026-12-13 | Phase 2 orchestration | Recovery, provider identity, validation, task metrics and advisory routing. Offline evidence only. | [Operator guide](orchestration/README.md#verified-runs) |

@@ -159,6 +159,7 @@ export function ChatPane({
     streamingText,
     loading,
     hydrating,
+    error: loadError,
     session: currentSession,
     liveContextTokens,
     backgroundActivity,
@@ -577,6 +578,15 @@ export function ChatPane({
       )}
 
       <SessionHumanReview sessionId={sessionId} />
+
+      {sessionId && loadError && (
+        <div role="alert" className="mx-[var(--space-4)] mb-[var(--space-2)] flex items-center justify-between gap-[var(--space-3)] text-[length:var(--text-caption1)] text-[var(--system-red)]">
+          <span>Could not load the latest messages.</span>
+          <button type="button" className="cursor-pointer font-semibold underline" onClick={() => void reloadSession(sessionId)}>
+            Retry
+          </button>
+        </div>
+      )}
 
       {interruptError && (
         <div className="mx-[var(--space-4)] mb-[var(--space-2)] rounded-[var(--radius-md)] border border-[color-mix(in_srgb,var(--system-red)_35%,transparent)] bg-[color-mix(in_srgb,var(--system-red)_10%,transparent)] px-[var(--space-3)] py-[var(--space-2)] text-[length:var(--text-caption1)] text-[var(--system-red)] flex items-center justify-between gap-[var(--space-3)]">

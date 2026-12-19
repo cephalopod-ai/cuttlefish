@@ -15,7 +15,6 @@ import {
   screenAttachmentContent,
   shouldInlineAttachmentText,
 } from "./content-screening.js";
-import { openUntrustedContentCheckpoint } from "./security-review.js";
 import { resolveAttachmentArtifact } from "./artifact-access.js";
 import type { GatewayPrincipal } from "./scoped-token.js";
 
@@ -244,6 +243,9 @@ export async function screenRunAttachmentsForSession(
   context: ApiContext,
   operatorIntent?: string | null,
 ): Promise<RunAttachment[]> {
+  // Queue replay only reads attachment metadata. Load the checkpoint dispatcher
+  // here so initializing the dispatcher never imports itself via this module.
+  const { openUntrustedContentCheckpoint } = await import("./security-review.js");
   const screened: RunAttachment[] = [];
   for (const attachment of attachments) {
     const outcome = await screenAttachmentContent(

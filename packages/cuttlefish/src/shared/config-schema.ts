@@ -54,6 +54,7 @@ import {
   validatePolicy,
   validateRemotes,
   validateSessions,
+  validateBudgets,
 } from "./config-schema-runtime.js";
 import {
   validateBoardWorker,
@@ -92,6 +93,7 @@ export function validateConfigShape(config: unknown): string[] {
     "managementDecisions",
     "orchestration",
     "sessions",
+    "budgets",
     "features",
     "boardWorker",
     "cron",
@@ -128,6 +130,7 @@ export function validateConfigShape(config: unknown): string[] {
   if (c.modelFallback !== undefined) validateModelFallback(problems, c.modelFallback);
   if (c.managementDecisions !== undefined) validateManagementDecisions(problems, c.managementDecisions);
   if (c.orchestration !== undefined) validateOrchestration(problems, c.orchestration);
+  if (c.budgets !== undefined) validateBudgets(problems, c.budgets);
   if (c.sessions !== undefined) validateSessions(problems, c.sessions);
   if (c.features !== undefined) validateFeatures(problems, c.features);
   if (c.boardWorker !== undefined) validateBoardWorker(problems, c.boardWorker);

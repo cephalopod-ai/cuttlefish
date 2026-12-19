@@ -63,8 +63,17 @@ describe("dispatchWebSessionRun concurrency cap (Ledger-0007 Finding 2)", () => 
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(runSemaphore.inFlightCount).toBe(2);
 
+    const queued = sessions[3];
+    reg.updateSession(queued.id, { status: "running" });
+    const { sweepOnce, sessionHasLiveTurn } = await import("../status-reconciler.js");
+    const deps = { engines: new Map(), now: () => Date.now() + 90_000, emit: ctx.emit, pendingStuck: new Set<string>() };
+    sweepOnce(deps);
+    sweepOnce(deps);
+    expect(reg.getSession(queued.id)?.status).toBe("running");
+    expect(sessionHasLiveTurn(queued, deps.engines)).toBe(true);
     releaseGate!();
     await Promise.all(runs);
+    expect(sessionHasLiveTurn(queued, deps.engines)).toBe(false);
     expect(runSemaphore.inFlightCount).toBe(0);
   });
 

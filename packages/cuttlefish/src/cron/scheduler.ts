@@ -164,11 +164,13 @@ export function startCronJobRun(
   };
   const maxRunMs = config?.cron?.maxRunMs ?? DEFAULT_CRON_MAX_RUN_MS;
   let terminalRecorded = false;
+  const watchdogAbort = new AbortController();
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   if (maxRunMs > 0) {
     watchdog = setTimeout(() => {
       if (activeRunId.get(job.id) !== runId || terminalRecorded) return;
       terminalRecorded = true;
+      watchdogAbort.abort(new Error("Cron run timed out"));
       const killed = killStuckCronSession(
         sessionManager,
         sessionKey,
@@ -199,6 +201,7 @@ export function startCronJobRun(
     runId,
     trigger,
     sessionKey,
+    runSignal: watchdogAbort.signal,
     shouldRecordTerminal: () => !terminalRecorded,
     onTerminalRecorded: () => {
       terminalRecorded = true;

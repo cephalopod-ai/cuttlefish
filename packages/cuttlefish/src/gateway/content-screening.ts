@@ -9,10 +9,9 @@ import type {
   RunAttachment,
   UntrustedContentSource,
 } from "../shared/types.js";
-import { isInterruptibleEngine } from "../shared/types.js";
+import { isInterruptibleEngine, SECURITY_REVIEWER_EMPLOYEE_NAME } from "../shared/types.js";
 import type { ApiContext } from "./api/context.js";
 import { scanOrg } from "./org.js";
-import { SECURITY_REVIEWER_EMPLOYEE_NAME } from "./security-review.js";
 import { logger } from "../shared/logger.js";
 import { readFileUnderPolicy } from "./files/read-security.js";
 import { SKILLS_DIR, CLAUDE_SKILLS_DIR, AGENTS_SKILLS_DIR } from "../shared/paths.js";

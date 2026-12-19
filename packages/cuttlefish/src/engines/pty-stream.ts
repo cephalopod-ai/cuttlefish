@@ -1,3 +1,4 @@
+import { assertEngineLaunchAllowed, checkArgumentSize, noteEngineLaunch } from "../shared/engine-launch.js";
 import type * as NodePty from "node-pty";
 import { createRequire } from "node:module";
 import { logger } from "../shared/logger.js";
@@ -16,6 +17,8 @@ export function loadPtyModule(): typeof NodePty {
 }
 
 export function spawnPty(file: string, args: string[], options: SpawnPtyOptions): CuttlefishPty {
+  assertEngineLaunchAllowed();
+  checkArgumentSize(args);
   try {
     const pty = loadPtyModule();
     return pty.spawn(file, args, options);
@@ -202,6 +205,7 @@ export class PtyStreamManager {
 /** Wrap a live pty.IPty in a PtyHandle (the raw proc stashed on `_proc` for the
  *  engines' inject/resize/write paths). */
 export function createPtyHandle(proc: CuttlefishPty): PtyHandle {
+  noteEngineLaunch(proc.pid, true, remove => proc.onExit(remove));
   const handle = {
     pid: proc.pid,
     get killed() { return (proc as any)._exitCode != null; },

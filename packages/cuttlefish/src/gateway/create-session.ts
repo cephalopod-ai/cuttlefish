@@ -365,7 +365,8 @@ export async function createSessionFromRequest(input: CreateSessionInput): Promi
   context.emit("queue:updated", { sessionId: session.id, sessionKey: queueSessionKey });
   if (singletonWasRunning) context.emit("session:queued", { sessionId: session.id, message: prompt });
   if (hasPendingQueueItemBefore(queueSessionKey, queueItemId)) {
-    dispatchPendingWebQueueHeadForSessionKey(context, queueSessionKey);
+    void dispatchPendingWebQueueHeadForSessionKey(context, queueSessionKey).catch(err =>
+      logger.error(`Could not wake queued turns for ${queueSessionKey}: ${String(err)}`));
   } else {
     dispatchEmployeeSessionRun(session, dispatchPrompt, engine, config, context, dispatchEmployee, {
       queueItemId,

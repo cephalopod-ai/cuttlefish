@@ -16,7 +16,7 @@ import {
   type DeletedKanbanTicket,
 } from './kanban-retention'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { Employee, OrgData } from '@/lib/api'
@@ -115,7 +115,15 @@ function DeleteConfirmDialog({
 export default function KanbanPage() {
   useBreadcrumbs([{ label: 'Kanban' }])
   const { subscribe } = useGateway()
-  const [tickets, setTickets] = useState<KanbanStore>({})
+  const [tickets, renderTickets] = useState<KanbanStore>({})
+  // Handlers in the same React batch must see the previous edit immediately.
+  // Compute each snapshot once, then render and persist that same snapshot.
+  const ticketStore = useRef<KanbanStore>({})
+  const setTickets = useCallback((change: KanbanStore | ((current: KanbanStore) => KanbanStore)) => {
+    const next = typeof change === 'function' ? change(ticketStore.current) : change
+    ticketStore.current = next
+    renderTickets(next)
+  }, [])
   const [employees, setEmployees] = useState<Employee[]>([])
   const [departments, setDepartments] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
@@ -157,7 +165,7 @@ export default function KanbanPage() {
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
-  }, [])
+  }, [setTickets])
 
   useEffect(() => {
     loadData()
@@ -245,7 +253,7 @@ export default function KanbanPage() {
           else loadData()
         })
     },
-    [persistToApi, loadData],
+    [persistToApi, loadData, setTickets],
   )
 
   function targetForTicket(ticket: KanbanTicket | undefined): DepartmentBoardSaveTarget[] {
@@ -276,25 +284,24 @@ export default function KanbanPage() {
     const emp = data.assigneeId ? employees.find(e => e.name === data.assigneeId) : null
     const departmentId = emp?.department || departments[0] || null
 
-    setTickets((prev) => {
-      const next = createTicket(prev, {
-        ...data,
-        status: 'backlog',
-        department: departmentId,
-        departmentId,
-      })
-      persistBoardChange(next, departmentId ? [{ department: departmentId }] : [])
-      return next
+    const current = ticketStore.current
+    const next = createTicket(current, {
+      ...data,
+      status: 'backlog',
+      department: departmentId,
+      departmentId,
     })
+    setTickets(next)
+    persistBoardChange(next, departmentId ? [{ department: departmentId }] : [])
   }
 
   function handleMoveTicket(ticketId: string, status: TicketStatus) {
     // Computed and applied outside the updater — persistBoardChange's API
     // call is a side effect, and state updaters must stay pure (React may
     // invoke one more than once, e.g. under Strict Mode).
-    const previousStatus = tickets[ticketId]?.status
+    const previousStatus = ticketStore.current[ticketId]?.status
     if (previousStatus === undefined || previousStatus === status) return
-    const next = moveTicket(tickets, ticketId, status)
+    const next = moveTicket(ticketStore.current, ticketId, status)
     setTickets(next)
     persistBoardChange(next, targetForTicket(next[ticketId]), () => {
       // Revert just this ticket's column instead of loadData()'s full
@@ -304,17 +311,16 @@ export default function KanbanPage() {
   }
 
   function handleDeleteTicket(ticketId: string) {
-    const deletedTicket = tickets[ticketId]
+    const deletedTicket = ticketStore.current[ticketId]
     const deletedVersions = deletedTicket
       ? { [ticketId]: new Date(deletedTicket.baseUpdatedAt ?? deletedTicket.updatedAt).toISOString() }
       : {}
-    setTickets((prev) => {
-      const next = deleteTicket(prev, ticketId)
-      persistBoardChange(next, deletedTicket?.departmentId
-        ? [{ department: deletedTicket.departmentId, deletedIds: [ticketId], deletedVersions }]
-        : [])
-      return next
-    })
+    const current = ticketStore.current
+    const next = deleteTicket(current, ticketId)
+    setTickets(next)
+    persistBoardChange(next, deletedTicket?.departmentId
+      ? [{ department: deletedTicket.departmentId, deletedIds: [ticketId], deletedVersions }]
+      : [])
     if (deletedTicket && recycleBinRetentionDays > 0) {
       setDeletedTickets((prev) => [
         { ...deletedTicket, deletedAt: Date.now() },
@@ -330,23 +336,22 @@ export default function KanbanPage() {
   function handleRestoreTicket(ticketId: string) {
     const deletedTicket = deletedTickets.find((ticket) => ticket.id === ticketId)
     if (!deletedTicket) return
-    setTickets((prev) => {
-      const { deletedAt: _deletedAt, ...restored } = deletedTicket
-      const restoredTicket: KanbanTicket = {
-        ...restored,
-        workState: 'idle',
-        updatedAt: Date.now(),
-      }
-      const next = {
-        ...prev,
-        [ticketId]: restoredTicket,
-      }
-      persistBoardChange(next, targetForTicket(restoredTicket).map((target) => ({
-        ...target,
-        restoredVersions: { [ticketId]: new Date(deletedTicket.deletedAt).toISOString() },
-      })))
-      return next
-    })
+    const current = ticketStore.current
+    const { deletedAt: _deletedAt, ...restored } = deletedTicket
+    const restoredTicket: KanbanTicket = {
+      ...restored,
+      workState: 'idle',
+      updatedAt: Date.now(),
+    }
+    const next = {
+      ...current,
+      [ticketId]: restoredTicket,
+    }
+    setTickets(next)
+    persistBoardChange(next, targetForTicket(restoredTicket).map((target) => ({
+      ...target,
+      restoredVersions: { [ticketId]: new Date(deletedTicket.deletedAt).toISOString() },
+    })))
     setDeletedTickets((prev) => prev.filter((ticket) => ticket.id !== ticketId))
   }
 
@@ -364,32 +369,30 @@ export default function KanbanPage() {
 
   function handleAssigneeChange(ticketId: string, assigneeId: string | null) {
     const updates = buildAssigneeChangeUpdate(assigneeId, employees)
-    setTickets((prev) => {
-      const currentTicket = prev[ticketId]
-      const previousDepartmentId = currentTicket?.departmentId ?? null
-      const next = updateTicket(prev, ticketId, updates)
-      const updatedTicket = next[ticketId]
-      const nextDepartmentId = updatedTicket?.departmentId ?? null
-      const targets: DepartmentBoardSaveTarget[] = targetForTicket(updatedTicket)
-      if (previousDepartmentId && nextDepartmentId && previousDepartmentId !== nextDepartmentId) {
-        const baseUpdatedAt = currentTicket?.baseUpdatedAt ?? currentTicket?.updatedAt
-        targets.push({
-          department: previousDepartmentId,
-          deletedIds: [ticketId],
-          deletedVersions: baseUpdatedAt ? { [ticketId]: new Date(baseUpdatedAt).toISOString() } : {},
-        })
-      }
-      persistBoardChange(next, targets)
-      return next
-    })
+    const current = ticketStore.current
+    const currentTicket = current[ticketId]
+    const previousDepartmentId = currentTicket?.departmentId ?? null
+    const next = updateTicket(current, ticketId, updates)
+    const updatedTicket = next[ticketId]
+    const nextDepartmentId = updatedTicket?.departmentId ?? null
+    const targets: DepartmentBoardSaveTarget[] = targetForTicket(updatedTicket)
+    if (previousDepartmentId && nextDepartmentId && previousDepartmentId !== nextDepartmentId) {
+      const baseUpdatedAt = currentTicket?.baseUpdatedAt ?? currentTicket?.updatedAt
+      targets.push({
+        department: previousDepartmentId,
+        deletedIds: [ticketId],
+        deletedVersions: baseUpdatedAt ? { [ticketId]: new Date(baseUpdatedAt).toISOString() } : {},
+      })
+    }
+    setTickets(next)
+    persistBoardChange(next, targets)
   }
 
   function handleComplexityChange(ticketId: string, complexity: TicketComplexity) {
-    setTickets((prev) => {
-      const next = updateTicket(prev, ticketId, { complexity })
-      persistBoardChange(next, targetForTicket(next[ticketId]))
-      return next
-    })
+    const current = ticketStore.current
+    const next = updateTicket(current, ticketId, { complexity })
+    setTickets(next)
+    persistBoardChange(next, targetForTicket(next[ticketId]))
   }
 
   async function handleSaveTicketConfig(
@@ -409,14 +412,13 @@ export default function KanbanPage() {
   }
 
   function handleAppendNote(ticketId: string, updates: { title: string; description: string; note: string }) {
-    setTickets((prev) => {
-      const next = updateTicket(prev, ticketId, {
-        title: updates.title,
-        description: appendTicketNote(updates.description, updates.note),
-      })
-      persistBoardChange(next, targetForTicket(next[ticketId]))
-      return next
+    const current = ticketStore.current
+    const next = updateTicket(current, ticketId, {
+      title: updates.title,
+      description: appendTicketNote(updates.description, updates.note),
     })
+    setTickets(next)
+    persistBoardChange(next, targetForTicket(next[ticketId]))
   }
 
   function handleRunNow(ticketId: string) {

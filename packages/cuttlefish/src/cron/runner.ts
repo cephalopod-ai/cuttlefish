@@ -19,6 +19,7 @@ export async function runCronJob(
     sessionKey?: string;
     /** False after an external watchdog has already persisted the terminal outcome. */
     shouldRecordTerminal?: () => boolean;
+    runSignal?: AbortSignal;
     onTerminalRecorded?: () => void;
   } = {},
 ): Promise<CronRunEntry> {
@@ -101,6 +102,7 @@ export async function runCronJob(
       connector,
       {
         ingressOrigin: "scheduler",
+        runSignal: opts.runSignal,
         employee,
         engine,
         model,

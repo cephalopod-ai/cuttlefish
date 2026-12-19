@@ -16,6 +16,8 @@ import { rateLimitPausedNotice, rateLimitSummary } from "./rate-limit-handler.js
 
 export type RouteOptions = {
   /** Trusted caller assertion, never read from incoming content or metadata. */
+  /** Scheduler watchdog may expire while another turn owns the last slot. */
+  runSignal?: AbortSignal;
   ingressOrigin?: "connector" | "scheduler";
   employee?: Employee;
   engine?: string;

@@ -55,6 +55,8 @@ export class SemaphoreAcquireTimeoutError extends Error {
 }
 
 export interface AcquireOptions {
+  /** Drop a cancelled waiter without losing another caller’s place. */
+  signal?: AbortSignal;
   /** Reject with SemaphoreAcquireTimeoutError if no permit frees up within this many ms. Unset = wait forever (default, existing behavior). */
   timeoutMs?: number;
   /** Log a one-time warn if the wait exceeds this many ms, even when timeoutMs is unset — for operator visibility into stuck callers. */
@@ -66,11 +68,25 @@ export class Semaphore {
   private inFlight = 0;
   private waiters: Array<() => void> = [];
 
-  constructor(private readonly defaultLimit: number) {}
+  private limit: number;
+
+  constructor(private readonly defaultLimit: number) {
+    this.limit = defaultLimit;
+  }
+
+  /** Reserve new capacity for queued callers synchronously, in FIFO order. */
+  setLimit(limit = this.defaultLimit): void {
+    this.limit = Math.max(1, Math.floor(limit));
+    while (this.waiters.length && this.inFlight < this.limit) {
+      this.inFlight++;
+      this.waiters.shift()!();
+    }
+  }
 
   /** Non-blocking: returns a release function on success, or null if the limit is already reached. */
   tryAcquire(limit = this.defaultLimit): Release | null {
-    if (this.inFlight >= Math.max(1, limit)) return null;
+    this.setLimit(limit);
+    if (this.inFlight >= this.limit) return null;
     this.inFlight++;
     let released = false;
     return () => {
@@ -84,15 +100,16 @@ export class Semaphore {
    * Blocking: resolves once a permit is available (FIFO).
    *
    * With no `options` (or no `timeoutMs`), this preserves the original
-   * unbounded-wait behavior and never rejects. Pass `options.timeoutMs` to
+   * unbounded-wait behavior unless aborted. Pass `options.timeoutMs` to
    * bound the wait — the queued waiter is removed and the permit is left
    * untouched for the next caller if the timeout fires first.
    */
   async acquire(limit = this.defaultLimit, options?: AcquireOptions): Promise<Release> {
+    options?.signal?.throwIfAborted();
     const immediate = this.tryAcquire(limit);
     if (immediate) return immediate;
 
-    const { timeoutMs, warnAfterMs } = options ?? {};
+    const { timeoutMs, warnAfterMs, signal } = options ?? {};
     const startedAt = Date.now();
 
     await new Promise<void>((resolve, reject) => {
@@ -101,12 +118,22 @@ export class Semaphore {
       const cleanup = () => {
         if (timeoutHandle) clearTimeout(timeoutHandle);
         if (warnHandle) clearTimeout(warnHandle);
+        signal?.removeEventListener("abort", abort);
       };
       const waiter = () => {
         cleanup();
         resolve();
       };
+      const cancel = (reason: unknown) => {
+        const idx = this.waiters.indexOf(waiter);
+        if (idx === -1) return;
+        this.waiters.splice(idx, 1);
+        cleanup();
+        reject(reason);
+      };
+      const abort = () => cancel(signal?.reason);
       this.waiters.push(waiter);
+      signal?.addEventListener("abort", abort, { once: true });
 
       if (warnAfterMs !== undefined && warnAfterMs > 0 && (timeoutMs === undefined || warnAfterMs < timeoutMs)) {
         warnHandle = setTimeout(() => {
@@ -118,16 +145,11 @@ export class Semaphore {
 
       if (timeoutMs !== undefined) {
         timeoutHandle = setTimeout(() => {
-          const idx = this.waiters.indexOf(waiter);
-          if (idx !== -1) this.waiters.splice(idx, 1);
-          cleanup();
-          reject(new SemaphoreAcquireTimeoutError(Date.now() - startedAt));
+          cancel(new SemaphoreAcquireTimeoutError(Date.now() - startedAt));
         }, timeoutMs);
       }
     });
-    // release() hands the permit directly to us without ever decrementing
-    // inFlight, so there is no window where another caller could steal it —
-    // no re-increment needed here.
+    // setLimit already counted this reservation before resolving the waiter.
     let released = false;
     return () => {
       if (released) return;
@@ -150,14 +172,7 @@ export class Semaphore {
   }
 
   private release(): void {
-    const next = this.waiters.shift();
-    if (next) {
-      // Hand the permit straight to the next waiter — inFlight stays as-is
-      // (still "held", now by the waiter) so no other caller can slip in
-      // between the free and the re-acquire.
-      next();
-      return;
-    }
-    this.inFlight = Math.max(0, this.inFlight - 1);
+    this.inFlight--;
+    this.setLimit(this.limit);
   }
 }

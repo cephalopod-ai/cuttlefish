@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as pty from "node-pty";
+import { assertEngineLaunchAllowed, checkArgumentSize } from "../shared/engine-launch.js";
 import type { InterruptibleEngine, EngineRunOpts, EngineResult } from "../shared/types.js";
 import { logger } from "../shared/logger.js";
 import { CUTTLEFISH_HOME } from "../shared/paths.js";
@@ -368,6 +369,8 @@ export class GrokInteractiveEngine implements InterruptibleEngine, PtyViewEngine
     const args = buildGrokInteractiveArgs(opts, grokSessionId, systemPromptOverride);
     const geom = this.lastGeom.get(cuttlefishSessionId);
     logger.info(`GrokInteractiveEngine spawning ${bin} (session: ${grokSessionId ?? "new"}, geom: ${geom ? `${geom.cols}x${geom.rows}` : "default"})`);
+    assertEngineLaunchAllowed();
+    checkArgumentSize(args);
     const proc = pty.spawn(bin, args, {
       name: "xterm-256color",
       cols: geom?.cols ?? 120,

@@ -67,6 +67,8 @@ export {
   deleteSessions,
   duplicateSession,
   getEmployeeSpendSince,
+  getEmployeeUsageSince,
+  getSessionRuntimeMs,
   getInterruptedSessions,
   getOrCreateSessionBySessionKey,
   getSession,

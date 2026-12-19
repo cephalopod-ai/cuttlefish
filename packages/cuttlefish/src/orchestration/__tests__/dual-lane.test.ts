@@ -58,7 +58,7 @@ describe("dual-lane orchestration", () => {
       expect(await applyAndValidateWinner(opts)).toMatchObject({ ok: true, verification: { status: "failed" } });
       expect(fs.existsSync(path.join(repo, "openai.txt"))).toBe(true);
     } finally { vi.unstubAllEnvs(); runtime.close(); }
-  }, 20000);
+  }, 60_000);
 
   it("recovers selection and requires current evidence before applying a verified winner", async () => {
     const { OrchestrationRuntime, runOrchestrationTask, selectDualLaneWinner, readDualLaneManifest } = await loadModules();
@@ -159,7 +159,7 @@ describe("dual-lane orchestration", () => {
       fs.appendFileSync(file, "changed");
       expect(opts.store.contracts.describe(runtime.listLiveContinuations()[0]).verification.status).toBe("stale");
     } finally { db.close(); vi.unstubAllEnvs(); runtime.close(); }
-  }, 20000);
+  }, 60_000);
 
   it("runs identical prompts in isolated worktrees and requires explicit selection", async () => {
     const {

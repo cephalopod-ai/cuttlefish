@@ -25,6 +25,19 @@ async function fixture() {
 }
 
 describe("follow-up resource validation and interruption", () => {
+  it("retains a follow-up and reports a failed queue wake", async () => {
+    const { reg, session, context, continueSession } = await fixture();
+    const dispatch = await import("../api/session-dispatch.js");
+    const { logger } = await import("../../shared/logger.js");
+    const log = vi.spyOn(logger, "error");
+    vi.spyOn(dispatch, "dispatchPendingWebQueueHeadForSessionKey").mockRejectedValueOnce(new Error("wake failed"));
+    reg.enqueueQueueItem(session.id, session.sessionKey, "older");
+    const result = await continueSession({ sessionId: session.id, body: { message: "next" }, context });
+    expect(result.statusCode).toBe(200);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("wake failed"));
+    expect(reg.listPendingQueueItems(session.sessionKey).map(item => item.prompt)).toEqual(["older", "next"]);
+  });
+
   it("keeps the original turn eligible to finish when an attachment is rejected", async () => {
     const { reg, session, engine, context, continueSession } = await fixture();
     const result = await continueSession({ sessionId: session.id, body: { message: "Replacement work", attachments: ["nonexistent-upload"] }, context });

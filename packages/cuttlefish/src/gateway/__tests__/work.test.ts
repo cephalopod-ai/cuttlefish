@@ -164,6 +164,7 @@ describe("GET /api/work", () => {
     reg.accumulateSessionCost(running.id, 1.25, 2);
     const idle = reg.createSession({ engine: "codex", source: "web", sourceRef: "cmd:worker", employee: "worker", prompt: "build" });
     reg.updateSession(idle.id, { status: "idle", lastContextTokens: 80, title: "Build" });
+    reg.initDb().prepare("UPDATE sessions SET created_at = ? WHERE id = ?").run("2020-01-01T00:00:00Z", idle.id);
     reg.accumulateSessionCost(idle.id, 0.5, 1);
 
     const ctx = {
@@ -196,7 +197,7 @@ describe("GET /api/work", () => {
     expect(cap.body.availableAgents).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ employee: "boss", usage: expect.objectContaining({ day: expect.objectContaining({ totalTokens: 120 }) }) }),
-        expect.objectContaining({ employee: "worker", usage: expect.objectContaining({ day: expect.objectContaining({ totalTokens: 80 }) }) }),
+        expect.objectContaining({ employee: "worker", usage: expect.objectContaining({ day: expect.objectContaining({ totalTokens: 80, totalCostUsd: 0.5, totalTurns: 1 }) }) }),
       ]),
     );
   });

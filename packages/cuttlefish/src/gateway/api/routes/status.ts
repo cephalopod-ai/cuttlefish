@@ -6,6 +6,7 @@ import { loadInstances } from "../../../cli/instances.js";
 import { loadJobs } from "../../../cron/jobs.js";
 import { ORG_DIR } from "../../../shared/paths.js";
 import { getModelRegistry } from "../../../shared/models.js";
+import { commandCenterUsage } from "../../command-center-usage.js";
 import { listSessions } from "../../../sessions/registry.js";
 import { deriveWorkState, emptyWorkCounts } from "../../../shared/work-state.js";
 import { getProcessHealth } from "../../../shared/process-health.js";
@@ -17,32 +18,12 @@ import { json } from "../responses.js";
 import { isSessionLiveRunning } from "../serialize-session.js";
 import type { Session } from "../../../shared/types.js";
 
-type CommandCenterRangeKey = "day" | "week" | "month";
 type HealthCheckStatus = "ok" | "degraded" | "error";
 
 interface HealthCheck {
   name: string;
   status: HealthCheckStatus;
   detail?: string;
-}
-
-interface CommandCenterUsageBucket {
-  range: CommandCenterRangeKey;
-  sessionCount: number;
-  totalCostUsd: number;
-  totalTurns: number;
-  totalTokens: number;
-}
-
-interface CommandCenterAgentUsage {
-  employee: string;
-  displayName: string;
-  rank: string;
-  department: string | null;
-  engine: string;
-  model: string;
-  running: boolean;
-  usage: Record<CommandCenterRangeKey, CommandCenterUsageBucket>;
 }
 
 interface CommandCenterManagerSummary {
@@ -57,12 +38,6 @@ interface BoardTicketCountCacheEntry {
   fingerprint: string;
   counts: Record<string, number>;
 }
-
-const COMMAND_CENTER_RANGES: Array<{ key: CommandCenterRangeKey; ms: number }> = [
-  { key: "day", ms: 24 * 60 * 60 * 1000 },
-  { key: "week", ms: 7 * 24 * 60 * 60 * 1000 },
-  { key: "month", ms: 30 * 24 * 60 * 60 * 1000 },
-];
 
 const boardTicketCountCache = new Map<string, BoardTicketCountCacheEntry>();
 
@@ -138,10 +113,6 @@ function readDepartmentTicketCounts(orgDir: string, departments: string[]): Reco
   return counts;
 }
 
-function roundCurrency(value: number): number {
-  return Number(value.toFixed(4));
-}
-
 async function buildCommandCenterPayload(context: ApiContext) {
   const sessions = listSessions();
   const now = Date.now();
@@ -159,48 +130,7 @@ async function buildCommandCenterPayload(context: ApiContext) {
   const ticketCounts = readDepartmentTicketCounts(ORG_DIR, departments);
   const cronJobs = loadJobs();
 
-  const usageByEmployee = new Map<string, CommandCenterAgentUsage>();
-  for (const employee of employees) {
-    usageByEmployee.set(employee.name, {
-      employee: employee.name,
-      displayName: employee.displayName,
-      rank: employee.rank,
-      department: employee.department || null,
-      engine: employee.engine,
-      model: employee.model,
-      running: runningEmployees.has(employee.name),
-      usage: Object.fromEntries(
-        COMMAND_CENTER_RANGES.map(({ key }) => [
-          key,
-          {
-            range: key,
-            sessionCount: 0,
-            totalCostUsd: 0,
-            totalTurns: 0,
-            totalTokens: 0,
-          },
-        ]),
-      ) as Record<CommandCenterRangeKey, CommandCenterUsageBucket>,
-    });
-  }
-
-  for (const session of sessions) {
-    if (!session.employee) continue;
-    const target = usageByEmployee.get(session.employee);
-    if (!target) continue;
-    const createdAtMs = Date.parse(session.createdAt);
-    if (!Number.isFinite(createdAtMs)) continue;
-    const ageMs = now - createdAtMs;
-    for (const { key, ms } of COMMAND_CENTER_RANGES) {
-      if (ageMs > ms) continue;
-      const bucket = target.usage[key];
-      bucket.sessionCount += 1;
-      bucket.totalCostUsd = roundCurrency(bucket.totalCostUsd + (session.totalCost ?? 0));
-      bucket.totalTurns += session.totalTurns ?? 0;
-      bucket.totalTokens += session.lastContextTokens ?? 0;
-    }
-  }
-
+  const usageByEmployee = commandCenterUsage(employees, sessions, runningEmployees, now);
   const managers: CommandCenterManagerSummary[] = employees
     .filter((employee) => employee.rank === "manager" || employee.rank === "executive")
     .map((employee) => ({

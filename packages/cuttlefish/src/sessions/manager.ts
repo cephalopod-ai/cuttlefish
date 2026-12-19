@@ -1,5 +1,9 @@
 import { renderHandoff } from "./handoff.js";
 import fs from "node:fs";
+import path from "node:path";
+import { TMP_DIR } from "../shared/paths.js";
+import { RunPermit } from "./run-permit.js";
+import type { Semaphore } from "../shared/async-lock.js";
 import type {
   Connector,
   Employee,
@@ -12,7 +16,6 @@ import type {
 } from "../shared/types.js";
 import { isInterruptibleEngine } from "../shared/types.js";
 import {
-  accumulateSessionCost,
   beginSessionRun,
   getSession,
   getSessionBySessionKey,
@@ -34,7 +37,7 @@ import { resolveEngineInvocation } from "../shared/engine-arg-resolver.js";
 import { effortLevelsForModel, engineAvailable, isKnownEngine, engineUnavailableMessage } from "../shared/models.js";
 import { detectRateLimit, isDeadSessionError } from "../shared/rateLimit.js";
 import { getClaudeExpectedResetAt, isLikelyNearClaudeUsageLimit } from "../shared/usageAwareness.js";
-import { checkBudget } from "../gateway/budgets.js";
+import { runSessionEngine } from "./turn-limits.js";
 import { markTranscriptSyncedThrough } from "../gateway/external-turns.js";
 import { requiresResolvedMcp, resolveMcpServers, writeMcpConfigFile, cleanupMcpConfigFile } from "../mcp/resolver.js";
 import {
@@ -48,7 +51,6 @@ import { finalizeManagedSessionTurn, mergeTransportMeta } from "./manager-helper
 import { isUntrustedSource, wrapUntrustedMessage } from "./untrusted-input.js";
 import { handleSessionCommand, resetSession } from "./session-commands.js";
 import { createScopedSessionToken } from "../gateway/auth.js";
-import { runWithEngineEnvironment } from "../shared/engine-env.js";
 import type { ContentScreeningResult } from "../shared/types.js";
 import { SessionDispatcher, type RouteOptions } from "./session-dispatcher.js";
 import { queueDispatchAuthority } from "./execution-boundary.js";
@@ -112,6 +114,7 @@ export class SessionManager {
     engines: Map<string, Engine>,
     connectorNames: string[] = [],
     apiToken?: string,
+    private readonly runSemaphore?: Semaphore,
   ) {
     this.config = config;
     this.engines = engines;
@@ -123,6 +126,7 @@ export class SessionManager {
   }
   setConfig(config: CuttlefishConfig): void {
     this.config = config;
+    this.runSemaphore?.setLimit(config.sessions?.maxConcurrentRuns);
   }
   setConnectorNames(connectorNames: string[]): void {
     this.connectorNames = [...new Set(connectorNames)];
@@ -160,12 +164,42 @@ export class SessionManager {
   }
 
   async route(msg: IncomingMessage, connector: Connector, opts: RouteOptions = {}): Promise<{ sessionId: string } | void> {
+    try {
+      return await this.routeIncoming(msg, connector, opts);
+    } finally {
+      // The route owns temporary downloads even when the dispatcher rejects
+      // the message before it can queue a turn. Never remove caller files.
+      for (const { localPath } of msg.attachments) {
+        if (!localPath || path.dirname(path.resolve(localPath)) !== path.resolve(TMP_DIR)) continue;
+        try {
+          fs.rmSync(localPath, { force: true });
+        } catch (err) {
+          logger.warn(`Could not remove connector download: ${String(err)}`);
+        }
+      }
+    }
+  }
+
+  private async routeIncoming(msg: IncomingMessage, connector: Connector, opts: RouteOptions) {
     if (await this.handleCommand(msg, connector)) return;
     return new SessionDispatcher({
       config: this.config,
       queue: this.queue,
-      runTurn: (session, incoming, attachments, replyConnector, target, employee) =>
-        this.runSession(session, incoming, attachments, replyConnector, target, employee),
+      runTurn: async (session, incoming, attachments, replyConnector, target, employee) => {
+        const permit = this.runSemaphore && new RunPermit(session.id, this.runSemaphore, () => this.config);
+        try {
+          if (permit) await permit.acquire(undefined, opts.runSignal);
+        } catch (err) {
+          if (!opts.runSignal?.aborted) throw err;
+          updateSession(session.id, { status: "error", lastError: "Cron run timed out while queued" });
+          return;
+        }
+        try {
+          await this.runSession(session, incoming, attachments, replyConnector, target, employee, permit, opts.runSignal);
+        } finally {
+          permit?.release();
+        }
+      },
     }).route(msg, connector, opts).finally(() => {
       // Connector turns use the same serializer as web turns, but have no
       // durable queue item of their own to trigger the normal drain.
@@ -181,6 +215,8 @@ export class SessionManager {
     connector: Connector,
     target: Target,
     employee?: Employee,
+    runPermit?: RunPermit,
+    runSignal?: AbortSignal,
   ): Promise<void> {
     const authority = queueDispatchAuthority(session, msg.text);
     const liveSession = getSession(session.id);
@@ -189,6 +225,10 @@ export class SessionManager {
       return;
     }
     session = liveSession;
+    if (runSignal?.aborted) {
+      updateSession(session.id, { status: "error", lastError: "Cron run timed out while queued" });
+      return;
+    }
     if (isGatewayShuttingDown()) {
       // The engines are already stopped. One started now would outlive the gateway.
       if (session.source === "cron") {
@@ -374,31 +414,6 @@ export class SessionManager {
       }
       if (attachmentContext) promptToRun = `${promptToRun}\n\n${attachmentContext}`;
 
-      // Budget enforcement — check BEFORE engine.run()
-      if (session.employee) {
-        const budgetConfig = (this.config as any).budgets?.employees as Record<string, number> | undefined;
-        if (budgetConfig && session.employee in budgetConfig) {
-          const budgetStatus = checkBudget(session.employee, budgetConfig);
-          if (budgetStatus === 'paused') {
-            logger.warn(`Session ${session.id} blocked: employee "${session.employee}" has exceeded their budget`);
-            const pausedMsg = `Budget limit exceeded for employee "${session.employee}". Session blocked.`;
-            updateSession(session.id, {
-              status: 'error',
-              lastActivity: new Date().toISOString(),
-              lastError: pausedMsg,
-            });
-            if (decorateMessages && connector.setTypingStatus) {
-              await connector.setTypingStatus(target.channel, threadTs, '').catch(() => {});
-            }
-            await replyMessageLogged(connector, target, `⛔ ${pausedMsg}`, session.id);
-            if (decorateMessages && capabilities.reactions) {
-              await connector.removeReaction(target, 'eyes').catch(() => {});
-            }
-            return;
-          }
-        }
-      }
-
       // Heuristic preflight warning: Claude usage limits don't expose a precise "remaining" budget.
       // If we've hit the limit recently and this looks like a heavy turn, warn before we spend time.
       if (decorateMessages && session.engine === "claude" && isLikelyNearClaudeUsageLimit()) {
@@ -422,7 +437,7 @@ export class SessionManager {
       // capabilities (e.g. strip effort flags for engines with no effort mechanism).
       const invocation = resolveEngineInvocation(this.config, session.engine, {
         effortLevel,
-        cliFlags: employee?.cliFlags,
+        cliFlags: employee?.engine === session.engine ? employee.cliFlags : undefined,
       });
       const contextPacketMode = contextManagerMode(this.config);
       // Synthetic engines reload the registry unless given explicit history.
@@ -448,12 +463,14 @@ export class SessionManager {
         await connector.replyMessage(target, "Session paused before execution. Please resend after the decision.");
         return;
       }
+      if (isGatewayShuttingDown() && liveBeforeInvocation.status === "interrupted") return;
+      runSignal?.throwIfAborted();
       const invocationDenial = sessionDispatchDenial(liveBeforeInvocation, msg.text, engine, { authority });
       if (invocationDenial) { updateSession(session.id, { status: "error", lastError: invocationDenial }); return; }
       session = beginSessionRun({ sessionId: session.id, prompt: msg.text, transportMeta: liveBeforeInvocation.transportMeta }) ?? session;
-      const result = await runWithEngineEnvironment(
+      const result = await runSessionEngine(session, engine, this.config,
         scopedSessionToken ? { CUTTLEFISH_SESSION_TOKEN: scopedSessionToken } : {},
-        () => engine.run({
+        mayRecover => engine.run({
         prompt: contextPacket?.prompt ?? promptToRun,
         resumeSessionId: session.engineSessionId ?? undefined,
         systemPrompt: contextPacket?.systemPrompt ?? systemPrompt,
@@ -477,6 +494,7 @@ export class SessionManager {
         },
         source: session.source,
         onLateRecovery: ({ result: lateText, sessionId: engineSid }) => {
+          if (!mayRecover() || isGatewayShuttingDown() || runSignal?.aborted) return;
           const live = getSession(session.id);
           if (!live || live.status === "running" || isHumanCheckpointPaused(live) || live.executionBoundary?.cancelled
             || live.transportMeta?.latestRunId !== session.transportMeta?.latestRunId) return;
@@ -497,6 +515,7 @@ export class SessionManager {
         }),
       );
 
+      runSignal?.throwIfAborted();
       const wasInterrupted = result.error?.startsWith("Interrupted");
 
       // Dead session detection: if the engine session ID is stale (expired/invalid),
@@ -525,6 +544,9 @@ export class SessionManager {
         const sourceEngine = session.engine;
 
         const outcome = await handleRateLimit({
+          runPermit,
+          runSignal,
+          getConfig: () => this.config,
           dispatchAuthorization: { authority },
           session,
           prompt: msg.text,
@@ -534,7 +556,7 @@ export class SessionManager {
           systemPrompt,
           engineConfig,
           effortLevel,
-          cliFlags: employee?.cliFlags,
+          cliFlags: employee?.engine === session.engine ? employee.cliFlags : undefined,
           mcpConfigPath,
           attachments: engineAttachments,
           config: this.config,
@@ -572,9 +594,6 @@ export class SessionManager {
                 : fallbackResult.error || "(No response from engine)";
 
               insertMessage(session.id, "assistant", fallbackText);
-              if (fallbackResult.cost || fallbackResult.numTurns) {
-                accumulateSessionCost(session.id, fallbackResult.cost ?? 0, fallbackResult.numTurns ?? 1);
-              }
 
               if (decorateMessages && connector.setTypingStatus) {
                 await connector.setTypingStatus(target.channel, threadTs, "").catch(() => {});
@@ -663,9 +682,6 @@ export class SessionManager {
                 : retryResult.error || "(No response from engine)";
 
               insertMessage(session.id, "assistant", retryText);
-              if (retryResult.cost || retryResult.numTurns) {
-                accumulateSessionCost(session.id, retryResult.cost ?? 0, retryResult.numTurns ?? 1);
-              }
 
               // Clear typing indicator & reactions
               if (decorateMessages && connector.setTypingStatus) {
@@ -748,7 +764,7 @@ export class SessionManager {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       logger.error(`Session ${session.id} error: ${errMsg}`);
-      const live = currentSessionAttempt(session); if (!live) return;
+      const live = currentSessionAttempt(session); if (!live || (isGatewayShuttingDown() && live.status === "interrupted")) return;
       const paused = isHumanCheckpointPaused(live);
       const erroredSession = updateSession(session.id, {
         status: paused ? "waiting" : "error",
@@ -771,15 +787,6 @@ export class SessionManager {
         await connector.removeReaction(target, "hourglass_flowing_sand").catch(() => {});
       }
     } finally {
-      // Clean up temp attachment files downloaded from Slack
-      for (const filePath of attachments) {
-        try {
-          fs.rmSync(filePath, { force: true });
-        } catch {
-          // Ignore cleanup errors — best effort
-        }
-      }
-
       if (mcpConfigPath) cleanupMcpConfigFile(session.id);
       // NOTE: the interactive engine's per-session --settings file is intentionally
       // NOT cleaned up here. A warm PTY survives across turns and re-reads that file

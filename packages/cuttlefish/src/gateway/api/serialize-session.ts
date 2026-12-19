@@ -1,3 +1,4 @@
+import { waitingForRunPermit } from "../../sessions/run-permit.js";
 import { isInterruptibleEngine, type Session } from "../../shared/types.js";
 import type { PublicSession, SessionJobState } from "@cuttlefish/contracts";
 import type { ApiContext } from "./context.js";
@@ -143,6 +144,7 @@ export function serializeSession(
 
 export function isSessionLiveRunning(session: Session, context: ApiContext): boolean {
   if (session.status !== "running") return false;
+  if (waitingForRunPermit(session.id)) return true;
   const engine = context.sessionManager.getEngine(session.engine);
   if (!engine || !isInterruptibleEngine(engine)) return true;
   if ("isTurnRunning" in engine) return Boolean((engine as any).isTurnRunning(session.id));

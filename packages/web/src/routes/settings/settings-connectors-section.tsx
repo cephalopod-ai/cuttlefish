@@ -95,12 +95,6 @@ export function SettingsConnectorsSection({
           placeholder="xoxb-..."
         />
       </FieldRow>
-      <FieldRow label="Share Session in Channel">
-        <ToggleSwitch
-          checked={config.connectors?.slack?.shareSessionInChannel ?? false}
-          onChange={(v) => updateConfig(["connectors", "slack", "shareSessionInChannel"], v)}
-        />
-      </FieldRow>
       <FieldRow label="Allowed Users">
         <SettingsInput
           value={Array.isArray(config.connectors?.slack?.allowFrom)

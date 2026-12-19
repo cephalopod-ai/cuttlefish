@@ -2,7 +2,7 @@ import { noteHandoffToolResult, renderHandoff } from "../sessions/handoff.js";
 import path from "node:path";
 import { isHumanCheckpointPaused } from "../sessions/human-checkpoint-state.js";
 import { admitSessionDispatch, currentSessionAttempt, type DispatchAuthorization } from "./session-dispatch-authorization.js";
-import type { Engine, EngineResult, CuttlefishConfig, Session, StreamDelta } from "../shared/types.js";
+import type { Engine, CuttlefishConfig, Session, StreamDelta } from "../shared/types.js";
 import { isInterruptibleEngine } from "../shared/types.js";
 import { rungKey } from "../shared/model-escalation.js";
 import { resolveModelFallback } from "../shared/model-fallback.js";
@@ -12,13 +12,13 @@ import { createApproval } from "./approvals.js";
 import { isAutonomousVerdictSession } from "./autonomous-mode.js";
 import { buildContext } from "../sessions/context.js";
 import { buildContextPacket, contextManagerMode, isContextManagedHistoryEngine, logContextPacketMetadata } from "../sessions/context-manager/index.js";
-import { accumulateSessionCost, listChildSessions, getSession, updateSession, patchSessionTransportMeta, insertMessage, insertPartialMessage, updatePartialMessage, deletePartialMessages, finalizePartialMessages, getMessages } from "../sessions/registry.js";
+import { listChildSessions, getSession, updateSession, patchSessionTransportMeta, insertMessage, insertPartialMessage, updatePartialMessage, deletePartialMessages, finalizePartialMessages, getMessages } from "../sessions/registry.js";
 import { logger } from "../shared/logger.js";
 import { resolveSessionWorkspace } from "../sessions/session-workspace.js";
 import { resolveEffort } from "../shared/effort.js";
 import { resolveEngineInvocation } from "../shared/engine-arg-resolver.js";
 import { observedRun } from "../orchestration/provenance.js";
-import { runWithEngineEnvironment } from "../shared/engine-env.js";
+import { runSessionEngine } from "../sessions/turn-limits.js";
 import { requiresResolvedMcp } from "../mcp/resolver.js";
 import { detectRateLimit } from "../shared/rateLimit.js";
 import {
@@ -43,9 +43,9 @@ import { resultAlreadyInStreamedBlocks, shouldPreserveStreamedBlocks } from "./s
 import type { ApiContext } from "./api/context.js";
 import { parseLeaseTransportMeta } from "../orchestration/lease-meta.js";
 import { emitSessionSummaryBestEffort, knowledgeRelayOptions } from "../knowledge/outbox-service.js";
-import { positiveNumberOr, resolveStallLeaderName, resolveTurnStallWatchdogConfig, shouldNotifyLeaderReviewOnStall, shouldRetrySameEngineAfterStall } from "./turn-stall-policy.js";
+import { resolveStallLeaderName, resolveTurnStallWatchdogConfig, shouldNotifyLeaderReviewOnStall, shouldRetrySameEngineAfterStall } from "./turn-stall-policy.js";
 export { resolveStallLeaderName, resolveTurnStallWatchdogConfig, shouldNotifyLeaderReviewOnStall, shouldRetrySameEngineAfterStall } from "./turn-stall-policy.js";
-import { isExecutionDepthBlocked, resolveEffectiveExecution } from "./employee-execution.js";
+import { resolveEffectiveExecution } from "./employee-execution.js";
 import { createScopedSessionToken } from "./auth.js";
 import { prepareWebSessionRun } from "./web-session-preflight.js";
 import { isHumanDelegateRole, isHumanDelegationModelAllowed, readActiveOperatorDelegationGrant, readOperatorDelegationScopesForTurn } from "../sessions/operator-delegation.js";
@@ -74,18 +74,7 @@ export function isEngineDiedNoOutput(options: {
     (!options.result.trim() || rawResultIsInterrupt);
 }
 
-/**
- * The web runner has three successful completion paths: its normal engine
- * result plus rate-limit fallback and retry callbacks. Keep their accounting
- * rule in one place so command-center usage cannot drift by completion path.
- */
-export function recordSuccessfulWebSessionTurn(
-  sessionId: string,
-  result: Pick<EngineResult, "cost" | "numTurns" | "error">,
-): void {
-  if (result.error) return;
-  accumulateSessionCost(sessionId, result.cost ?? 0, result.numTurns ?? 1);
-}
+export { recordSuccessfulWebSessionTurn } from "../sessions/turn-limits.js";
 
 function finitePositiveNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
@@ -287,11 +276,8 @@ export async function runWebSession(
       }
     };
 
-    const sessCfg = (config as unknown as { sessions?: Record<string, unknown> }).sessions ?? {};
-    const maxEscalations = positiveNumberOr(sessCfg.maxModelEscalations, 2);
-    const customLadder = Array.isArray(sessCfg.modelLadder)
-      ? (sessCfg.modelLadder as import("../shared/model-escalation.js").ModelLadder)
-      : undefined;
+    const maxEscalations = config.sessions?.maxModelEscalations ?? 2;
+    const customLadder = config.sessions?.modelLadder;
     const attemptEscalation = async (trigger: "stall" | "usage", detail: string): Promise<boolean> => {
       if (!automaticReplay) return false;
       const live = getSession(currentSession.id);
@@ -302,7 +288,7 @@ export async function runWebSession(
       };
       const count = typeof prev.count === "number" ? prev.count : 0;
       if (count >= maxEscalations) return false;
-      const curModel = live.model ?? "";
+      const curModel = live.model ?? engineConfig.model ?? "";
       const tried = new Set<string>([
         ...(Array.isArray(prev.tried) ? (prev.tried as unknown[]).filter((x): x is string => typeof x === "string") : []),
         rungKey(live.engine, curModel),
@@ -585,14 +571,14 @@ export async function runWebSession(
           // engine's implicit capabilities — strip effort inputs an engine can't accept.
           const invocation = resolveEngineInvocation(config, currentSession.engine, {
             effortLevel,
-            cliFlags: employee?.cliFlags,
+            cliFlags: employee?.engine === currentSession.engine ? employee.cliFlags : undefined,
           });
 
           const liveBeforeInvocation = getSession(currentSession.id);
           if (!liveBeforeInvocation || !admitSessionDispatch(liveBeforeInvocation, prompt, engine, context, dispatchAuthorization)) return;
-          result = await runWithEngineEnvironment(
+          result = await runSessionEngine(liveBeforeInvocation, engine, context.getConfig(),
             scopedSessionToken ? { CUTTLEFISH_SESSION_TOKEN: scopedSessionToken } : {},
-            () => observedRun(context.observeEngineTurn, currentSession.engine, stallAttempt ? "stall" : turnReason, engine, {
+            mayRecover => observedRun(context.observeEngineTurn, currentSession.engine, stallAttempt ? "stall" : turnReason, engine, {
               prompt: contextPacket?.prompt ?? promptToRun,
               resumeSessionId: currentSession.engineSessionId ?? undefined,
               systemPrompt: contextPacket?.systemPrompt ?? systemPrompt,
@@ -665,7 +651,7 @@ export async function runWebSession(
                 }
               },
               onLateRecovery: ({ result: lateText, sessionId: engineSid }) => {
-                if (!publishOutput) return;
+                if (!publishOutput || !mayRecover() || executionBudgetReason || stalledReason || isGatewayShuttingDown()) return;
                 const live = getSession(currentSession.id);
                 if (!live || live.status === "running" || isHumanCheckpointPaused(live) || live.executionBoundary?.cancelled
                   || live.transportMeta?.latestRunId !== currentSession.transportMeta?.latestRunId) return;
@@ -697,7 +683,7 @@ export async function runWebSession(
         } finally {
           if (stallWatchdog) clearInterval(stallWatchdog);
         }
-        if (isHumanCheckpointPaused(getSession(currentSession.id)) || !stallKilled || !shouldRetrySameEngineAfterStall(stallAttempt, maxStallRetries)) break;
+        if (executionBudgetReason || isHumanCheckpointPaused(getSession(currentSession.id)) || !stallKilled || !shouldRetrySameEngineAfterStall(stallAttempt, maxStallRetries)) break;
         deletePartialMessages(currentSession.id);
         logger.warn(
           `[watchdog] web session ${currentSession.id} retrying after stall ` +
@@ -717,11 +703,12 @@ export async function runWebSession(
       return;
     }
 
-    if (automaticReplay && stalledReason && !isHumanCheckpointPaused(getSession(currentSession.id))) {
-      if (await attemptEscalation("stall", stalledReason)) return;
+    if (!executionBudgetReason && stalledReason && !isHumanCheckpointPaused(getSession(currentSession.id))) {
+      if (automaticReplay && await attemptEscalation("stall", stalledReason)) return;
       const attempts = maxStallRetries + 1;
-      const errMsg =
-        `Stalled: ${stalledReason}. Auto-recovery exhausted after ${attempts} ` +
+      const errMsg = !automaticReplay
+        ? `Stalled: ${stalledReason}. Automatic replay is disabled for this engine.`
+        : `Stalled: ${stalledReason}. Auto-recovery exhausted after ${attempts} ` +
         `attempt${attempts === 1 ? "" : "s"} and model escalation found no stronger model — needs attention.`;
       logger.error(`Web session ${currentSession.id} stalled out: ${errMsg}`);
       deletePartialMessages(currentSession.id);
@@ -766,7 +753,9 @@ export async function runWebSession(
       result: result.result,
     });
 
-    const quietPreempted = (wasInterrupted || wasSuperseded) && !engineDiedNoOutput;
+    // kill() can echo the same interrupt prefix for user stops and our limits.
+    // Only the latter must settle as a failure and wake the parent.
+    const quietPreempted = !executionBudgetReason && (wasInterrupted || wasSuperseded) && !engineDiedNoOutput;
 
     if (engineDiedNoOutput) {
       // Turn the raw interrupt into a visible, actionable chat notification and let
@@ -822,6 +811,8 @@ export async function runWebSession(
       };
 
       const outcome = await handleRateLimit({
+        runPermit: context.runPermit,
+        getConfig: () => context.getConfig(),
         observeEngineTurn: context.observeEngineTurn,
         dispatchAuthorization,
         session: currentSession,
@@ -831,7 +822,7 @@ export async function runWebSession(
         systemPrompt,
         engineConfig,
         effortLevel,
-        cliFlags: employee?.cliFlags,
+        cliFlags: employee?.engine === currentSession.engine ? employee.cliFlags : undefined,
         attachments: attachments?.length ? attachments : undefined,
         config,
         engines: context.sessionManager.getEngines(),
@@ -873,7 +864,6 @@ export async function runWebSession(
               lastError: fallbackPaused ? latestFallback?.lastError : fallbackResult.error ?? null,
             });
             if (completedFallback) {
-              recordSuccessfulWebSessionTurn(completedFallback.id, fallbackResult);
               if (publishOutput && !fallbackPaused) notifyParentSession(completedFallback, { result: fallbackResult.result, error: fallbackResult.error ?? null, cost: fallbackResult.cost, durationMs: fallbackResult.durationMs }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
               if (publishOutput && !fallbackPaused && fallbackResult.result) {
                 void deliverConnectorReply(completedFallback, fallbackResult.result, context.connectors, connectorReplyOptions(completedFallback, context.emit)).catch((err) => {
@@ -944,7 +934,6 @@ export async function runWebSession(
             });
 
             if (completedAfterRetry) {
-              recordSuccessfulWebSessionTurn(completedAfterRetry.id, retryResult);
               notifyRateLimitResumed(completedAfterRetry, { sink: context.notificationSink });
               notifyConnectorNotification(
                 `✅ ${rateLimitSummary(sourceEngine)} cleared. Session ${currentSession.id}${currentSession.employee ? ` (${currentSession.employee})` : ""} resumed.`,
@@ -1044,7 +1033,6 @@ export async function runWebSession(
     clearSupersededTurnMeta(currentSession.id);
     const reportedError = quietPreempted ? null : (result.error ?? null);
     if (completedSession && !quietPreempted) {
-      recordSuccessfulWebSessionTurn(completedSession.id, result);
       if (publishOutput && !checkpointPaused) {
         notifyParentSession(completedSession, { result: result.result, error: reportedError, cost: result.cost, durationMs: result.durationMs }, { alwaysNotify: parentNotifyAlwaysNotify, sink: context.notificationSink });
       }
@@ -1088,8 +1076,8 @@ export async function runWebSession(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     logManagerDelegationTelemetryOnce();
-    if (!currentSessionAttempt(currentSession)) {
-      logger.info(`Skipping error handling for deleted web session ${currentSession.id}: ${errMsg}`);
+    if ((isGatewayShuttingDown() && getSession(currentSession.id)?.status === "interrupted") || !currentSessionAttempt(currentSession)) {
+      logger.info(`Skipping error handling for interrupted or superseded web session ${currentSession.id}: ${errMsg}`);
       return;
     }
     deletePartialMessages(currentSession.id);
