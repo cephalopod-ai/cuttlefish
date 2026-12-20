@@ -1104,6 +1104,7 @@ operational readiness for every standing scenario.
 - The gateway warns on startup and reload about compatibility settings that have no effect. These include `modelFallback.returnPolicy`, `modelFallback.handoff` options and `connectors.slack.shareSessionInChannel`. The dashboard no longer offers the Slack toggle.
 - An engine interrupted by its execution budget or an unrecovered stall reports an error. Ordinary stops and superseded turns remain quiet. Linux launches reject individual arguments of 128 KiB or more with a message about reducing the prompt.
 - The gateway tracks terminal and headless engine PIDs until exit. On restart it checks process identity before signaling a recorded engine. Unverifiable identities are skipped.
+- Antigravity waits for a fresh answer after tool or planner activity. If the terminal serving the turn exits, the turn is interrupted. New conversations require a unique match between the first transcript request and the submitted prompt. Discovery times out after 30 seconds. Identical prompts sent by another CLI can still be indistinguishable if only one transcript is visible. Resumed turns read from the end of the known transcript.
 - Chat refresh failures keep the last transcript for the selected session and show a retry action. Kanban edits send one save per action. Watchdog alerts preserve the ticket description, show the last update before flagging, and exclude earlier watchdog alerts.
 
 ### Security-patch pass (2026-07-08)

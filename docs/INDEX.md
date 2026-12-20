@@ -111,6 +111,7 @@ them, so a local report named here may be missing from your checkout.
 
 | Date | Pass | Outcome | Maintained reference |
 |---|---|---|---|
+| 2026-12-20 | Antigravity turn handling at 67493b0 | Repaired stale answers, terminal exit handling and conversation selection. Tested locally with simulated terminals. | [Session recovery](feature_inventory.md#session-limits-and-recovery-2026-12-19) and [test evidence](TEST_LEDGER.md) |
 | 2026-12-19 | Claude audit of 6be15b6 | Repaired turn outcomes, run limits, process cleanup, cost reporting, dashboard behavior and production dependencies. Focused validation only. | [Upgrade notes](../README.md#run-limits-and-upgrade-notes) and [test evidence](TEST_LEDGER.md) |
 | 2026-12-13 | Review of 57ac1b8 | Repaired revision replay, Git finding paths, shadow ranking conflicts and Vitest name handling. | [Test results](TEST_LEDGER.md) and [closed findings](TODO_HISTORY.md) |
 | 2026-12-13 | Phase 2 follow-up | Assignment coverage, billing and model identity, isolated Vitest, structured review and local recovery. Live and peer qualification pending. | [Operator guide](orchestration/README.md#isolated-vitest-suites) and [pilot protocol](orchestration/experiments.md#supervised-provider-pilot) |

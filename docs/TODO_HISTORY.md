@@ -12,6 +12,8 @@ evidence.
 
 | ID | Status | Priority | Area | Closure Summary | Evidence | Closed |
 |---|---|---|---|---|---|---|
+| 67493b0/REL-CUT-001, 002 | repaired | P1–P2 | Antigravity turns | Renewed work cancels pending completion. Exit interrupts only the turn bound to that terminal, including a prewarmed one. | `antigravity-turns.test.ts`, [test ledger](TEST_LEDGER.md) | 2026-12-20 |
+| 67493b0/REL-CUT-003 | partially validated | P1 | Antigravity discovery | Check the first user request before publishing a new transcript. Reject ambiguous matches. Identical external prompts remain a limitation. | `antigravity-turns.test.ts`, [test ledger](TEST_LEDGER.md) | 2026-12-20 |
 | 6be15b6/AUD-01–04, 08, 13, 18–20, 25 | repaired | P1–P3 | session lifecycle | Surface failed turns, share and resize capacity, release slots during quota waits, guard shutdown, track engine exits, log wake failures and clean refused connector downloads. | Gateway accounting, concurrency, restart, semaphore, rate-limit and manager tests. | 2026-12-19 |
 | 6be15b6/AUD-05–07, 11–12, 17, 24 | repaired | P1–P3 | usage and model routing | Validate limits, account by completion date, enforce session caps, isolate provider flags and constrain implicit model changes. | Config, accounting, interactive transcript, fallback and command center tests. Historical monthly spend unavailable. | 2026-12-19 |
 | 6be15b6/AUD-09–10, 15, 27–28 | repaired | P2–P3 | dashboard and watchdog | Preserve ticket text and pre-flag timestamps, avoid recursive alerts, retain chat history on load failure and save board edits once. | Watchdog, live session, chat pane and Strict Mode tests. | 2026-12-19 |
