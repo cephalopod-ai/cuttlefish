@@ -11,9 +11,8 @@ import { tailTranscriptLines, type TranscriptTailer } from "./transcript-tailer.
 import type { PtyControlEvent, PtyViewEngine, PtyIdleSpawnOpts } from "./pty-view-engine.js";
 import {
   transcriptPathFor,
-  transcriptLineToDeltas,
-  isTerminalAnswerLine,
-  newToolCardState,
+  newTurnReader,
+  findConversation,
   estimateContextTokens,
   ensureWorkspaceTrusted,
   listConvDirs,
@@ -41,7 +40,6 @@ import { ANTIGRAVITY_DEFAULT_MODEL } from "../shared/antigravity-models.js";
 export { ANTIGRAVITY_DEFAULT_MODEL };
 const TURN_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000;
 const TURN_FINAL_QUIET_MS = 1200;      // terminal text/no-tool row: finish promptly
-const TURN_QUIET_DONE_MS = 6000;       // fallback: wait longer around tool/ambiguous rows
 const TAIL_POLL_MS = 200;
 const CONV_DISCOVER_TIMEOUT_MS = 30 * 1000;
 const CONV_POLL_MS = 150;
@@ -50,7 +48,7 @@ const CONV_POLL_MS = 150;
  *  delayed write through node-pty is dropped and agy never submits the turn.
  *  neutralizeForPaste() prepends a space for mentions, bash-mode, and cuttlefish-skill
  *  slash commands, while letting engine-native /commands pass through raw.
- *  Shared by injectPromptToProc() and writeStdin(). */
+ *  Shared by run() and writeStdin(). */
 function pasteAndSubmit(proc: IPty, text: string): void {
   const payload = neutralizeForPaste(text);
   proc.write(`\x1b[200~${payload}\x1b[201~\r`);
@@ -59,7 +57,9 @@ function pasteAndSubmit(proc: IPty, text: string): void {
 interface ActiveTurn {
   interrupt: (reason: string) => void;
   tailer?: TranscriptTailer;
-  convWatch?: { stop: () => void };
+  pendingPrompt?: string;
+  convWatch?: NodeJS.Timeout;
+  cancelInject?: () => void;
   doneTimer?: NodeJS.Timeout;
   hardTimeout?: NodeJS.Timeout;
   /** The PTY serving this turn. A stale PTY's onExit (after a kill->respawn race)
@@ -123,7 +123,8 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
       if (turn.doneTimer) clearTimeout(turn.doneTimer);
       if (turn.hardTimeout) clearTimeout(turn.hardTimeout);
       turn.tailer?.stop();
-      turn.convWatch?.stop();
+      if (turn.convWatch) clearInterval(turn.convWatch);
+      turn.cancelInject?.();
       this.active.delete(cuttlefishSessionId);
       this.lifecycle.turnEnded(cuttlefishSessionId); // lifecycle decides keep-warm vs reap
     };
@@ -136,17 +137,7 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
     turn.interrupt = (reason: string) =>
       finish({ sessionId: convId ?? opts.resumeSessionId ?? "", result: "", error: reason });
 
-    const scheduleDone = (delayMs = TURN_QUIET_DONE_MS) => {
-      if (!latestAnswer) return;
-      if (turn.doneTimer) clearTimeout(turn.doneTimer);
-      turn.doneTimer = setTimeout(
-        () => finish({ sessionId: convId ?? "", result: latestAnswer ?? "", numTurns: 1, contextTokens: lastContextEstimate || undefined }),
-        delayMs,
-      );
-      turn.doneTimer.unref?.();
-    };
-
-    const onDone = (content: string, delayMs: number) => {
+    const onDone = (content: string) => {
       latestAnswer = content;
       // agy exposes NO token usage anywhere in its transcript, so an exact context
       // meter isn't possible. Emit an ESTIMATE from the running conversation size
@@ -159,13 +150,14 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
           opts.onStream?.({ type: "context", content: String(est) });
         }
       }
-      scheduleDone(delayMs);
+      turn.doneTimer = setTimeout(
+        () => finish({ sessionId: convId ?? "", result: content, numTurns: 1, contextTokens: lastContextEstimate || undefined }),
+        TURN_FINAL_QUIET_MS,
+      );
+      turn.doneTimer.unref?.();
     };
 
-    // Tail the conversation transcript, emitting StreamDeltas for appended lines and
-    // invoking onDone(content) for each new MODEL/PLANNER_RESPONSE/DONE. Starting at
-    // the file's current EOF means a resumed conversation's history is NOT replayed
-    // as fresh deltas.
+    // Resume from EOF so historical answers never count toward the new turn.
     const attachTail = (cid: string, fromBeginning = false) => {
       if (turn.tailer) return;
       this.updateSpawnResumeSessionId(cuttlefishSessionId, cid);
@@ -174,15 +166,16 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
       if (!fromBeginning) {
         try { startOffset = fs.statSync(tp).size; } catch { /* not created yet → 0 */ }
       }
-      // One tool-card state per tail so DONE-only tool rows synthesize their card
-      // (and RUNNING/planner-opened cards close without duplicating).
-      const toolState = newToolCardState();
+      const readTurn = newTurnReader();
       turn.tailer = tailTranscriptLines(tp, startOffset, (line) => {
-        const deltas = transcriptLineToDeltas(line, toolState);
-        if (deltas.length) scheduleDone(); // transcript activity — push the quiet window out
-        for (const d of deltas) opts.onStream?.(d);
-        const terminal = isTerminalAnswerLine(line);
-        if (terminal.terminal && terminal.content) onDone(terminal.content, TURN_FINAL_QUIET_MS);
+        if (settled) return;
+        const activity = readTurn(line);
+        if (!activity) return;
+        // Renewed work invalidates the candidate, even if no text was emitted.
+        if (turn.doneTimer) clearTimeout(turn.doneTimer);
+        latestAnswer = undefined;
+        for (const d of activity.deltas) opts.onStream?.(d);
+        if (activity.answer && !settled) onDone(activity.answer);
       }, { pollMs: TAIL_POLL_MS, label: "antigravity" });
     };
 
@@ -202,39 +195,53 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
     );
     turn.hardTimeout.unref?.();
 
-    if (convId) {
-      attachTail(convId);
-    } else {
-      // Fresh conversation: agy mints a new brain/<convId> dir after the first
-      // prompt. Discover it by diffing the brain dir, then tail its transcript.
-      const before = listConvDirs();
+    if (convId) attachTail(convId);
+
+    const failStartup = (error: string) => {
+      finish({ sessionId: convId ?? "", result: "", error });
+      this.lifecycle.releaseSession(cuttlefishSessionId);
+    };
+
+    const submit = () => {
+      turn.cancelInject = undefined;
+      const proc = turn.boundProc;
+      if (settled || !proc) return;
+      const text = this.promptText(opts);
+      // Snapshot the shared directory only when the TUI is ready. Two
+      // simultaneous identical first prompts would have indistinguishable echoes.
+      const before = convId ? undefined : listConvDirs();
+      const prompt = text.replace(/\r\n/g, "\n").trim();
+      if (!convId) {
+        if (!before) return failStartup("Antigravity: cannot list existing conversations");
+        if ([...this.active.values()].some(other => other.pendingPrompt === prompt)) {
+          return failStartup("Antigravity: ambiguous concurrent first prompt");
+        }
+        turn.pendingPrompt = prompt;
+      }
+      try {
+        pasteAndSubmit(proc, text);
+      } catch {
+        return failStartup("Antigravity: failed to submit prompt to terminal");
+      }
+      if (settled || !before) return;
+
       const startedAt = Date.now();
-      const interval = setInterval(() => {
-        if (settled) { clearInterval(interval); return; }
-        const fresh = [...listConvDirs()].filter((d) => !before.has(d));
-        if (fresh.length === 1) {
-          clearInterval(interval);
-          convId = fresh[0];
-          logger.info(`AntigravityEngine discovered conversation ${convId} for session ${cuttlefishSessionId}`);
-          attachTail(convId, true);
-        } else if (fresh.length > 1) {
-          logger.warn(`AntigravityEngine: ambiguous fresh conversations for ${cuttlefishSessionId}; waiting for a unique candidate`);
-          if (Date.now() - startedAt > CONV_DISCOVER_TIMEOUT_MS) {
-            clearInterval(interval);
-            finish({ sessionId: "", result: "", error: "Antigravity: multiple fresh conversations appeared; refusing ambiguous attach" });
-            this.lifecycle.releaseSession(cuttlefishSessionId);
-          }
-        } else if (Date.now() - startedAt > CONV_DISCOVER_TIMEOUT_MS) {
-          clearInterval(interval);
-          finish({ sessionId: "", result: "", error: "Antigravity: no conversation transcript appeared" });
-          this.lifecycle.releaseSession(cuttlefishSessionId);
+      turn.convWatch = setInterval(() => {
+        const { id, ambiguous } = findConversation(before, prompt);
+        if (ambiguous) return failStartup("Antigravity: multiple matching conversations appeared; refusing ambiguous attach");
+        if (id) {
+          clearInterval(turn.convWatch);
+          turn.pendingPrompt = undefined;
+          convId = id;
+          logger.info(`AntigravityEngine discovered conversation ${id} for session ${cuttlefishSessionId}`);
+          attachTail(id, true);
+        } else if (Date.now() - startedAt >= CONV_DISCOVER_TIMEOUT_MS) {
+          failStartup("Antigravity: no unique matching conversation transcript appeared");
         }
       }, CONV_POLL_MS);
-      interval.unref?.();
-      turn.convWatch = { stop: () => clearInterval(interval) };
-    }
+      turn.convWatch.unref?.();
+    };
 
-    // Spawn (cold) or inject (warm). Independent of conv-id discovery above.
     let warm = this.lifecycle.getWarm(cuttlefishSessionId);
     if (warm && this.spawnParamsChanged(cuttlefishSessionId, {
       resumeSessionId: convId,
@@ -245,16 +252,12 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
       this.lifecycle.releaseSession(cuttlefishSessionId);
       warm = undefined;
     }
-    if (warm) {
-      turn.boundProc = (warm as any)._proc as IPty | undefined;
-      this.lifecycle.turnStarted(cuttlefishSessionId);
-      this.injectPrompt(warm, opts);
-    } else {
-      const handle = this.spawn(cuttlefishSessionId, opts, cwd, convId);
-      turn.boundProc = (handle as any)._proc as IPty | undefined;
-      this.lifecycle.adopt(cuttlefishSessionId, handle, { turnRunning: true });
-      this.lifecycle.turnStarted(cuttlefishSessionId);
-    }
+    const handle = warm ?? this.spawn(cuttlefishSessionId, opts, cwd, convId);
+    turn.boundProc = (handle as any)._proc as IPty;
+    if (!warm) this.lifecycle.adopt(cuttlefishSessionId, handle, { turnRunning: true });
+    this.lifecycle.turnStarted(cuttlefishSessionId);
+    if (warm) submit();
+    else turn.cancelInject = this.scheduleColdInject(turn.boundProc, submit);
 
     return promise;
   }
@@ -312,42 +315,36 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
       model: opts.model,
       bin: opts.bin,
     });
-    // Inject once the TUI is ready. A fixed delay is unreliable — agy needs a
-    // few seconds to render and start accepting input. Gate on output quiescence:
-    // inject after the PTY has emitted something and then gone quiet (TUI settled),
-    // with a hard cap so we never wait forever.
-    this.scheduleColdInject(proc, opts);
-    return this.wireProcToStream(cuttlefishSessionId, proc, () => {
-      this.active.get(cuttlefishSessionId)?.interrupt("Interrupted: agy process exited");
-    });
+    return this.wireProcToStream(cuttlefishSessionId, proc);
   }
 
   /** Wait for agy's TUI to settle (first output, then ~1.2s quiet) before sending
    *  the prompt; fall back to a hard cap. Prevents dropping the prompt into a
    *  not-yet-ready terminal (the cause of "no conversation transcript appeared"). */
-  private scheduleColdInject(proc: IPty, opts: EngineRunOpts): void {
+  private scheduleColdInject(proc: IPty, submit: () => void): () => void {
     const QUIET_MS = 1200;
     const HARD_CAP_MS = 12000;
     const startedAt = Date.now();
     let lastData = Date.now();
     let sawData = false;
-    let injected = false;
     const sub = proc.onData(() => { lastData = Date.now(); sawData = true; });
     const timer = setInterval(() => {
-      if (injected) return;
       const idleFor = Date.now() - lastData;
       const elapsed = Date.now() - startedAt;
       if ((sawData && idleFor > QUIET_MS) || elapsed > HARD_CAP_MS) {
-        injected = true;
-        clearInterval(timer);
-        try { sub.dispose(); } catch { /* ignore */ }
-        this.injectPromptToProc(proc, opts);
+        cancel();
+        submit();
       }
     }, 250);
     timer.unref?.();
+    const cancel = () => {
+      clearInterval(timer);
+      sub.dispose();
+    };
+    return cancel;
   }
 
-  private injectPromptToProc(proc: IPty, opts: EngineRunOpts): void {
+  private promptText(opts: EngineRunOpts): string {
     let text = opts.prompt;
     // Inject the system prompt only on the FIRST turn of a conversation. agy
     // persists the conversation (resume via --conversation retains it), so on a
@@ -357,12 +354,7 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
     if (opts.attachments?.length) {
       text += "\n\nAttached files:\n" + opts.attachments.map((a) => `- ${a}`).join("\n");
     }
-    pasteAndSubmit(proc, text);
-  }
-
-  private injectPrompt(handle: PtyHandle, opts: EngineRunOpts): void {
-    const proc = (handle as any)._proc as IPty | undefined;
-    if (proc) this.injectPromptToProc(proc, opts);
+    return text;
   }
 
   // --- PTY stream plumbing (shared PtyStreamManager, mirrors InteractiveClaudeEngine) ---
@@ -372,7 +364,7 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
    *  turn's callback. Any raw output = proof-of-life. */
   private onActivityCbs = new Map<string, () => void>();
 
-  private wireProcToStream(cuttlefishSessionId: string, proc: IPty, onExitExtra?: () => void): PtyHandle {
+  private wireProcToStream(cuttlefishSessionId: string, proc: IPty): PtyHandle {
     const handle = createPtyHandle(proc);
     this.streams.attach(cuttlefishSessionId, proc, () => this.onActivityCbs.get(cuttlefishSessionId)?.());
     proc.onExit(() => {
@@ -390,7 +382,7 @@ export class AntigravityEngine implements InterruptibleEngine, PtyViewEngine {
       // to it — after a kill->respawn race the active entry holds the NEW turn's proc and
       // this old proc must not poison it.
       const e = this.active.get(cuttlefishSessionId);
-      if (e && e.boundProc === proc) onExitExtra?.();
+      if (e?.boundProc === proc) e.interrupt("Interrupted: agy process exited");
     });
     return handle;
   }
