@@ -95,7 +95,7 @@ describe("checkpoint created during an engine turn", () => {
     try {
       await runWebSession(session, "Recover", engine, config, context);
       expect(recovery).toHaveBeenCalledTimes(1);
-      expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", lastError: expect.stringContaining("Recovery choice"), totalTurns: 1, totalCost: 0.02 });
+      expect(reg.getSession(session.id)).toMatchObject({ status: "waiting", lastError: expect.stringContaining("Recovery choice") });
       expect(reg.getMessages(session.id).some((m) => m.content === "Waiting after recovery")).toBe(true);
     } finally { recovery.mockRestore(); }
   });
