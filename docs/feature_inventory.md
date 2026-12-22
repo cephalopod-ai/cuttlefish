@@ -963,8 +963,9 @@ operational readiness for every standing scenario.
 
 ### Codex CLI compatibility
 
-- New installs default to `gpt-6-astra` (GPT-6 Astra), the only Codex model the
-  template lists. GPT versions before 6 were removed on 2026-12-22. Live discovery remains authoritative
+- New installs default to `gpt-6-astra` (GPT-6 Astra) and also list
+  `gpt-6.1-sol` and `gpt-6-sol`; Grok lists `grok-4.7` beside the 4.6 default.
+  GPT versions before 6 were removed on 2026-12-22. Live discovery remains authoritative
   for availability and effort support; explicit engine/catalog defaults still
   take precedence over the shipped default.
 - The built-in escalation ladder uses Haiku 5.5 and Gemini 4 Carbon in the small
@@ -982,6 +983,9 @@ operational readiness for every standing scenario.
 - The Astra setup context budget is a conservative 272,000 tokens, matching
   local Codex CLI metadata observed on 2026-09-04; operators can override
   `models.codex.models[].contextWindow`. This is not a claim about an API limit.
+  The Sol budgets follow the same rule, from the default windows in OpenAI's
+  published Codex model catalog (checked 2026-12-22): 500,000 for
+  `gpt-6.1-sol` and 272,000 for `gpt-6-sol`.
 
 - `packages/cuttlefish/src/engines/codex.ts`
 - Authentication failures containing `401 Unauthorized` retain the provider diagnostic and add a `codex login` remedy before retry.
