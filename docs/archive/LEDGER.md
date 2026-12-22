@@ -61,3 +61,16 @@
 | 2026-12-22 | packages/web/docs/redesign-archive.md | [record](packages/web/docs/redesign-archive.md) | redesign-archive: Removed /redesign mockup note | Mockup was removed | [current](../feature_inventory.md) | e494b7253556904938fb2bf5e5b02a76b321a8e940c55c23bb5e09eea0b1ca8f |
 | 2026-12-22 | packages/web/docs/superpowers/plans/2026-03-16-command-center.md | [record](packages/web/docs/superpowers/plans/2026-03-16-command-center.md) | 2026-03-16-command-center: Command-center spec or plan | Superseded design material | [current](../ARCHITECTURE.md) | 713788e9fd921cfa72731dfa5c3a069cb936b76601d63eed6d435956c2757d9e |
 | 2026-12-22 | packages/web/docs/superpowers/specs/2026-03-16-command-center-design.md | [record](packages/web/docs/superpowers/specs/2026-03-16-command-center-design.md) | 2026-03-16-command-center-design: Command-center spec or plan | Superseded design material | [current](../ARCHITECTURE.md) | 0bbe7ee119188acc3c8c0c860b17a34250fe8ae6d9d341d4c746108d009ca75b |
+
+## Copy verification
+
+The table records original bytes. For these relocated files the stored copy differs.
+Use the matching table row for the original path. With full history, run
+`git show '<revision>:<original path>' | shasum -a 256` to verify the source.
+Use `shasum -a 256` on the archived path to check the copy against this list.
+
+| Copy | Original revision | Copy SHA-256 |
+| --- | --- | --- |
+| [AUDIT-SWEEP-2026-07-01.md](cloud-audit/AUDIT-SWEEP-2026-07-01.md) | `2818e233b968` | `ba8fa51adb7db3f9d2c757c9b2488b8073ba193850cd335a56f1861eae2215e8` |
+| [SECURITY-FINDINGS-audit-security-2026-07-02.md](cloud-audit/SECURITY-FINDINGS-audit-security-2026-07-02.md) | `2818e233b968` | `11880de2ecb28a191f31b2b0c9d08efa04682ae9b89f2cc8d82fcc1f523cb3eb` |
+| [polish-report.md](polish/polish-report.md) | `2818e233b968` | `f61ef930c90f41a60afa8a16af70a21256314d6fe02085200fd61b5bffdaa64e` |
