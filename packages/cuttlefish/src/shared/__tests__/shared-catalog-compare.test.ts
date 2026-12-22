@@ -1,9 +1,13 @@
 /**
  * Read-only comparison of fresh-setup models and the escalation ladder with the
- * control-hooks model catalog. It reports differences and changes nothing: user
- * config, live discovery and Cuttlefish's own budgets stay authoritative.
- * A seeded context window is compared with the catalog's limit for that CLI
- * route where one is recorded, and with the provider's API figure otherwise.
+ * control-hooks model catalog. It changes nothing: user config, live discovery
+ * and Cuttlefish's own budgets stay authoritative. A seeded context window is
+ * compared with the catalog's limit for that CLI route where one is recorded,
+ * and with the provider's API figure otherwise.
+ *
+ * A model the catalog does not know, or a different context window, fails unless
+ * ACCEPTED says why it is right. A maintained model that setup leaves out is
+ * only reported: seeding it is a product choice.
  *
  * The catalog is read from a local checkout and is deliberately not copied here:
  *
@@ -21,6 +25,11 @@ import { DEFAULT_MODEL_LADDER, type ModelLadder } from "../model-escalation.js";
 
 /** Cuttlefish engine -> catalog adapter. Other engines are outside the roster. */
 const ADAPTERS: Record<string, string> = { claude: "claude", codex: "codex", grok: "grok", antigravity: "agy" };
+
+/** Differences that are intended, with the reason. An entry that no longer applies fails too. */
+const ACCEPTED: Record<string, string> = {
+  "antigravity::gpt-oss-120b-medium": "agy lists it; the control-hooks roster only covers Gemini on that route",
+};
 
 interface CatalogRecord {
   id: string;
@@ -72,6 +81,15 @@ function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: Catal
   return { unknown: [...unknown], notSeeded, contextDiffers };
 }
 
+/** Splits the enforced findings into undocumented ones and exceptions nothing needs any more. */
+function enforce(report: ReturnType<typeof compareCatalog>, accepted: Record<string, string>) {
+  const found = [...report.unknown, ...report.contextDiffers];
+  return {
+    undocumented: found.filter((finding) => !(finding in accepted)),
+    obsolete: Object.keys(accepted).filter((key) => !found.includes(key)),
+  };
+}
+
 function freshConfig(): SetupConfig {
   const setup = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "cli", "setup.ts");
   const raw = readFileSync(setup, "utf-8").match(/const DEFAULT_CONFIG = `([\s\S]*?)`;/)?.[1];
@@ -112,11 +130,20 @@ describe("shared catalog comparison", () => {
     });
   });
 
+  it("fails on undocumented and obsolete differences, not on models left out of setup", () => {
+    const report = { unknown: ["codex::gone"], notSeeded: ["codex::new"], contextDiffers: ["codex::m setup=2 route=1"] };
+    expect(enforce(report, { "codex::gone": "why", "codex::fixed": "why" })).toEqual({
+      undocumented: ["codex::m setup=2 route=1"],
+      obsolete: ["codex::fixed"],
+    });
+  });
+
   const path = process.env.CONTROL_HOOKS_CATALOG;
-  it.skipIf(!path)("reports how a fresh setup differs from the control-hooks catalog", () => {
+  it.skipIf(!path)("a fresh setup agrees with the control-hooks catalog", () => {
     const source = JSON.parse(readFileSync(resolve(path!), "utf-8")) as { models: CatalogRecord[] };
     expect(source.models.some((r) => r.status === "maintained")).toBe(true);
     const report = compareCatalog(freshConfig(), DEFAULT_MODEL_LADDER, source.models);
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    expect(enforce(report, ACCEPTED)).toEqual({ undocumented: [], obsolete: [] });
   });
 });
