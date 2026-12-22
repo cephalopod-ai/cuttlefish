@@ -14,20 +14,20 @@ function cfg(): CuttlefishConfig {
     gateway: { port: 8888, host: "127.0.0.1" },
     engines: {
       default: "claude",
-      claude: { bin: "claude", model: "claude-opus-5" },
-      codex: { bin: "codex", model: "gpt-5.4" },
+      claude: { bin: "claude", model: "claude-opus-5-5" },
+      codex: { bin: "codex", model: "gpt-6-astra" },
       antigravity: { model: "gemini-3-flash-preview" },
       grok: { bin: "grok", model: "grok-build" },
     },
     models: {
       claude: {
-        default: "claude-opus-5",
+        default: "claude-opus-5-5",
         models: [
-          { id: "claude-opus-5", label: "Opus 5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
-          { id: "claude-sonnet-5", label: "Sonnet 5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "claude-opus-5-5", label: "Opus 5.5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "claude-sonnet-5-5", label: "Sonnet 5.5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
         ],
       },
-      codex: { default: "gpt-5.4", models: [{ id: "gpt-5.4", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh"] }] },
+      codex: { default: "gpt-6-astra", models: [{ id: "gpt-6-astra", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh"] }] },
       antigravity: { models: [{ id: "gemini-3-flash-preview", supportsEffort: false, effortLevels: [] }] },
       grok: {
         default: "grok-build",
@@ -44,7 +44,7 @@ function cfg(): CuttlefishConfig {
 
 /**
  * Registry that mirrors the SHIPPED `cuttlefish setup` template (cli/setup.ts):
- * claude models are registered under the literal ids `opus` and `claude-haiku-4-5`
+ * claude models are registered under the literal ids `opus` and `claude-haiku-5-5`
  * (NOT the date-suffixed alias targets). This is the configuration most real
  * deployments run, and the one that surfaced the opus/haiku "unknown model" 400.
  */
@@ -54,19 +54,19 @@ function shippedCfg(): CuttlefishConfig {
     engines: {
       default: "claude",
       claude: { bin: "claude", model: "opus" },
-      codex: { bin: "codex", model: "gpt-5.5" },
+      codex: { bin: "codex", model: "gpt-6-astra" },
     },
     models: {
       claude: {
         default: "opus",
         models: [
-          { id: "claude-fable-5", label: "Fable 5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "claude-fable-5-2", label: "Fable 5.2", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
           { id: "opus", label: "Opus 4.8", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
-          { id: "claude-sonnet-5", label: "Sonnet 5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
-          { id: "claude-haiku-4-5", label: "Haiku 4.5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "claude-sonnet-5-5", label: "Sonnet 5.5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "claude-haiku-5-5", label: "Haiku 5.5", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
         ],
       },
-      codex: { default: "gpt-5.5", models: [{ id: "gpt-5.5", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh"] }] },
+      codex: { default: "gpt-6-astra", models: [{ id: "gpt-6-astra", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh"] }] },
     },
     connectors: {},
   } as unknown as CuttlefishConfig;
@@ -77,40 +77,33 @@ beforeEach(() => invalidateModelRegistry());
 describe("model alias resolution against the shipped registry (opus/haiku 400 regression)", () => {
   it("accepts model 'opus' when the registry registers it under the literal id 'opus'", () => {
     const r = validateNewSessionSelection(shippedCfg(), { engine: "claude", model: "opus" });
-    // Must NOT be rewritten to claude-opus-5 (which is not a registered id here).
+    // Must NOT be rewritten to claude-opus-5-5 (which is not a registered id here).
     expect(r).toMatchObject({ ok: true, engine: "claude", model: "opus" });
   });
 
-  it("expands model 'haiku' to the shipped registry id 'claude-haiku-4-5'", () => {
+  it("expands model 'haiku' to the shipped registry id 'claude-haiku-5-5'", () => {
     const r = validateNewSessionSelection(shippedCfg(), { engine: "claude", model: "haiku" });
-    expect(r).toMatchObject({ ok: true, model: "claude-haiku-4-5" });
+    expect(r).toMatchObject({ ok: true, model: "claude-haiku-5-5" });
   });
 
-  it("accepts the registered id 'claude-haiku-4-5' directly", () => {
-    const r = validateNewSessionSelection(shippedCfg(), { engine: "claude", model: "claude-haiku-4-5" });
-    expect(r).toMatchObject({ ok: true, model: "claude-haiku-4-5" });
+  it("accepts the registered id 'claude-haiku-5-5' directly", () => {
+    const r = validateNewSessionSelection(shippedCfg(), { engine: "claude", model: "claude-haiku-5-5" });
+    expect(r).toMatchObject({ ok: true, model: "claude-haiku-5-5" });
   });
 
-  it("still expands 'opus' to claude-opus-5 when THAT is the registered id", () => {
+  it("still expands 'opus' to claude-opus-5-5 when THAT is the registered id", () => {
     const r = validateNewSessionSelection(cfg(), { engine: "claude", model: "opus" });
-    expect(r).toMatchObject({ ok: true, model: "claude-opus-5" });
-  });
-
-  it("expands 'opus' to the newest registered Opus (5.5) when both 5.5 and 5 are registered", () => {
-    const c = cfg();
-    c.models!.claude!.models.push({ id: "claude-opus-5-5", label: "Opus 5.5", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh", "max"] });
-    const r = validateNewSessionSelection(c, { engine: "claude", model: "opus" });
     expect(r).toMatchObject({ ok: true, model: "claude-opus-5-5" });
   });
 
-  it("expands 'fable' to the registered Fable id, falling back to Fable 5 on older registries", () => {
-    // shippedCfg() predates Fable 5.1: only claude-fable-5 is registered.
+  it("expands 'fable' to the registered Fable id", () => {
+    // shippedCfg() registers claude-fable-5-2.
     const r = validateNewSessionSelection(shippedCfg(), { engine: "claude", model: "fable" });
-    expect(r).toMatchObject({ ok: true, model: "claude-fable-5" });
+    expect(r).toMatchObject({ ok: true, model: "claude-fable-5-2" });
   });
 
   it("patches model to 'opus' against the shipped registry without rewriting it", () => {
-    const r = validateSessionPatch(shippedCfg(), "claude", "claude-sonnet-5", { model: "opus" });
+    const r = validateSessionPatch(shippedCfg(), "claude", "claude-sonnet-5-5", { model: "opus" });
     expect(r).toMatchObject({ ok: true, updates: { model: "opus" } });
   });
 });
@@ -134,12 +127,12 @@ describe("validateNewSessionSelection", () => {
     const r = validateNewSessionSelection(
       cfg(),
       {},
-      { engine: "claude", model: "claude-sonnet-5", effortLevel: "high" },
+      { engine: "claude", model: "claude-sonnet-5-5", effortLevel: "high" },
     );
     expect(r).toEqual({
       ok: true,
       engine: "claude",
-      model: "claude-sonnet-5",
+      model: "claude-sonnet-5-5",
       effortLevel: "high",
     });
   });
@@ -148,12 +141,12 @@ describe("validateNewSessionSelection", () => {
     const r = validateNewSessionSelection(
       cfg(),
       { model: "opus", effortLevel: "medium" },
-      { engine: "claude", model: "claude-sonnet-5", effortLevel: "high" },
+      { engine: "claude", model: "claude-sonnet-5-5", effortLevel: "high" },
     );
     expect(r).toEqual({
       ok: true,
       engine: "claude",
-      model: "claude-opus-5",
+      model: "claude-opus-5-5",
       effortLevel: "medium",
     });
   });
@@ -203,13 +196,13 @@ describe("validateNewSessionSelection", () => {
 
 describe("validateSessionPatch", () => {
   it("accepts a valid model switch for the engine", () => {
-    const r = validateSessionPatch(cfg(), "claude", "opus", { model: "claude-sonnet-5" });
+    const r = validateSessionPatch(cfg(), "claude", "opus", { model: "claude-sonnet-5-5" });
     expect(r.ok).toBe(true);
-    expect(r.updates).toEqual({ model: "claude-sonnet-5" });
+    expect(r.updates).toEqual({ model: "claude-sonnet-5-5" });
   });
 
   it("accepts a valid effort switch", () => {
-    const r = validateSessionPatch(cfg(), "codex", "gpt-5.4", { effortLevel: "xhigh" });
+    const r = validateSessionPatch(cfg(), "codex", "gpt-6-astra", { effortLevel: "xhigh" });
     expect(r.ok).toBe(true);
     expect(r.updates).toEqual({ effortLevel: "xhigh" });
   });
@@ -221,9 +214,9 @@ describe("validateSessionPatch", () => {
   });
 
   it("accepts model + effort together, validating effort against the NEW model", () => {
-    const r = validateSessionPatch(cfg(), "claude", "opus", { model: "claude-sonnet-5", effortLevel: "high" });
+    const r = validateSessionPatch(cfg(), "claude", "opus", { model: "claude-sonnet-5-5", effortLevel: "high" });
     expect(r.ok).toBe(true);
-    expect(r.updates).toEqual({ model: "claude-sonnet-5", effortLevel: "high" });
+    expect(r.updates).toEqual({ model: "claude-sonnet-5-5", effortLevel: "high" });
   });
 
   it("rejects an unknown model for the engine", () => {

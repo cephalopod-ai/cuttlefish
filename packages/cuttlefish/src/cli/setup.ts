@@ -273,14 +273,14 @@ engines:
   default: claude
   claude:
     bin: claude
-    model: claude-fable-5-1
+    model: claude-fable-5-2
     effortLevel: medium
   codex:
     bin: codex
     model: gpt-6-astra
   antigravity:
     bin: agy
-    model: gemini-3.8-flash-medium
+    model: gemini-4-neon-medium
   grok:
     bin: grok
     model: grok-4.6
@@ -292,7 +292,7 @@ engines:
     model: auto
   hermes:
     bin: hermes
-    model: openai-codex:gpt-5.5
+    model: openai-codex:gpt-6-astra
   ollama:
     bin: ollama
     model: gemma4:26b
@@ -313,29 +313,19 @@ engines:
 # to synthesize a minimal registry from engines.<name>.model.
 models:
   claude:
-    default: claude-fable-5-1
+    default: claude-fable-5-2
     effortMechanism: claude-flag
     models:
-      - { id: claude-fable-5-1, label: "Fable 5.1", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 1000000 }
+      - { id: claude-fable-5-2, label: "Fable 5.2", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 1000000 }
       - { id: claude-opus-5-5, label: "Opus 5.5", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 1000000 }
-      - { id: claude-opus-5, label: "Opus 5", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 1000000 }
       - { id: opus, label: "Opus (latest alias)", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 1000000 }
       - { id: claude-sonnet-5-5, label: "Sonnet 5.5", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 1000000 }
-      - { id: claude-sonnet-5, label: "Sonnet 5", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 1000000 }
       - { id: claude-haiku-5-5, label: "Haiku 5.5", supportsEffort: true, effortLevels: [low, medium, high] }
-      - { id: claude-haiku-4-5, label: "Haiku 4.5", supportsEffort: true, effortLevels: [low, medium, high], contextWindow: 200000 }
   codex:
     default: gpt-6-astra
     effortMechanism: codex-config
     models:
       - { id: gpt-6-astra, label: "GPT-6 Astra", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max, ultra], contextWindow: 272000 }
-      - { id: gpt-5.6-sol, label: "GPT-5.6 Sol", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max, ultra], contextWindow: 1000000 }
-      - { id: gpt-5.6-terra, label: "GPT-5.6 Terra", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max, ultra], contextWindow: 1000000 }
-      - { id: gpt-5.6-luna, label: "GPT-5.6 Luna", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max], contextWindow: 200000 }
-      - { id: gpt-5.5, label: "GPT-5.5", supportsEffort: true, effortLevels: [low, medium, high, xhigh] }
-      - { id: gpt-5.4, label: "GPT-5.4", supportsEffort: true, effortLevels: [low, medium, high, xhigh] }
-      - { id: gpt-5.4-mini, label: "GPT-5.4 Mini", supportsEffort: true, effortLevels: [low, medium, high, xhigh], contextWindow: 200000 }
-      - { id: gpt-5.3-codex-spark, label: "GPT-5.3 Codex Spark", supportsEffort: true, effortLevels: [low, medium, high, xhigh], contextWindow: 128000 }
   grok:
     default: grok-4.6
     effortMechanism: grok-flag
@@ -366,28 +356,30 @@ models:
       - { id: codestral-2.2, label: "Codestral 2.2", supportsEffort: false, effortLevels: [] }
       - { id: mistral-small-3.5, label: "Mistral Small 3.5", supportsEffort: false, effortLevels: [] }
   antigravity:
-    default: gemini-3.8-flash-medium
+    default: gemini-4-neon-medium
     effortMechanism: none
     models:
-      - { id: gemini-3.8-flash-high, label: "Gemini 3.8 Flash (High)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.8-flash-medium, label: "Gemini 3.8 Flash (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.8-flash-low, label: "Gemini 3.8 Flash (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.7-flash-high, label: "Gemini 3.7 Flash (High)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.7-flash-medium, label: "Gemini 3.7 Flash (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.7-flash-low, label: "Gemini 3.7 Flash (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.6-flash-high, label: "Gemini 3.6 Flash (High)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.6-flash-medium, label: "Gemini 3.6 Flash (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.6-flash-low, label: "Gemini 3.6 Flash (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.1-pro-high, label: "Gemini 3.1 Pro (High)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: gemini-3.1-pro-low, label: "Gemini 3.1 Pro (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1000000 }
-      - { id: claude-sonnet-4-6, label: "Claude Sonnet 4.6 (Thinking)", supportsEffort: false, effortLevels: [], contextWindow: 200000 }
-      - { id: claude-opus-4-6-thinking, label: "Claude Opus 4.6 (Thinking)", supportsEffort: false, effortLevels: [], contextWindow: 200000 }
+      - { id: gemini-4-neon-xhigh, label: "Gemini 4 Neon (XHigh)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-neon-high, label: "Gemini 4 Neon (High)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-neon-medium, label: "Gemini 4 Neon (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-neon-low, label: "Gemini 4 Neon (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-helium-xhigh, label: "Gemini Helium (XHigh)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-helium-high, label: "Gemini Helium (High)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-helium-medium, label: "Gemini Helium (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-helium-low, label: "Gemini Helium (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-hydrogen-xhigh, label: "Gemini 4 Hydrogen (XHigh)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-hydrogen-high, label: "Gemini 4 Hydrogen (High)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-hydrogen-medium, label: "Gemini 4 Hydrogen (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-hydrogen-low, label: "Gemini 4 Hydrogen (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-carbon-high, label: "Gemini 4 Carbon (High)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-carbon-medium, label: "Gemini 4 Carbon (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
+      - { id: gemini-4-carbon-low, label: "Gemini 4 Carbon (Low)", supportsEffort: false, effortLevels: [], contextWindow: 1048576 }
       - { id: gpt-oss-120b-medium, label: "GPT-OSS 120B (Medium)", supportsEffort: false, effortLevels: [], contextWindow: 131072 }
 modelFallback:
   enabled: true
   defaultMode: auto
   globalChain:
-    - { engine: claude, model: claude-opus-5, effortLevel: max, reason: "COO fallback when Fable 5.1 cannot continue" }
+    - { engine: claude, model: claude-opus-5-5, effortLevel: max, reason: "COO fallback when Fable 5.2 cannot continue" }
 connectors: {}
 portal: {}
 

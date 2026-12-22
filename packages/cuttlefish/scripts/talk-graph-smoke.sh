@@ -23,7 +23,7 @@ engines:
     model: haiku
   codex:
     bin: codex
-    model: gpt-5.5
+    model: gpt-6-astra
 connectors: {}
 logging:
   level: info

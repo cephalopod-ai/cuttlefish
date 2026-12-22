@@ -16,14 +16,13 @@ import { logger } from "../shared/logger.js";
  *
  * Each alias lists candidates newest-first, matching the `claude --model` alias
  * contract ("an alias for the latest model"). The first registered candidate
- * wins, so an install whose registry predates a release (e.g. still lists
- * `claude-opus-5` but not `claude-opus-5-5`) keeps resolving the alias.
+ * wins, so an install whose registry predates a release keeps resolving the alias.
  */
 const CLAUDE_MODEL_ALIASES: Record<string, readonly string[]> = {
-  fable: ["claude-fable-5-1", "claude-fable-5"],
-  opus: ["claude-opus-5-5", "claude-opus-5"],
-  sonnet: ["claude-sonnet-5"],
-  haiku: ["claude-haiku-4-5"],
+  fable: ["claude-fable-5-2"],
+  opus: ["claude-opus-5-5"],
+  sonnet: ["claude-sonnet-5-5"],
+  haiku: ["claude-haiku-5-5"],
 };
 
 /**

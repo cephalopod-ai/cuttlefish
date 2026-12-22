@@ -19,7 +19,7 @@ export function EngineConfigurationSection({
   updateConfig,
 }: SharedConfigProps & RegistryProps) {
   const claudeModel = config.engines?.claude?.model ?? "opus"
-  const codexModel = config.engines?.codex?.model ?? "gpt-5.5"
+  const codexModel = config.engines?.codex?.model ?? "gpt-6-astra"
   const grokModel = config.engines?.grok?.model === "grok-build" ? "grok-4.6" : config.engines?.grok?.model ?? "grok-4.6"
   const ollamaModel = config.engines?.ollama?.model ?? "gemma4:26b"
   const kiloModel = config.engines?.kilo?.model ?? "default"
@@ -71,8 +71,8 @@ export function EngineConfigurationSection({
           value={claudeModel}
           onChange={(v) => updateConfig(["engines", "claude", "model"], v)}
           options={configuredModelOptions("claude", claudeModel, [
-            { value: "claude-fable-5-1", label: "Fable 5.1" },
-            { value: "claude-opus-5", label: "Opus 5" },
+            { value: "claude-fable-5-2", label: "Fable 5.2" },
+            { value: "claude-opus-5-5", label: "Opus 5.5" },
             { value: "opus", label: "Opus" },
             { value: "sonnet", label: "Sonnet" },
             { value: "haiku", label: "Haiku" },

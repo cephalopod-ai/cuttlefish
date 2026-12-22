@@ -19,7 +19,7 @@ const approvalsFile = path.join(tmp, "checkpoints.approvals.json");
 
 beforeAll(async () => {
   fs.mkdirSync(path.join(tmp, "org", "management"), { recursive: true });
-  fs.writeFileSync(path.join(tmp, "org", "management", "program-manager.yaml"), "name: program-manager\nrank: manager\nengine: codex\nmodel: gpt-5.5\npersona: Coordinate bounded work.\n");
+  fs.writeFileSync(path.join(tmp, "org", "management", "program-manager.yaml"), "name: program-manager\nrank: manager\nengine: codex\nmodel: gpt-6-astra\npersona: Coordinate bounded work.\n");
   api = await import("../api.js");
   store = await import("../approvals.js");
   reg = await import("../../sessions/registry.js");
@@ -157,7 +157,7 @@ describe("checkpoint routes", () => {
     const prompt = "/delegate-authority decide\nDefer this rollout.";
     const session = reg.createSession({
       engine: "codex",
-      model: "gpt-5.5",
+      model: "gpt-6-astra",
       source: "web",
       sourceRef: "web:delegated-pm",
       employee: "program-manager",

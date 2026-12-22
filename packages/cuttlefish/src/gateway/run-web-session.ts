@@ -306,7 +306,7 @@ export async function runWebSession(
         // Registry-aware where the registry is authoritative, engine-only where
         // it is not. A ladder rung names a specific model id, and checking only
         // the engine let escalation hand the CLI a `--model` it never advertised
-        // (e.g. a pinned `claude-opus-5` rung on an install whose Claude
+        // (e.g. a pinned `claude-opus-5-5` rung on an install whose Claude
         // registry still only carries the `opus` alias), turning an automatic
         // fallback into a hard failure.
         //

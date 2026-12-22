@@ -11,26 +11,19 @@ interface TranscriptUsage {
 
 // $/million tokens. Conservative defaults.
 const MODEL_PRICES: Record<string, { in: number; out: number }> = {
-  "claude-fable-5-1": { in: 10, out: 50 },
-  "claude-fable-5": { in: 10, out: 50 },
+  "claude-fable-5-2": { in: 8, out: 40 },
   "claude-opus-5-5": { in: 4, out: 20 },
-  // The current Opus tier prices at 5/25, not the 15/75 of the retired Opus 4.
-  "claude-opus-5": { in: 5, out: 25 },
-  "claude-opus-4-8": { in: 5, out: 25 },
-  "claude-opus-4-7": { in: 5, out: 25 },
-  // Sonnet 5's $2/$10 is introductory pricing through 2026-08-31, reverting to
-  // $3/$15. These numbers feed the execution cost caps, where under-reporting
-  // lets an over-budget turn through, so the standard rate is the safe choice
-  // rather than a rate that silently goes stale on 2026-09-01.
-  "claude-sonnet-5": { in: 3, out: 15 },
-  "claude-sonnet-4-6": { in: 3, out: 15 },
-  "claude-haiku-4-5": { in: 1, out: 5 },
+  // Sonnet 5.5 and Haiku 5.5 per Anthropic's model overview (2026-12-22). Haiku's
+  // published price is "from" $0.10 / $0.50, so cost caps may under-count it.
+  "claude-sonnet-5-5": { in: 2, out: 10 },
+  "claude-haiku-5-5": { in: 0.1, out: 0.5 },
   // Bare aliases are looked up verbatim: the shipped `cuttlefish setup`
   // template registers `opus` as a literal registry id, so `resolveModelAlias`
   // keeps it and the session's model string arrives here unexpanded. Without
   // these rows an alias session silently falls through to DEFAULT_PRICE.
-  // `opus` may resolve to Opus 5.5 (4/20) or Opus 5 (5/25) depending on the
-  // CLI build; the higher rate is kept so cost caps never under-count.
+  // The alias rows keep their older, higher rates deliberately: the CLI's
+  // "latest" can move ahead of this table, and a higher rate means cost caps
+  // never under-count.
   fable: { in: 10, out: 50 },
   opus: { in: 5, out: 25 },
   sonnet: { in: 3, out: 15 },

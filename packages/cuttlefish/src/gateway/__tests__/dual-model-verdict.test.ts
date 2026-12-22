@@ -91,7 +91,7 @@ describe("requestDualModelVerdict — fail-closed structure", () => {
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
       engine: "codex", model: "gpt-6-astra", transportMeta: { autonomousVerdictSession: true },
     }));
-    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ engine: "claude", model: "claude-fable-5-1" }));
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ engine: "claude", model: "claude-fable-5-2" }));
     expect(dispatchWebSessionRun).toHaveBeenCalledTimes(2);
     expect(result.authorized).toBe(astraApproves);
     expect(result.codex.rung).toBe("gpt-6-astra");
@@ -104,7 +104,7 @@ describe("requestDualModelVerdict — fail-closed structure", () => {
       {} as ApiContext,
     );
     expect(result.authorized).toBe(false);
-    expect(result.claude).toMatchObject({ rung: "claude-fable-5-1", outcome: "error" });
+    expect(result.claude).toMatchObject({ rung: "claude-fable-5-2", outcome: "error" });
     expect(result.codex).toMatchObject({ rung: "gpt-6-astra", outcome: "error" });
   });
 

@@ -5,23 +5,23 @@ describe("parseAntigravityModels", () => {
   it("parses canonical ids and display labels from `agy models`", () => {
     const parsed = parseAntigravityModels(`
 Fetching available models...
-gemini-3.8-flash-high\tGemini 3.8 Flash (High)
-gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)
-claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)
+gemini-4-neon-high\tGemini 4 Neon (High)
+gemini-4-neon-medium\tGemini 4 Neon (Medium)
+gpt-oss-120b-medium\tGPT-OSS 120B (Medium)
 `);
 
     expect(parsed.models).toEqual([
-      { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)", supportsEffort: false, effortLevels: [] },
-      { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)", supportsEffort: false, effortLevels: [] },
-      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6 (Thinking)", supportsEffort: false, effortLevels: [] },
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", supportsEffort: false, effortLevels: [] },
+      { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", supportsEffort: false, effortLevels: [] },
+      { id: "gpt-oss-120b-medium", label: "GPT-OSS 120B (Medium)", supportsEffort: false, effortLevels: [] },
     ]);
   });
 });
 
 describe("knownAntigravityModels", () => {
-  it("uses Gemini 3.8 Flash Medium as the pre-discovery default catalog", () => {
+  it("uses Gemini 4 Neon Medium as the pre-discovery default catalog", () => {
     const known = knownAntigravityModels();
-    expect(ANTIGRAVITY_DEFAULT_MODEL).toBe("gemini-3.8-flash-medium");
+    expect(ANTIGRAVITY_DEFAULT_MODEL).toBe("gemini-4-neon-medium");
     expect(known.models.map((model) => model.id)).toContain(ANTIGRAVITY_DEFAULT_MODEL);
     expect(known.models.map((model) => model.id)).not.toContain("Gemini 3.5 Flash (Medium)");
   });

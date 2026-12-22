@@ -15,11 +15,7 @@ const SETUP = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "cli", "
  * them until an operator adds them to `models:`. Each entry is a known gap, not
  * an endorsement: remove it when the model is added to the setup template.
  */
-const DOCUMENTED_EXCLUSIONS: Record<string, string> = {
-  [rungKey("claude", "claude-fable-5-2")]: "not in the setup template; Claude has no discovery to supply it",
-  [rungKey("claude", "claude-fable-5")]: "superseded by claude-fable-5-1, which the template lists",
-  [rungKey("claude", "fable")]: "bare alias; the template lists the pinned claude-fable-5-1 instead",
-};
+const DOCUMENTED_EXCLUSIONS: Record<string, string> = {};
 
 function freshConfig(): CuttlefishConfig {
   const raw = readFileSync(SETUP, "utf-8").match(/const DEFAULT_CONFIG = `([\s\S]*?)`;/)?.[1];

@@ -8,7 +8,7 @@ function cfg(partial: Partial<CuttlefishConfig["engines"]>, models?: CuttlefishC
     engines: {
       default: "claude",
       claude: { bin: "claude", model: "opus" },
-      codex: { bin: "codex", model: "gpt-5.5" },
+      codex: { bin: "codex", model: "gpt-6-astra" },
       ...partial,
     },
     models,
@@ -23,8 +23,8 @@ describe("synthesizeFromEngineConfig (backward-compat fallback)", () => {
     const reg = synthesizeFromEngineConfig(cfg({}));
     expect(reg.claude.models[0].id).toBe("opus");
     expect(reg.claude.defaultModel).toBe("opus");
-    expect(reg.codex.models[0].id).toBe("gpt-5.5");
-    expect(reg.antigravity.models.map((m) => m.id)).toContain("gemini-3.8-flash-medium");
+    expect(reg.codex.models[0].id).toBe("gpt-6-astra");
+    expect(reg.antigravity.models.map((m) => m.id)).toContain("gemini-4-neon-medium");
     expect(reg.grok.defaultModel).toBe("grok-4.6");
     expect(reg.grok.models.map((m) => m.id)).toEqual(["grok-4.6", "grok-4.5"]);
     expect(reg.grok.models.map((m) => m.label)).toEqual(["Grok 4.6", "Grok 4.5"]);
@@ -67,8 +67,8 @@ describe("getModelRegistry with a models: block", () => {
       ],
     },
     codex: {
-      default: "gpt-5.5",
-      models: [{ id: "gpt-5.5", label: "GPT-5.5 Codex", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh"] }],
+      default: "gpt-6-astra",
+      models: [{ id: "gpt-6-astra", label: "GPT-6 Astra", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh"] }],
     },
     antigravity: {
       models: [{ id: "gemini-3-flash-preview", label: "Gemini 3 Flash", supportsEffort: false, effortLevels: [] }],

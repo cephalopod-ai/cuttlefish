@@ -74,9 +74,9 @@ The discovery flow:
 
 1. `initialize` → handshake (protocol version 1).
 2. `session/new` → response includes `models.availableModels[]` (each entry has `modelId` and `name`) and `models.currentModelId`.
-3. Cuttlefish populates the model registry from this list. Model IDs follow the `provider:model` convention, e.g. `openai-codex:gpt-5.5`.
+3. Cuttlefish populates the model registry from this list. Model IDs follow the `provider:model` convention, e.g. `openai-codex:gpt-6-astra`.
 
-**Precedence.** The three sources are tried in order: live-discovered models (highest priority) → the optional `models.hermes` block in `~/.cuttlefish/config.yaml` (only consulted when discovery returns nothing) → the built-in static catalog (`openai-codex:gpt-5.5` and `openai-codex:gpt-5.4`) as the last resort. A configured `models.hermes` block does **not** override live discovery; it is only a fallback when the binary is unreachable or returns no models.
+**Precedence.** The three sources are tried in order: live-discovered models (highest priority) → the optional `models.hermes` block in `~/.cuttlefish/config.yaml` (only consulted when discovery returns nothing) → the built-in static catalog (`openai-codex:gpt-6-astra`) as the last resort. A configured `models.hermes` block does **not** override live discovery; it is only a fallback when the binary is unreachable or returns no models.
 
 ---
 
@@ -106,7 +106,7 @@ Both `bin` and `model` are optional — Cuttlefish synthesizes sensible defaults
 engines:
   hermes:
     bin: hermes               # path or binary name; defaults to "hermes" (PATH-resolved)
-    model: openai-codex:gpt-5.5  # default model; overridden by live discovery
+    model: openai-codex:gpt-6-astra  # default model; overridden by live discovery
 ```
 
 `bin` accepts any resolvable path or binary name. If omitted, Cuttlefish searches `PATH` plus common install directories. If the binary is not found, the `hermes` engine is marked unavailable and hidden from the UI.

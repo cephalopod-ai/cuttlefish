@@ -34,17 +34,7 @@ const AIDER_PROVIDERS: AiderProvider[] = [
   {
     envKeys: ["OPENAI_API_KEY"],
     models: [
-      { id: "gpt-4o", label: "GPT-4o" },
-      { id: "gpt-4.1", label: "GPT-4.1" },
-      { id: "o3", label: "OpenAI o3" },
-      { id: "o4-mini", label: "OpenAI o4-mini" },
-    ],
-  },
-  {
-    envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-    models: [
-      { id: "gemini", label: "Gemini 2.5 Pro (aider alias)" },
-      { id: "flash", label: "Gemini 2.5 Flash (aider alias)" },
+      { id: "gpt-6-astra", label: "GPT-6 Astra" },
     ],
   },
   {

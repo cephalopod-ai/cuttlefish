@@ -75,7 +75,7 @@ describe("buildContext — employee mode", () => {
     const noToolsEmployee: Employee = { ...minimalEmployee, mcp: false };
     const config = {
       gateway: { host: "127.0.0.1", port: 8899 },
-      engines: { default: "codex", codex: { model: "gpt-5.5" } },
+      engines: { default: "codex", codex: { model: "gpt-6-astra" } },
       mcp: { browser: { enabled: true, provider: "playwright" } },
     } as unknown as CuttlefishConfig;
     const out = buildContext({ ...baseOpts, employee: noToolsEmployee, config, connectors: ["slack"] });
@@ -181,7 +181,7 @@ describe("buildContext — config awareness", () => {
   it("emits internet evidence safety guidance when browser/search/fetch MCP is enabled", () => {
     const config = {
       gateway: { host: "127.0.0.1", port: 8899 },
-      engines: { default: "codex", codex: { model: "gpt-5.5" } },
+      engines: { default: "codex", codex: { model: "gpt-6-astra" } },
       mcp: { browser: { enabled: true, provider: "playwright" } },
     } as unknown as CuttlefishConfig;
     const out = buildContext({ ...baseOpts, config });
@@ -193,7 +193,7 @@ describe("buildContext — config awareness", () => {
   it("omits internet evidence safety guidance when MCP is absent", () => {
     const config = {
       gateway: { host: "127.0.0.1", port: 8899 },
-      engines: { default: "codex", codex: { model: "gpt-5.5" } },
+      engines: { default: "codex", codex: { model: "gpt-6-astra" } },
     } as unknown as CuttlefishConfig;
     const out = buildContext({ ...baseOpts, config });
     expect(out).not.toContain("## Internet evidence safety");
@@ -313,7 +313,7 @@ describe("buildContext — audience scoping", () => {
   it("injects exact turn-scoped delegated authority without contradicting it", () => {
     const config = {
       gateway: { host: "127.0.0.1", port: 8899 },
-      engines: { default: "codex", codex: { model: "gpt-5.6-sol" } },
+      engines: { default: "codex", codex: { model: "gpt-6-astra" } },
       portal: {},
     } as unknown as CuttlefishConfig;
     const out = buildContext({
@@ -326,9 +326,9 @@ describe("buildContext — audience scoping", () => {
     expect(out).toContain("for this turn only");
     // Derived from the allowlist, so widening it can never leave the injected
     // guidance contradicting what the gateway accepts.
-    expect(out).toContain("claude/claude-opus-5")
-    expect(out).toContain("codex/gpt-5.5")
-    expect(out).toContain("claude/claude-fable-5")
+    expect(out).toContain("claude/claude-opus-5-5")
+    expect(out).toContain("codex/gpt-6-astra")
+    expect(out).toContain("claude/claude-fable-5-2")
     expect(out).toContain("You may inspect and resolve approvals/checkpoints");
     expect(out).not.toContain("Never call an approve, reject, or apply endpoint");
   });
@@ -512,7 +512,7 @@ describe("buildContext — size regression (spec 2b)", () => {
 
   const config = {
     gateway: { host: "127.0.0.1", port: 8888 },
-    engines: { default: "claude", claude: { model: "opus" }, codex: { model: "gpt-5.5" } },
+    engines: { default: "claude", claude: { model: "opus" }, codex: { model: "gpt-6-astra" } },
     logging: { level: "info" },
     portal: { portalName: "Cuttlefish", setupComplete: true },
   } as unknown as CuttlefishConfig;

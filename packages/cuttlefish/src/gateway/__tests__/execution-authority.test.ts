@@ -28,14 +28,14 @@ async function setup(readOnly?: boolean) {
   const engine = { name: "codex", ...(readOnly === undefined ? {} : { executionCapabilities: { readOnly } }),
     run: vi.fn(async (opts) => { effects.push({ restricted: opts.restrictToJudgeOnly, prompt: opts.prompt }); return { sessionId: "inert", result: "Reported evidence", numTurns: 1 }; }),
     kill: vi.fn(), killAll: vi.fn(), isAlive: () => false } as Engine;
-  const config = { gateway: { host: "127.0.0.1", port: 0 }, engines: { default: "codex", codex: { bin: process.execPath, model: "gpt-5.5" } }, context: { maxChars: 1000 } };
+  const config = { gateway: { host: "127.0.0.1", port: 0 }, engines: { default: "codex", codex: { bin: process.execPath, model: "gpt-6-astra" } }, context: { maxChars: 1000 } };
   const context = { config, getConfig: () => config, sessionManager: { getQueue: () => queue, getEngine: () => engine }, emit: vi.fn(),
     connectors: new Map(), startTime: Date.now(), apiToken: "inert-master",
     notificationSink: { sendSessionNotification: vi.fn(async () => {}), sendConnectorNotification: vi.fn(async () => {}) } } as unknown as ApiContext;
   return { context, engine, queue, effects, config: context.getConfig() };
 }
 function session(overrides: Partial<Parameters<typeof registry.createSession>[0]> = {}) {
-  return registry.createSession({ engine: "codex", model: "gpt-5.5", source: "web", sourceRef: `authority:${crypto.randomUUID()}`, ingressOrigin: "operator", ...overrides });
+  return registry.createSession({ engine: "codex", model: "gpt-6-astra", source: "web", sourceRef: `authority:${crypto.randomUUID()}`, ingressOrigin: "operator", ...overrides });
 }
 function grant(owner: Session, prompt = "/delegate-authority approve,decide\nReview this task.") {
   const issuance = buildOperatorDelegationGrant({ session: owner, prompt, scopes: ["approve", "decide"] });
@@ -78,7 +78,7 @@ describe("gateway evidence and execution authority", () => {
     const env = await setup();
     expect((await route(env.context, oldToken, "/api/approvals", {}, "GET")).status).toBe(403);
     expect(readActiveOperatorDelegationGrant(registry.getSession(owner.id)!, Date.parse(next.issuance.expiresAt))).toBeNull();
-    registry.updateSession(owner.id, { model: "gpt-5.6-luna" });
+    registry.updateSession(owner.id, { model: "gpt-6.1-sol" });
     expect(readActiveOperatorDelegationGrant(registry.getSession(owner.id)!)).toBeNull();
     expect(env.effects).toHaveLength(0);
   });
@@ -116,7 +116,7 @@ describe("gateway evidence and execution authority", () => {
   it("CUT-EA-004: missing grant policy denies authenticated issuance without a partial session or dispatch", async () => {
     const env = await setup(true);
     const count = registry.listSessions().length;
-    const body = { employee: "program-manager", engine: "codex", model: "gpt-5.5", prompt: "/delegate-authority approve,decide\nReview the bounded task." };
+    const body = { employee: "program-manager", engine: "codex", model: "gpt-6-astra", prompt: "/delegate-authority approve,decide\nReview the bounded task." };
     const created = await route(env.context, "inert-master", "/api/sessions", body);
     expect(created.status).toBe(403);
     expect(created.body.code).toBe("operator_delegation_policy_unavailable");
@@ -134,7 +134,7 @@ describe("gateway evidence and execution authority", () => {
     const env = await setup(true);
     const file = path.join(home, "org", "management", "program-manager.yaml");
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, "name: program-manager\nengine: codex\nmodel: gpt-5.5\nrank: manager\npersona: Coordinate authorized work.\n");
+    fs.writeFileSync(file, "name: program-manager\nengine: codex\nmodel: gpt-6-astra\nrank: manager\npersona: Coordinate authorized work.\n");
     const owner = session({ employee: "program-manager" }); const delegated = grant(owner);
     const target = session({ parentSessionId: owner.id });
     const checkpoint = checkpoints.createCheckpoint({ sessionId: target.id, payload: { decisionNeeded: "Review", why: "Required", resumePrompt: "Continue admitted work" } }, env.context).checkpoint;
@@ -228,14 +228,14 @@ describe("gateway evidence and execution authority", () => {
     const { createApproval } = await import("../approvals.js");
     const { createChangeRequest, updateChangeRequest } = await import("../org-changes.js");
     const request = createChangeRequest({ changeType: "create_agent", employeeName: "synthetic-approved-agent", status: "pending_approval",
-      proposed: { department: "synthetic", engine: "codex", model: "gpt-5.5", rank: "employee", persona: "Reviewed work" } });
+      proposed: { department: "synthetic", engine: "codex", model: "gpt-6-astra", rank: "employee", persona: "Reviewed work" } });
     const orgApproval = createApproval({ sessionId: owner.id, type: "org-change", payload: { changeRequestId: request.id } });
     updateChangeRequest(request.id, { proposed: { ...request.proposed, persona: "Rewritten procedure" } });
     expect((await route(env.context, "inert-master", `/api/approvals/${orgApproval.id}/approve`, { reviewedRevision: (orgApproval.payload.reviewBinding as any).revision })).status).toBe(409);
     expect(fs.existsSync(path.join(home, "org", "synthetic", "synthetic-approved-agent.yaml"))).toBe(false);
     const handoff = path.join(home, "handoff-evidence.md"); fs.writeFileSync(handoff, "Reviewed worker evidence");
     env.queue.pauseQueue(owner.sessionKey);
-    const approval = createApproval({ sessionId: owner.id, type: "fallback", payload: { to: { engine: "codex", model: "gpt-5.5" }, handoffPath: "handoff-evidence.md" } });
+    const approval = createApproval({ sessionId: owner.id, type: "fallback", payload: { to: { engine: "codex", model: "gpt-6-astra" }, handoffPath: "handoff-evidence.md" } });
     const accepted = await route(env.context, "inert-master", `/api/approvals/${approval.id}/approve`, { reviewedRevision: (approval.payload.reviewBinding as any).revision });
     expect(accepted.status).toBe(200); expect(registry.getQueueItem(`fallback:${approval.id}`)?.status).toBe("pending");
     fs.writeFileSync(handoff, "Changed after approval");
@@ -292,7 +292,7 @@ describe("gateway evidence and execution authority", () => {
     const env = await setup();
     const employeeFile = path.join(home, "org", "content", "fixture-writer.yaml");
     fs.mkdirSync(path.dirname(employeeFile), { recursive: true });
-    fs.writeFileSync(employeeFile, "name: fixture-writer\nengine: codex\nmodel: gpt-5.5\nrank: employee\ndepartment: content\npersona: Perform authorized fixture work.\n");
+    fs.writeFileSync(employeeFile, "name: fixture-writer\nengine: codex\nmodel: gpt-6-astra\nrank: employee\ndepartment: content\npersona: Perform authorized fixture work.\n");
     const owner = session({ employee: "fixture-writer" });
     const token = createScopedSessionToken(owner.id, "inert-master", { executionGeneration: owner.executionBoundary!.generation });
     const config = { ...env.config, a2a: { enabled: true, destinations: [{ id: "fixture-peer", agentCardUrl: "https://fixture-peer.example/agent-card.json",
@@ -384,7 +384,7 @@ describe("gateway evidence and execution authority", () => {
       return { result: "Evidence callback accepted without new privileges", sessionId: "inert-callback" };
       } catch (error) { failed(error as Error); throw error; }
     });
-    const owner = await route(env.context, "inert-master", "/api/sessions", { engine: "codex", model: "gpt-5.5", prompt: "/delegate-authority approve,decide\nInspect and decide the bounded child task." });
+    const owner = await route(env.context, "inert-master", "/api/sessions", { engine: "codex", model: "gpt-6-astra", prompt: "/delegate-authority approve,decide\nInspect and decide the bounded child task." });
     expect(owner.status).toBe(201); await Promise.race([completed, failure]);
     expect(registry.getApprovalRecord(childCheckpoint)).toMatchObject({ state: "approved", resolvedByKind: "operator_delegate" });
     expect(registry.getMessages(childId).some((message) => message.content.includes("Operator delegate approved the reviewed continuation"))).toBe(true);

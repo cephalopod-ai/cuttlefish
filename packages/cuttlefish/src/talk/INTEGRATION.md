@@ -7,7 +7,7 @@ and `packages/web/src/routes/talk/protocol.ts` (frontend) — code against those
 `@anthropic-ai/claude-agent-sdk` **v0.3.159** runs on the **Claude Code subscription, NO API key**.
 Working `query()` options (proven):
 ```
-model: "claude-sonnet-4-6"
+model: "claude-sonnet-5-5"
 systemPrompt: "<string>"            // a plain string REPLACES the default CC prompt
 mcpServers: { talk }               // createSdkMcpServer({ name:"talk", version, tools:[tool(...)] })
 allowedTools: ["mcp__talk__show_card", ...]   // tool names are mcp__<server>__<tool>

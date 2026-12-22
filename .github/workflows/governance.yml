@@ -10,14 +10,31 @@ permissions:
   contents: read
 
 jobs:
-  giles:
+  repository-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Giles repo check
+      - name: Verify local governance and instruction sources
         run: |
-          if command -v giles >/dev/null 2>&1; then
-            giles repo-check .
-          else
-            echo "::warning title=Giles governance check did not run::giles is not installed on this runner, so no fail-severity rule in governance/giles_ruleset.yaml was evaluated this run. This job does not currently enforce anything; treat governance/giles_ruleset.yaml severities as aspirational until a giles installation step is added."
-          fi
+          ruby -ryaml -rdate <<'RUBY'
+          def read_map(path)
+            data = YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
+            abort "Expected mapping in #{path}" unless data.is_a?(Hash)
+            data
+          end
+          %w[AGENTS.md README.md docs/INDEX.md].each do |path|
+            abort "Missing or empty #{path}" if File.read(path).strip.empty?
+          end
+          abort "Missing stewardship guidance" unless File.read("AGENTS.md").include?("## Repository stewardship")
+          config = read_map("governance/repo_config.yaml")
+          manifest = read_map("governance/repo_manifest.yaml")
+          abort "Incorrect repository" unless config["repo_id"] == "cuttlefish"
+          abort "Incorrect standard" unless manifest.dig("repo_standard", "version") == "1.0"
+          abort "Missing profile" if manifest["repo_profile"].to_s.strip.empty?
+          mode = manifest.dig("source_of_truth", "mode")
+          abort "Invalid authority mode" unless %w[code_first contract_first governance_first].include?(mode)
+          Dir["governance/*.yaml"].each do |path|
+            YAML.safe_load(File.read(path), permitted_classes: [Date, Time], aliases: true)
+          end
+          puts "Repository checks passed for #{config.fetch('repo_id')}"
+          RUBY

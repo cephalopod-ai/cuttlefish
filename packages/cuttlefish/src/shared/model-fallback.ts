@@ -31,9 +31,8 @@ export interface ResolveModelFallbackOpts {
 }
 
 const DEFAULT_GLOBAL_CHAIN: ModelFallbackTarget[] = [
-  { engine: "codex", model: "gpt-5.5", effortLevel: "high", reason: "strong cross-provider backup" },
-  { engine: "claude", model: "claude-sonnet-5", effortLevel: "medium", reason: "balanced Claude backup" },
-  { engine: "codex", model: "gpt-5.4", effortLevel: "high", reason: "mid-tier Codex backup" },
+  { engine: "codex", model: "gpt-6-astra", effortLevel: "high", reason: "strong cross-provider backup" },
+  { engine: "claude", model: "claude-sonnet-5-5", effortLevel: "medium", reason: "balanced Claude backup" },
 ];
 
 function normMode(v: unknown, fallback: ModelFallbackMode): ModelFallbackMode {

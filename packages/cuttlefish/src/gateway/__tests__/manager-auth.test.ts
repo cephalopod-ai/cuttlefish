@@ -9,7 +9,7 @@ import { HR_EMPLOYEE_NAME } from "../org-policy.js";
 
 const { home } = withStaticTempCuttlefishHome("cuttlefish-manager-authority-");
 fs.mkdirSync(path.join(home, "org", "management"), { recursive: true });
-fs.writeFileSync(path.join(home, "org", "management", "program-manager.yaml"), "name: program-manager\nrank: manager\nengine: codex\nmodel: gpt-5.6-sol\npersona: Coordinate bounded work.\n");
+fs.writeFileSync(path.join(home, "org", "management", "program-manager.yaml"), "name: program-manager\nrank: manager\nengine: codex\nmodel: gpt-6-astra\npersona: Coordinate bounded work.\n");
 
 function employee(overrides: Partial<Employee>): Employee {
   return {
@@ -28,7 +28,7 @@ const config: Pick<CuttlefishConfig, "engines" | "models"> = {
   engines: {
     default: "claude",
     claude: { bin: "claude", model: "opus" },
-    codex: { bin: "codex", model: "gpt-5.6-sol" },
+    codex: { bin: "codex", model: "gpt-6-astra" },
   },
 };
 
@@ -142,7 +142,7 @@ describe("human-delegated operator authority", () => {
     employee: "program-manager",
     source: "web",
     engine: "codex",
-    model: "gpt-5.6-sol",
+    model: "gpt-6-astra",
     executionBoundary: { version: 1, origin: "operator", requirement: "standard", generation: "generation", parentGeneration: null, cancelled: false },
   } as any;
 

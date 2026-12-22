@@ -182,3 +182,18 @@ of the published repo.
 7. Run the applicable checks in Validation; prefer focused tests for routine repairs
    and the full test gate for broad audits or merge/release validation.
 8. Report what passed, what failed, what you skipped, and what remains open.
+
+## Repository stewardship
+
+Check service boundaries, schema consumers and operational recovery.
+
+Use local contracts and current source. No Giles installation or sidecar is
+needed. Preserve local approval gates, safety rules and mandatory reads.
+For the affected scope, identify who owns each contract and who consumes it.
+Keep one authoritative record per fact. Link superseded guidance to its
+replacement and retain provenance. Treat archives as historical evidence.
+Verify generation, retention and downstream use before excluding artifacts.
+
+Report the objective, result, changes, checks and evidence, open issues and
+any next step. Separate check execution from finding status and confidence.
+Distinguish self-checks from independent verification and actual delivery.

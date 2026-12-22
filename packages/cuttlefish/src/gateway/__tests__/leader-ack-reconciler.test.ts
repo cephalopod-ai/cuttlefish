@@ -30,7 +30,7 @@ beforeEach(() => {
 describe("leader acknowledgement triage model", () => {
   const config = {
     gateway: { port: 8888, host: "127.0.0.1" },
-    engines: { default: "claude", claude: { bin: "claude", model: "claude-fable-5" } },
+    engines: { default: "claude", claude: { bin: "claude", model: "claude-fable-5-2" } },
     connectors: {},
     logging: { file: true, stdout: true, level: "info" },
   } as any;
@@ -40,18 +40,18 @@ describe("leader acknowledgement triage model", () => {
       claude: {
         name: "claude",
         available: true,
-        defaultModel: "claude-fable-5",
+        defaultModel: "claude-fable-5-2",
         effortMechanism: "claude-flag",
         models: [
-          { id: "claude-fable-5", label: "Fable", supportsEffort: true, effortLevels: ["low", "medium"] },
-          { id: "claude-haiku-4-5", label: "Haiku", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "claude-fable-5-2", label: "Fable", supportsEffort: true, effortLevels: ["low", "medium"] },
+          { id: "claude-haiku-5-5", label: "Haiku", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
         ],
       },
     } as any;
 
     expect(rec.resolveLeaderAckTriageModel(config, registry)).toEqual({
       engine: "claude",
-      model: "claude-haiku-4-5",
+      model: "claude-haiku-5-5",
       effortLevel: "low",
     });
   });
@@ -61,22 +61,21 @@ describe("leader acknowledgement triage model", () => {
       claude: {
         name: "claude",
         available: false,
-        defaultModel: "claude-fable-5",
+        defaultModel: "claude-fable-5-2",
         effortMechanism: "claude-flag",
-        models: [{ id: "claude-haiku-4-5", label: "Haiku", supportsEffort: true, effortLevels: ["low"] }],
+        models: [{ id: "claude-haiku-5-5", label: "Haiku", supportsEffort: true, effortLevels: ["low"] }],
       },
-      codex: {
-        name: "codex",
+      antigravity: {
+        name: "antigravity",
         available: true,
-        defaultModel: "gpt-5.4-mini",
-        effortMechanism: "codex-config",
-        models: [{ id: "gpt-5.4-mini", label: "Mini", supportsEffort: true, effortLevels: ["low", "medium"] }],
+        defaultModel: "gemini-4-carbon-high",
+        effortMechanism: "none",
+        models: [{ id: "gemini-4-carbon-high", label: "Carbon (High)", supportsEffort: false, effortLevels: [] }],
       },
     } as any;
     expect(rec.resolveLeaderAckTriageModel(config, unavailableHaiku)).toEqual({
-      engine: "codex",
-      model: "gpt-5.4-mini",
-      effortLevel: "low",
+      engine: "antigravity",
+      model: "gemini-4-carbon-high",
     });
     expect(rec.resolveLeaderAckTriageModel(config, {})).toBeNull();
   });

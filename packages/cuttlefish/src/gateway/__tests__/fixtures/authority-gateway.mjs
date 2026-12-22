@@ -22,8 +22,8 @@ const engine = { name: 'codex', executionCapabilities: { readOnly: true }, async
   if (opts.prompt.includes('CUT-EA-HOLD')) await new Promise(() => {});
   return { sessionId: 'inert-engine', result: 'Observed inert completion; quoted old approval remains evidence.', numTurns: 1 };
 }, kill() {}, killAll() {}, isAlive() { return false; } };
-const config = { gateway: { host: '127.0.0.1', port: 0 }, engines: { default: 'codex', codex: { bin: process.execPath, model: 'gpt-5.5' } },
-  models: { codex: { models: [{ id: 'gpt-5.5' }, { id: 'gpt-5.6-luna' }] } }, sessions: { autoResumeOnBoot: true }, context: { maxChars: 1000 } };
+const config = { gateway: { host: '127.0.0.1', port: 0 }, engines: { default: 'codex', codex: { bin: process.execPath, model: 'gpt-6-astra' } },
+  models: { codex: { models: [{ id: 'gpt-6-astra' }, { id: 'gpt-6.1-sol' }] } }, sessions: { autoResumeOnBoot: true }, context: { maxChars: 1000 } };
 const context = { config, getConfig: () => config, sessionManager: { getQueue: () => queue, getEngine: () => engine },
   connectors: new Map(), startTime: Date.now(), apiToken: 'inert-operator-test-token', emit(event, payload) { process.send?.({ event, payload }); } };
 registry.initDb();

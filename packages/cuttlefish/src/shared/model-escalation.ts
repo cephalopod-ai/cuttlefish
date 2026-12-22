@@ -6,9 +6,9 @@
  * the slice UP a capability ladder to a stronger model (often on a different
  * provider) before the work is escalated to a human:
  *
- *   small  (terra / haiku / gemini-flash / qwen / gpt-mini)
- *     → mid   (sol / sonnet)
- *       → large (astra / opus / fable / gemini-pro)
+ *   small  (haiku / gemini-carbon / qwen)
+ *     → mid   (sonnet)
+ *       → large (astra / opus / fable / gemini-neon)
  *
  * Pure resolver (no I/O) so it is exhaustively unit-testable; the caller supplies
  * availability and performs the re-dispatch. The ladder is overridable via config
@@ -50,35 +50,22 @@ export interface ResolveEscalationOpts {
 export const DEFAULT_MODEL_LADDER: ModelLadder = [
   // Tier 0 — small / cheap / fast
   [
-    { engine: "codex", model: "gpt-5.6-terra" },
-    { engine: "codex", model: "gpt-5.6-luna" },
-    { engine: "claude", model: "claude-haiku-4-5" },
     { engine: "claude", model: "claude-haiku-5-5" },
-    { engine: "antigravity", model: "gemini-3.8-flash-high" },
+    { engine: "antigravity", model: "gemini-4-carbon-high" },
     { engine: "pi", model: "purdue/qwen3-coder:latest" },
-    { engine: "codex", model: "gpt-5.4-mini" },
-    { engine: "codex", model: "gpt-5.3-codex-spark" },
   ],
   // Tier 1 — mid / balanced
   [
-    { engine: "codex", model: "gpt-5.6-sol" },
-    { engine: "codex", model: "gpt-5.4" },
-    { engine: "claude", model: "claude-sonnet-5" },
     { engine: "claude", model: "claude-sonnet-5-5" },
   ],
   // Tier 2 — large / most capable
   [
     { engine: "codex", model: "gpt-6-astra" },
-    { engine: "codex", model: "gpt-5.5" },
     { engine: "claude", model: "claude-opus-5-5" },
-    { engine: "claude", model: "claude-opus-5" },
     { engine: "claude", model: "opus" },
-    { engine: "antigravity", model: "gemini-3.1-pro-high" },
+    { engine: "antigravity", model: "gemini-4-neon-high" },
     // Listed last so escalating INTO this tier prefers the cheaper rungs.
-    { engine: "claude", model: "claude-fable-5-1" },
     { engine: "claude", model: "claude-fable-5-2" },
-    { engine: "claude", model: "claude-fable-5" },
-    { engine: "claude", model: "fable" },
   ],
 ];
 

@@ -150,7 +150,7 @@ operational readiness for every standing scenario.
 ### Default COO execution profile
 
 - The virtual portal COO mirrors the saved default engine, model, and effort
-  selection. Fresh installations seed Claude Fable 5.1 at Medium effort, while
+  selection. Fresh installations seed Claude Fable 5.2 at Medium effort, while
   onboarding and Settings let the operator select another engine or model and
   retain that choice.
 - Settings can reopen the onboarding wizard after setup is complete. When no
@@ -448,9 +448,9 @@ operational readiness for every standing scenario.
 ### Session model alias expansion
 - `packages/cuttlefish/src/sessions/session-patch.ts`
 - The session create and session-patch API now accept short Claude model aliases,
-  matching the `claude --model` aliases: `fable` → `claude-fable-5-1` (else
-  `claude-fable-5`), `opus` → `claude-opus-5-5` (else `claude-opus-5`),
-  `sonnet` → `claude-sonnet-5`, `haiku` → `claude-haiku-4-5`. Each alias expands
+  matching the `claude --model` aliases: `fable` → `claude-fable-5-2`,
+  `opus` → `claude-opus-5-5`, `sonnet` → `claude-sonnet-5-5`,
+  `haiku` → `claude-haiku-5-5`. Each alias expands
   to its newest candidate that the registry actually lists, so an older
   `config.yaml` without the newest id keeps working. A registry that lists the
   literal alias id (the shipped template lists `opus`) keeps it unexpanded.
@@ -796,10 +796,9 @@ operational readiness for every standing scenario.
   other roles, stale/replayed tokens, changed policy and model changes fail
   authorization. Own/direct-child scope does not extend to grandchildren or all
   sessions sharing an employee.
-- Delegated human authority is restricted to `codex/gpt-6-astra`, `codex/gpt-5.5`,
-  `codex/gpt-5.6-sol`, Claude Opus 5 (`claude-opus-5`, `claude-opus-4-8`, or `opus`), and
-  Claude Fable (`claude-fable-5-1`, with `claude-fable-5` retained for existing
-  configurations). Decisions record an actor such as
+- Delegated human authority is restricted to `codex/gpt-6-astra`, Claude Opus 5.5
+  (`claude-opus-5-5` or `opus`), and Claude Fable 5.2 (`claude-fable-5-2`).
+  Earlier models were removed from the allowlist on 2026-12-22. Decisions record an actor such as
   `operator-delegate:cuttlefish-coo:<sessionId>` or
   `operator-delegate:program-manager:<sessionId>`.
 - The `/approvals` web UI (`packages/web/src/routes/approvals/page.tsx`) has been
@@ -964,19 +963,19 @@ operational readiness for every standing scenario.
 
 ### Codex CLI compatibility
 
-- New installs default to `gpt-6-astra` (GPT-6 Astra). Sol, Terra and Luna remain
-  selectable by their exact GPT-5.6 ids. Live discovery remains authoritative
+- New installs default to `gpt-6-astra` (GPT-6 Astra), the only Codex model the
+  template lists. GPT versions before 6 were removed on 2026-12-22. Live discovery remains authoritative
   for availability and effort support; explicit engine/catalog defaults still
   take precedence over the shipped default.
-- The built-in escalation ladder prefers Terra in the small tier, Sol in the
-  middle tier and Astra in the top tier. Same-tier recovery uses another
-  provider; it does not downgrade Astra to an older Codex model. Explicit
+- The built-in escalation ladder uses Haiku 5.5 and Gemini 4 Carbon in the small
+  tier, Sonnet 5.5 in the middle tier and Astra in the top tier. Same-tier
+  recovery uses another provider; it does not downgrade Astra to an older Codex model. Explicit
   agent/global fallback chains retain their configured order.
-- The top tier also lists Claude Opus 5.5 (ahead of Opus 5) and, last, Claude
-  Fable (`claude-fable-5-1`, `claude-fable-5`, `fable`). A Fable worker therefore
-  recovers sideways to another provider's top-tier model instead of being
-  treated as an unknown tier-0 model and routed down to Sol or Sonnet.
-- Autonomous authorization pairs the fixed `claude-fable-5-1` and
+- The top tier also lists Claude Opus 5.5, the Gemini 4 Neon tier and, last,
+  Claude Fable 5.2. A Fable worker therefore recovers sideways to another
+  provider's top-tier model instead of being treated as an unknown tier-0 model
+  and routed down to a cheaper tier.
+- Autonomous authorization pairs the fixed `claude-fable-5-2` and
   `gpt-6-astra` reviewers, retaining judge-only execution and the requirement
   that both approve. Historical approval badges describe the independent
   reviewers generically so old Sol decisions are not relabeled as Astra.

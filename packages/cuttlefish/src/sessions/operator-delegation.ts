@@ -30,13 +30,9 @@ export interface OperatorDelegationGrant {
 const PROGRAM_MANAGER_NAME = "program-manager";
 const ALLOWED_MODELS = new Set([
   "codex::gpt-6-astra",
-  "codex::gpt-5.5",
-  "codex::gpt-5.6-sol",
-  "claude::claude-opus-5",
-  "claude::claude-opus-4-8",
+  "claude::claude-opus-5-5",
   "claude::opus",
-  "claude::claude-fable-5-1",
-  "claude::claude-fable-5",
+  "claude::claude-fable-5-2",
 ]);
 
 /**

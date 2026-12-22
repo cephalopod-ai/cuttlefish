@@ -232,7 +232,7 @@ describe("POST /api/sessions prompt validation (I-1)", { timeout: 15_000 }, () =
     const ctx = makeCtx(api);
     ctx.getConfig = () => ({
       gateway: { userHeader: "x-operator" },
-      engines: { default: "codex", codex: { bin: "codex", model: "gpt-5.6-sol" } },
+      engines: { default: "codex", codex: { bin: "codex", model: "gpt-6-astra" } },
       portal: {},
     }) as any;
     ctx.sessionManager.getEngine = () => ({ name: "codex" }) as any;
@@ -273,7 +273,7 @@ describe("POST /api/sessions prompt validation (I-1)", { timeout: 15_000 }, () =
 
     ctx.getConfig = () => ({
       gateway: {},
-      engines: { default: "codex", codex: { bin: "codex", model: "gpt-5.5" } },
+      engines: { default: "codex", codex: { bin: "codex", model: "gpt-6-astra" } },
       portal: {},
     }) as any;
     const agentReq = makeJsonReq("POST", "/api/sessions", {
@@ -291,17 +291,17 @@ describe("POST /api/sessions prompt validation (I-1)", { timeout: 15_000 }, () =
     const { api, reg } = await setup();
     const managementDir = path.join(testHome.home(), "org", "management");
     fs.mkdirSync(managementDir, { recursive: true });
-    fs.writeFileSync(path.join(managementDir, "program-manager.yaml"), "name: program-manager\nrank: program-manager\nengine: codex\nmodel: gpt-5.6-sol\n");
+    fs.writeFileSync(path.join(managementDir, "program-manager.yaml"), "name: program-manager\nrank: program-manager\nengine: codex\nmodel: gpt-6-astra\n");
     const ctx = makeCtx(api);
     ctx.getConfig = () => ({
       gateway: { userHeader: "x-operator" },
-      engines: { default: "codex", codex: { bin: "codex", model: "gpt-5.6-sol" } },
+      engines: { default: "codex", codex: { bin: "codex", model: "gpt-6-astra" } },
       portal: {},
     }) as any;
     ctx.sessionManager.getEngine = () => ({ name: "codex" }) as any;
     const session = reg.createSession({
       engine: "codex",
-      model: "gpt-5.6-sol",
+      model: "gpt-6-astra",
       source: "web",
       sourceRef: "web:program-manager",
       employee: "program-manager",
