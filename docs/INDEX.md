@@ -7,6 +7,12 @@ which suppresses only *untracked* files, so a file deliberately added there
 stays tracked and published; the audit files linked individually below are
 those deliberate cases.
 
+## Finding and updating records
+
+- Consult [TODO_LEDGER.md](TODO_LEDGER.md) and [TEST_LEDGER.md](TEST_LEDGER.md). Retain IDs when moving completed work to [TODO history](TODO_HISTORY.md). Record which package supplied each result.
+- For historical evidence, start with [the archive ledger](archive/LEDGER.md). Look up a named entry only for provenance. Exclude archived material from routine searches.
+- Before archiving, link unresolved items and closure criteria to the source path and revision. In handoffs, list changed paths, check results, skips and remaining risks.
+
 ## Current Operator Docs
 
 - [docs/AGENTS.md](AGENTS.md): documentation-subtree guidance (defers to root `AGENTS.md`).
