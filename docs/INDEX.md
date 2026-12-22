@@ -74,15 +74,11 @@ those deliberate cases.
 - `docs/DOC_MAINTENANCE.md`: documentation update contract for future changes.
 - `docs/DOCUMENTATION_INVENTORY.md`: inventory of canonical, current,
   historical, local-only, and generated documentation surfaces.
-- `docs/STRUCTURE_COMPLIANCE.md`: historical August 16 structure/retention review;
-  its tool observations and recommendations are not current prerequisites.
 - `docs/UPSTREAM_DIFF_BASELINE.md`: source-grounded comparison between this
   checkout and the configured upstream baseline.
 - `docs/LOG_ARCHIVE.md`: raw-log retention policy and durable summary index.
 - `docs/agent/mermaid-diagram-guidance.md`: local guidance for Mermaid diagrams
   in architecture and workflow docs.
-- `docs/polish/polish-report.md`: latest code-polish report. Its neighbours are
-  dated baseline records.
 - `docs/known-diagnostics.md`: accepted non-actionable diagnostics that future
   audits should not re-report unless explicitly scoped.
 - `docs/script-surface-map.md`: authoritative classification of npm scripts and CLI
@@ -143,29 +139,10 @@ baseline for SB-CUT-001 was once tracked and remains in Git history. References 
   describe the validation and residual backlog of those phases; they do not
   require current Giles tooling or establish current coverage.
 
-## Historical Audit Baselines
+## Historical Archive
 
-- `docs/cloud-audit/AUDIT-BASELINE-2026-06-30.md`
-- `docs/cloud-audit/AUDIT-SWEEP-2026-07-01.md`
-- `docs/cloud-audit/FORK-READINESS-2026-06-30.md`
-- `docs/cloud-audit/FULL-AUDIT-PLAYTEST-2026-07-10.md`
-- `docs/cloud-audit/PLAYTEST-THEME-2026-07-01.md`
-- `docs/cloud-audit/REPAIR-CAMPAIGN-2026-07-10.md`
-- `docs/cloud-audit/SECURITY-FINDINGS-2026-06-30.md`
-- `docs/cloud-audit/SECURITY-FINDINGS-audit-security-2026-07-02.md`
-- `docs/cloud-audit/SYSTEM-EVALUATION-2026-07-04.md`
-
-These are historical audit inputs. They retain their original observations and do
-not override the canonical operator documentation or the active TODO ledger.
-
-## Historical Design And Planning Archives
-
-- `docs/plans/`: early Cuttlefish design, implementation, auth UX,
-  security-hardening, and chat-redesign planning archives.
-- `docs/superpowers/specs/`: feature design specs.
-- `docs/superpowers/plans/`: detailed implementation plans.
-
-Historical archives are not current operator workflow documentation. They may
-describe superseded experiments and should not override `README.md`,
-`docs/USER_MANUAL.md`, `docs/SPECIFICATION.md`, `docs/ARCHITECTURE.md`, or
-`docs/feature_inventory.md`.
+[docs/archive/LEDGER.md](archive/LEDGER.md) indexes superseded cloud audits,
+code-polish reports, early design plans and specs, a structure review and old
+playtest run notes. They retain their original observations and are not current
+operator guidance. Exclude `docs/archive/` from routine scans and open a named
+entry only for provenance.
