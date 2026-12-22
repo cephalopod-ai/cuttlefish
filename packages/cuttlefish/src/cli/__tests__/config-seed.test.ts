@@ -13,7 +13,7 @@ const TEMPLATE = join(PKG, "template");
 const SETUP = join(PKG, "src", "cli", "setup.ts");
 
 describe("fresh-install: talk seeding + config guidance", () => {
-  it("seeds Astra as the only Codex model; no GPT before 6", () => {
+  it("defaults to Astra and lists both Sol models with their Codex route windows", () => {
     const source = readFileSync(SETUP, "utf-8");
     const raw = source.match(/const DEFAULT_CONFIG = `([\s\S]*?)`;/)?.[1];
     expect(raw).toBeDefined();
@@ -21,11 +21,14 @@ describe("fresh-install: talk seeding + config guidance", () => {
     expect(CODEX_DEFAULT_MODEL).toBe("gpt-6-astra");
     expect(config.engines.codex.model).toBe(CODEX_DEFAULT_MODEL);
     expect(config.models?.codex.default).toBe(CODEX_DEFAULT_MODEL);
-    expect(config.models?.codex.models.map((m) => m.id)).toEqual(["gpt-6-astra"]);
-    expect(config.models?.codex.models[0]).toMatchObject({
-      contextWindow: 272000,
-      effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
-    });
+    expect(config.models?.codex.models.map((m) => [m.id, m.contextWindow])).toEqual([
+      ["gpt-6-astra", 272000],
+      ["gpt-6.1-sol", 500000],
+      ["gpt-6-sol", 272000],
+    ]);
+    for (const model of config.models?.codex.models ?? []) {
+      expect(model.effortLevels).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
+    }
   });
 
   it("ships the AURA voice persona + card-reference sidecar in the template", () => {

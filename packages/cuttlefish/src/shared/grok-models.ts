@@ -6,6 +6,7 @@ export const GROK_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
 export const GROK_DEFAULT_MODEL = "grok-4.6";
 
 const GROK_MODEL_LABELS: Record<string, string> = {
+  "grok-4.7": "Grok 4.7",
   "grok-4.6": "Grok 4.6",
   "grok-4.5": "Grok 4.5",
 };
