@@ -2,7 +2,7 @@
 
 ## Architecture Summary
 
-Cuttlefish is a pnpm/Turborepo TypeScript monorepo with two primary packages:
+Cuttlefish is a pnpm/Turborepo TypeScript monorepo with three packages:
 
 - `packages/cuttlefish`: CLI, gateway daemon, engine adapters, connectors, session registry, orchestration runtime, and static web serving.
 - `packages/web`: Vite/React dashboard served by the daemon after build.

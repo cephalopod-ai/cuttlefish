@@ -10,9 +10,9 @@
 
 Each `10_audit/<skill-id>/SKILL.md` lens was dispatched as an independent read-only
 subagent against this checkout, instructed to cross-reference
-[`AUDIT-BASELINE-2026-06-30.md`](./AUDIT-BASELINE-2026-06-30.md),
-[`SECURITY-FINDINGS-2026-06-30.md`](./SECURITY-FINDINGS-2026-06-30.md), and
-[`../TODO_LEDGER.md`](../TODO_LEDGER.md) so it would not re-report already-tracked
+[`AUDIT-BASELINE-2026-06-30.md`](AUDIT-BASELINE-2026-06-30.md),
+[`SECURITY-FINDINGS-2026-06-30.md`](SECURITY-FINDINGS-2026-06-30.md), and
+[`../TODO_LEDGER.md`](../../TODO_LEDGER.md) so it would not re-report already-tracked
 items, and to report only genuinely new, evidence-based findings (or explicitly
 confirm a tracked item is still live).
 

@@ -22,13 +22,13 @@ doc block for a function that no longer exists, a reference to a missing
 | `gateway/checkpoints.ts` | Payload fields are parsed once and spread when present |
 | `sessions/registry/queue.ts` | `hasPendingQueueItemBefore` is a single expression |
 
-**Defects found.** Recorded in [TODO_LEDGER.md](../TODO_LEDGER.md#confirmed-code-defects)
+**Defects found.** Recorded in [TODO_LEDGER.md](../../TODO_LEDGER.md#confirmed-code-defects)
 and not repaired in this pass, which excluded behavior changes.
 `WT-ENC-001` was repaired separately the same day.
 
 **Still open.** Exports without doc comments remain elsewhere, mainly in
 `sessions/registry/sessions.ts` and `gateway/board-service.ts`. Unused-code detection
-is tracked as `LINT-UNUSED-001`. Validation is in [TEST_LEDGER.md](../TEST_LEDGER.md).
+is tracked as `LINT-UNUSED-001`. Validation is in [TEST_LEDGER.md](../../TEST_LEDGER.md).
 
 The rest of this file is the August 17 report, kept as written.
 

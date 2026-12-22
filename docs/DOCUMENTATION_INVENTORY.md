@@ -21,7 +21,6 @@
 | `docs/TODO_HISTORY.md` | closure history | current | doc stewardship | reconciled 2026-12-13 with `DEP-CUT-002` and the retired polish ledger | Preserve completed Cuttlefish defects/TODOs and their closure evidence. |
 | `docs/DECISION_LOG.md` | decisions | current | maintainers | reconciled 2026-07-20 (added DEC-20260720-002 v0.1.0 versioning reset) | Add accepted/superseded decisions as they land. |
 | `docs/DOC_MAINTENANCE.md` | docs maintenance contract | current | `AGENTS.md` docs rules | created 2026-06-25 | Follow before releases. |
-| `docs/STRUCTURE_COMPLIANCE.md` | historical structure review | historical August 16 snapshot | August 16 review; `AGENTS.md` governs current work | classified 2026-11-01: preserves the August 12/16 tool observations without asserting current posture; retired-tool prerequisites and tracked local artifacts have since been removed | Retain as dated evidence; use current source and relevant checks for new work without requiring Giles. |
 | `docs/UPSTREAM_DIFF_BASELINE.md` | upstream diff report | current | git diff against configured upstream baseline | created 2026-06-25 | Refresh after upstream syncs or public release cuts. |
 | `docs/LOG_ARCHIVE.md` | log archive index | current | repo local-log convention | reconciled 2026-07-20 | Index local raw paths and Cuttlefish audit artifacts. |
 | `docs/feature_inventory.md` | feature/API inventory | current | documentation rules | reconciled 2026-08-12 with authentication bootstrap, email trust, lifecycle, cron timeout, and repaired UI/CLI behavior | Keep current with public surfaces. |
@@ -45,10 +44,9 @@
 | `docs/management-decisions.md` | operator guide | current | source/tests | created 2026-12-12 | Update when assessment providers or policy change. |
 | `docs/a2a-federation.md` | operator guide | current | source/tests | updated 2026-12-12 | Keep aligned with the A2A adapter and its limits. |
 | `docs/orchestration/README.md` | orchestration design/ops | current | source/tests | inspected 2026-06-25 | Keep aligned with orchestration routes/CLI. |
-| `docs/plans/` | historical plans | historical | maintainers | root plan docs moved here 2026-06-26 | Preserve; do not treat as current truth. |
 | `docs/plans/2026-07-10-fleetview-ux-implementation-plan.md` | FleetView UX/UI roadmap | current implementation reference | Giles ledgers 0011–0017 | phases 0–6 landed 2026-07-10 | Retain as the reference roadmap; phase-ledger entries record scoped implementation and residual backlog. |
-| `docs/superpowers/` | historical specs/plans | historical | maintainers | inventory scan 2026-06-26 | Preserve only when useful; obsolete onboarding demo workflow docs were removed during Cuttlefish cleanup. |
 | `docs/audits/` | raw audit details | local-only | `AGENTS.md` audit retention | present on disk, ignored | Do not publish raw details unless explicitly selected. |
 | `docs/logs/` | raw session logs | local-only | `AGENTS.md` session retention | present on disk, ignored | Do not publish raw details unless explicitly selected. |
 | `.github/CONTRIBUTING.md` | contributor guide | current after patch | maintainers | updated 2026-06-25 | Keep Vite/gateway workflow accurate. |
 | `packages/cuttlefish/README.md` | npm package README | current | package maintainers | reconciled 2026-12-13 with the twelve-engine list | Keep synchronized with root README where useful. |
+| `docs/archive/` | historical records, indexed by `LEDGER.md` | historical | maintainers | archived 2026-12-22 | Open only for provenance; do not treat as current truth. |

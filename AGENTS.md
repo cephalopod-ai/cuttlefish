@@ -96,6 +96,9 @@ monorepo**. It declares `family: application`, `repo_type: service`,
   new non-routing behavior belongs in focused domain modules.
 ## Documentation Rules
 
+- `docs/archive/` holds historical records only. Exclude it from routine scans;
+  read `docs/archive/LEDGER.md` first and open a named entry only for provenance.
+
 - `README.md` and `docs/INDEX.md` are the orientation surfaces. Keep
   `docs/INDEX.md` aligned with new or renamed operator-facing docs and with the
   current month's log/audit summaries.

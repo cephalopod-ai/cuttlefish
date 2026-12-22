@@ -533,7 +533,7 @@ release of `cuttlefish-cli`.
 
 > Defect repairs surfaced by an `audit-playtest-app` exploratory playtest of the
 > theme system introduced in the `signal-*`/`reef-*` theme commits. See
-> `docs/cloud-audit/PLAYTEST-THEME-2026-07-01.md`.
+> `docs/archive/cloud-audit/PLAYTEST-THEME-2026-07-01.md`.
 
 ### Bug Fixes
 - **The Command Center dashboard no longer crashes the entire app when its
@@ -850,7 +850,7 @@ release of `cuttlefish-cli`.
 ## [0.17.0] - 2026-05-31
 
 ### ✨ Features
-- **Clickable file paths → in-app file viewer.** File paths mentioned in chat messages (e.g. `docs/superpowers/specs/2026-05-31-platform-support-design.md`) are now auto-detected and rendered as links - including the common case where agents wrap them in backticks. Clicking opens the file as a new **in-app tab** (the same VS Code-style tab bar as chats, labelled with the basename), rendering markdown via `react-markdown` + `remark-gfm` and code with Prism syntax highlighting. Lets you read any referenced artifact without leaving the dashboard - ideal over Tailscale where the file isn't directly reachable.
+- **Clickable file paths → in-app file viewer.** File paths mentioned in chat messages (e.g. `docs/archive/superpowers/specs/2026-05-31-platform-support-design.md`) are now auto-detected and rendered as links - including the common case where agents wrap them in backticks. Clicking opens the file as a new **in-app tab** (the same VS Code-style tab bar as chats, labelled with the basename), rendering markdown via `react-markdown` + `remark-gfm` and code with Prism syntax highlighting. Lets you read any referenced artifact without leaving the dashboard - ideal over Tailscale where the file isn't directly reachable.
 - **Standalone `/file?path=` route** - the same viewer as a full page, for opening files in a real browser tab (a subtle ⧉ button inside the in-app viewer pops it out) and for direct/remote access.
 - **File-read endpoint** `GET /api/files/read?path=` - reads any file on disk (single-user/Tailscale threat model, no allowlist) with a 5 MB size cap and binary detection. Relative paths resolve `~/.cuttlefish` first, then `~/Projects`, then gateway cwd, then literal; absolute/`~` paths used verbatim.
 - **Mobile back button** in the embedded viewer that returns to the chat the link was opened from; sticky frosted control chips (back + pop-out) that stay reachable while scrolling.

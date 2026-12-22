@@ -7,7 +7,7 @@ based on `main` @ `15d79f1`). ~90k LOC across `packages/cuttlefish` and
 **Method:** The eight `agent-skills/10_audit/audit-security-*` lenses, run as
 parallel read-only subagents and synthesized/verified here. This pass
 **completes the security-lens work that
-[`AUDIT-SWEEP-2026-07-01.md`](./AUDIT-SWEEP-2026-07-01.md) explicitly listed as
+[`AUDIT-SWEEP-2026-07-01.md`](AUDIT-SWEEP-2026-07-01.md) explicitly listed as
 not-completed** (all eight `audit-security-*` lenses were rate-limited that pass;
 re-running them was its #1 recommended next step).
 **Posture:** Read-only audit. No code was changed. This document is the
@@ -32,7 +32,7 @@ triggers, no committed secrets.
 
 However, this pass found **one systemic (Critical) issue and a cluster of
 High-severity issues** that were **not** in the tracked register
-([`SECURITY-FINDINGS-2026-06-30.md`](./SECURITY-FINDINGS-2026-06-30.md), which was
+([`SECURITY-FINDINGS-2026-06-30.md`](SECURITY-FINDINGS-2026-06-30.md), which was
 a narrow `HEAD~5..HEAD` diff and explicitly reported "no path traversal issues").
 
 The unifying theme: **Cuttlefish's advertised safety model — human approval

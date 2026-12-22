@@ -44,7 +44,7 @@ The largest deviations from the Jinn baseline follow the fork's stated motivatio
 | Connectors | `packages/cuttlefish/src/connectors/**` | Removes upstream Discord and Telegram connectors in favor of Slack, WhatsApp, and a generic notifications connector with validated references. |
 | Optional vector store | `packages/cuttlefish/src/shared/qdrant.ts`, `docs/QDRANT_SETUP.md` | Adds optional Qdrant vector-database client support with setup documentation. |
 | Tests | `packages/cuttlefish/src/**/__tests__/**`, `packages/web/src/**/__tests__/**`, `e2e/` | Broad coverage for the run ledger, artifact lineage, policy, knowledge, orchestration, gateway routes/files/auth, registry/archives/approvals, email, engines, and web pages. |
-| Documentation | `docs/INDEX.md`, `docs/ARCHITECTURE.md`, `docs/orchestration/README.md`, `docs/cloud-audit/`, `docs/feature_inventory.md`, `docs/script-surface-map.md` | Adds a documentation index, orchestration manual, pre-fork cloud-audit baseline, feature inventory, script-surface safety map, and dated audit/repair campaign records. |
+| Documentation | `docs/INDEX.md`, `docs/ARCHITECTURE.md`, `docs/orchestration/README.md`, `docs/archive/cloud-audit/`, `docs/feature_inventory.md`, `docs/script-surface-map.md` | Adds a documentation index, orchestration manual, pre-fork cloud-audit baseline, feature inventory, script-surface safety map, and dated audit/repair campaign records. |
 
 ## Notable Behavioral Changes
 
@@ -66,7 +66,7 @@ The largest deviations from the Jinn baseline follow the fork's stated motivatio
 
 ## Public Repo Caveats
 
-- Some retained planning documents under `docs/plans/` and `docs/superpowers/` are historical and may describe earlier architecture assumptions. Current behavior should be taken from `README.md`, `docs/INDEX.md`, `docs/USER_MANUAL.md`, `docs/ARCHITECTURE.md`, `docs/SPECIFICATION.md`, and source/tests.
+- Some retained planning documents under `docs/plans/` and `docs/archive/superpowers/` are historical and may describe earlier architecture assumptions. Current behavior should be taken from `README.md`, `docs/INDEX.md`, `docs/USER_MANUAL.md`, `docs/ARCHITECTURE.md`, `docs/SPECIFICATION.md`, and source/tests.
 - Local-only artifacts such as generated `.giles/` output (other than the force-tracked `feature-ledger/`), `docs/audits/`, `docs/logs/`, top-level `logs/`, `governance/logs/`, and `state/` remain intentionally ignored by the repo contract.
 - The runtime databases (`run-ledger.db`, `artifact-lineage.db`, session registry) are created under the user's Cuttlefish home at runtime; only their schemas and stores are in the repo.
 - This report is a documentation summary of the committed diff against the recorded fork-point commit. For exact path-level review, run the commands in the snapshot section.
