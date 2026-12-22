@@ -494,7 +494,10 @@ describe("runOrchestrationTask", () => {
     restricted.name = "codex";
     const pty = new RecordingEngine({ readOnly: false });
     pty.name = "codex";
-    const context = makeContext(runtime, engine);
+    // The launch check needs a binary that exists; CI has no codex CLI installed.
+    const gateway = cuttlefishConfig();
+    gateway.engines.codex = { ...gateway.engines.codex, bin: process.execPath };
+    const context = makeContext(runtime, engine, gateway);
     context.ptyViewEngines = { codex: pty } as unknown as ApiContext["ptyViewEngines"];
     context.sessionManager.getEngine = name => name === "codex" ? restricted : engine;
     try {
@@ -502,7 +505,7 @@ describe("runOrchestrationTask", () => {
         taskId: "capability", coordinatorId: "review", template: "withReview", mode: "single_worker_with_review",
         prompt: "Review restricted adapter", cwd: tmpHome,
       } });
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(result.ok).toBe(true);
       expect(pty.run).not.toHaveBeenCalled();
       expect(restricted.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ restrictToJudgeOnly: true }));
     } finally { runtime.close(); }
