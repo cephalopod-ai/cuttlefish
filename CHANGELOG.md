@@ -7,6 +7,8 @@
 - Added the optional Meta Muse Code subscription engine with MSP streaming, exact
   native resume, employee dispatch, and account allowance reporting when Muse
   supplies it. Dispatch requires a verified subscription and native sandbox.
+- Fresh setups also list GPT-6.1 Sol, GPT-6 Sol and Grok 4.7. Defaults are
+  unchanged, and existing configs are not rewritten.
 
 ### Fixed
 - **Tool-call policy covers large calls.** The gateway refused hook payloads over
