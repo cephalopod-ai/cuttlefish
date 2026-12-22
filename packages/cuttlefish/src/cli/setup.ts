@@ -326,10 +326,13 @@ models:
     effortMechanism: codex-config
     models:
       - { id: gpt-6-astra, label: "GPT-6 Astra", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max, ultra], contextWindow: 272000 }
+      - { id: gpt-6.1-sol, label: "GPT-6.1 Sol", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max, ultra], contextWindow: 500000 }
+      - { id: gpt-6-sol, label: "GPT-6 Sol", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max, ultra], contextWindow: 272000 }
   grok:
     default: grok-4.6
     effortMechanism: grok-flag
     models:
+      - { id: grok-4.7, label: "Grok 4.7", supportsEffort: true, effortLevels: [low, medium, high, xhigh] }
       - { id: grok-4.6, label: "Grok 4.6", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max] }
       - { id: grok-4.5, label: "Grok 4.5", supportsEffort: true, effortLevels: [low, medium, high, xhigh, max] }
   ollama:
