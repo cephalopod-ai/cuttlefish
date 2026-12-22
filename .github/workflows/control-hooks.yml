@@ -1,0 +1,38 @@
+name: Compare shared model catalog
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 8 * * 1'
+
+# Off until CONTROL_HOOKS_REF names a reviewed control-hooks revision. The
+# producer is private, so CONTROL_HOOKS_READ_TOKEN needs read access to it.
+# Only its catalog data is fetched; none of its code runs here.
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: ${{ vars.CONTROL_HOOKS_REF != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: e3742526/control-hooks
+          ref: ${{ vars.CONTROL_HOOKS_REF }}
+          token: ${{ secrets.CONTROL_HOOKS_READ_TOKEN || github.token }}
+          path: .control-hooks
+          sparse-checkout: catalog
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Compare a fresh setup with the catalog
+        env:
+          CONTROL_HOOKS_CATALOG: ${{ github.workspace }}/.control-hooks/catalog/models.source.json
+        run: pnpm --filter cuttlefish-cli exec vitest run src/shared/__tests__/shared-catalog-compare.test.ts
