@@ -13,7 +13,7 @@ const TEMPLATE = join(PKG, "template");
 const SETUP = join(PKG, "src", "cli", "setup.ts");
 
 describe("fresh-install: talk seeding + config guidance", () => {
-  it("seeds Astra as the Codex default while retaining selectable GPT-5.6 models", () => {
+  it("seeds Astra as the only Codex model; no GPT before 6", () => {
     const source = readFileSync(SETUP, "utf-8");
     const raw = source.match(/const DEFAULT_CONFIG = `([\s\S]*?)`;/)?.[1];
     expect(raw).toBeDefined();
@@ -21,9 +21,7 @@ describe("fresh-install: talk seeding + config guidance", () => {
     expect(CODEX_DEFAULT_MODEL).toBe("gpt-6-astra");
     expect(config.engines.codex.model).toBe(CODEX_DEFAULT_MODEL);
     expect(config.models?.codex.default).toBe(CODEX_DEFAULT_MODEL);
-    expect(config.models?.codex.models.slice(0, 4).map((m) => m.id)).toEqual([
-      "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-    ]);
+    expect(config.models?.codex.models.map((m) => m.id)).toEqual(["gpt-6-astra"]);
     expect(config.models?.codex.models[0]).toMatchObject({
       contextWindow: 272000,
       effortLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -43,30 +41,32 @@ describe("fresh-install: talk seeding + config guidance", () => {
     expect(readFileSync(SETUP, "utf-8")).toMatch(/#\s*mcp:/);
   });
 
-  it("seeds the default gpt-5.6-sol Codex contextWindow at 1,000,000 tokens", () => {
-    expect(readFileSync(SETUP, "utf-8")).toMatch(
-      /id: gpt-5\.6-sol, label: "GPT-5\.6 Sol".*contextWindow: 1000000/,
-    );
+  it("seeds no retired model: GPT before 6, Claude before 5.2, Gemini outside the 4 family", () => {
+    const config = load(readFileSync(SETUP, "utf-8").match(/const DEFAULT_CONFIG = `([\s\S]*?)`;/)![1]) as CuttlefishConfig;
+    const retired = /^(gpt-[0-5]|o[134]-|claude-(3|4|opus-5$|sonnet-5$|fable-5($|-1)|haiku-4)|gemini-[123])/;
+    const ids = Object.values(config.models ?? {}).flatMap((entry) => entry.models.map((m) => m.id));
+    expect(ids.filter((id) => retired.test(id))).toEqual([]);
+    expect(Object.values(config.engines).map((e) => (e as { model?: string }).model).filter((m) => m && retired.test(m))).toEqual([]);
   });
 
-  it("seeds the COO on Fable 5.1 Medium with Opus 5 Max as its fallback", () => {
+  it("seeds the COO on Fable 5.2 Medium with Opus 5.5 Max as its fallback", () => {
     const setup = readFileSync(SETUP, "utf-8");
-    expect(setup).toMatch(/claude:\s+bin: claude\s+model: claude-fable-5-1\s+effortLevel: medium/s);
-    expect(setup).toMatch(/claude:\s+default: claude-fable-5-1/s);
-    expect(setup).toMatch(/id: claude-opus-5, label: "Opus 5".*effortLevels: \[low, medium, high, xhigh, max\]/);
+    expect(setup).toMatch(/claude:\s+bin: claude\s+model: claude-fable-5-2\s+effortLevel: medium/s);
+    expect(setup).toMatch(/claude:\s+default: claude-fable-5-2/s);
+    expect(setup).toMatch(/id: claude-opus-5-5, label: "Opus 5\.5".*effortLevels: \[low, medium, high, xhigh, max\]/);
     // The alias row is advertised as the latest Opus, so its effort ladder must
     // match the pinned row — `resolveModelAlias` preserves the literal `opus`
     // against this registry, and effort validation then reads THIS row.
     expect(setup).toMatch(/id: opus, label: "Opus \(latest alias\)".*effortLevels: \[low, medium, high, xhigh, max\]/);
-    expect(setup).toMatch(/globalChain:\s+- \{ engine: claude, model: claude-opus-5, effortLevel: max/s);
+    expect(setup).toMatch(/globalChain:\s+- \{ engine: claude, model: claude-opus-5-5, effortLevel: max/s);
   });
 
-  it("seeds Opus 5.5 and the full `claude --effort` ladder on every current non-Haiku row", () => {
+  it("seeds Fable 5.2, Opus 5.5, Sonnet 5.5 and the full `claude --effort` ladder on every current non-Haiku row", () => {
     const setup = readFileSync(SETUP, "utf-8");
     for (const [id, label] of [
-      ["claude-fable-5-1", "Fable 5\\.1"],
+      ["claude-fable-5-2", "Fable 5\\.2"],
       ["claude-opus-5-5", "Opus 5\\.5"],
-      ["claude-sonnet-5", "Sonnet 5"],
+      ["claude-sonnet-5-5", "Sonnet 5\\.5"],
     ]) {
       expect(setup).toMatch(new RegExp(`id: ${id}, label: "${label}".*effortLevels: \\[low, medium, high, xhigh, max\\], contextWindow: 1000000`));
     }
@@ -77,9 +77,9 @@ describe("fresh-install: talk seeding + config guidance", () => {
     for (const engine of ["claude", "codex", "antigravity", "grok", "pi", "kiro", "hermes", "ollama", "kilo", "aider", "vibe"]) {
       expect(setup).toMatch(new RegExp(`\\n  ${engine}:`));
     }
-    expect(setup).toMatch(/antigravity:\s+bin: agy\s+model: gemini-3\.8-flash-medium/s);
-    expect(setup).toMatch(/id: gemini-3\.8-flash-high, label: "Gemini 3\.8 Flash \(High\)"/);
-    expect(setup).not.toMatch(/Gemini 3\.5 Flash/);
+    expect(setup).toMatch(/antigravity:\s+bin: agy\s+model: gemini-4-neon-medium/s);
+    expect(setup).toMatch(/id: gemini-4-neon-high, label: "Gemini 4 Neon \(High\)"/);
+    expect(setup).not.toMatch(/gemini-3/);
   });
 
   it("guides engine authentication after the version probe", () => {

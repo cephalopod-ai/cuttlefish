@@ -31,7 +31,7 @@ export function parseHermesModels(result: Record<string, unknown>): HermesModelD
 
 /** Static last-resort catalog (only used when live discovery yields nothing). */
 export function knownHermesModels(pinned?: string): HermesModelDiscovery {
-  const ids = ["openai-codex:gpt-5.5", "openai-codex:gpt-5.4"];
+  const ids = ["openai-codex:gpt-6-astra"];
   if (pinned && !ids.includes(pinned)) ids.unshift(pinned);
   return { defaultModel: pinned || ids[0], models: ids.map((id) => hermesModelInfo(id, id.includes(":") ? id.split(":")[1] : id)) };
 }

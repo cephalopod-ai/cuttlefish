@@ -42,7 +42,7 @@ describe("execution authority across real isolated gateway processes", () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "authority-gateway-")); let gateway = start(home);
     try {
       const ready = await gateway.ready;
-      const session = await request(ready.port!, "/api/sessions", { engine: "codex", model: "gpt-5.5", prompt: "CUT-EA-HOLD: authorized inert attempt with deliberately unknown completion" });
+      const session = await request(ready.port!, "/api/sessions", { engine: "codex", model: "gpt-6-astra", prompt: "CUT-EA-HOLD: authorized inert attempt with deliberately unknown completion" });
       await gateway.wait((r) => r.event === "inert:dispatch" && r.payload?.sessionId === session.id);
       const before = await gateway.inspect(session.id); expect(before.effects).toHaveLength(1); expect(before.queue.some((q: any) => q.status === "running")).toBe(true);
       await stop(gateway.child); gateway = start(home); const restarted = await gateway.ready;
@@ -58,7 +58,7 @@ describe("execution authority across real isolated gateway processes", () => {
     try {
       const first = await gateway.ready; const port = first.port!;
       expect(first.paths.CUTTLEFISH_HOME).toBe(home); expect(first.personalHome).toBe(path.join(home, "personal"));
-      const session = await request(port, "/api/sessions", { engine: "codex", model: "gpt-5.5", prompt: "Prepare the authorized task." });
+      const session = await request(port, "/api/sessions", { engine: "codex", model: "gpt-6-astra", prompt: "Prepare the authorized task." });
       await gateway.wait((r) => r.event === "session:completed" && r.payload?.sessionId === session.id);
       await request(port, `/api/sessions/${session.id}/queue/pause`, {});
       await request(port, `/api/sessions/${session.id}/message`, { message: "/delegate-authority approve,decide\nReview the quoted old approval; preserve it as historical evidence." });
@@ -70,7 +70,7 @@ describe("execution authority across real isolated gateway processes", () => {
       const recovered = await gateway.inspect(session.id);
       expect(recovered.messages.some((m: any) => m.content.includes("historical evidence"))).toBe(true);
       expect(recovered.session.transportMeta.operatorDelegation.id).toBe(before.session.transportMeta.operatorDelegation.id);
-      await request(restarted.port!, `/api/sessions/${session.id}`, { model: "gpt-5.6-luna" }, "PATCH");
+      await request(restarted.port!, `/api/sessions/${session.id}`, { model: "gpt-6.1-sol" }, "PATCH");
       await request(restarted.port!, `/api/sessions/${session.id}/queue/resume`, {});
       await gateway.wait((r) => r.event === "session:updated" && r.payload?.code === "execution_authority_denied");
       const denied = await gateway.inspect(session.id);

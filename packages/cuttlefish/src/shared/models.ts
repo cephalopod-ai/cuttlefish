@@ -99,7 +99,7 @@ const SYNTH_DEFAULTS: Record<EngineName, { supportsEffort: boolean; effortLevels
   // provider/id form keeps it well-typed for the engine's split.
   pi: { supportsEffort: false, effortLevels: [], fallbackModel: "ollama/gemma4:12b" },
   kiro: { supportsEffort: true, effortLevels: ["low", "medium", "high"], fallbackModel: "auto" },
-  hermes: { supportsEffort: false, effortLevels: HERMES_EFFORT_LEVELS, fallbackModel: "openai-codex:gpt-5.5" },
+  hermes: { supportsEffort: false, effortLevels: HERMES_EFFORT_LEVELS, fallbackModel: "openai-codex:gpt-6-astra" },
   ollama: { supportsEffort: false, effortLevels: [], fallbackModel: "gemma4:26b" },
   kilo: { supportsEffort: false, effortLevels: [], fallbackModel: "default" },
   // Aider auto-detects its model from whichever API key is in env; "default" is a

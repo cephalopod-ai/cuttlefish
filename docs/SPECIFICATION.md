@@ -117,7 +117,7 @@ operator dashboards.
 - `pnpm lint`
 - `pnpm typecheck`
 - `pnpm test`
-- `giles repo-check <repo-root> --format pretty` when Giles is available
+- Verify the local manifest and instruction files using the repository check in `.github/workflows/governance.yml`.
 - `pnpm build` before release or CI validation
 - `pnpm test:e2e` when changing browser flows or navigation behavior
 
@@ -131,7 +131,7 @@ operator dashboards.
 ## Open Specification Questions
 
 - Should public tooling directories `.claude/` and `.agents/` remain tracked? `.fissure/` is local-only tooling and is ignored.
-- Should the repo adopt Giles default tracked summaries under `docs/logs/session/`, or keep the current repo-local tracked-summary paths?
+- Should the repo adopt monthly tracked summaries under `docs/logs/session/`, or keep the current repo-local tracked-summary paths?
 
 ## Version History
 

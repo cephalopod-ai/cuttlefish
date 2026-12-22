@@ -518,7 +518,7 @@ function buildConfigContext(config: CuttlefishConfig, gatewayUrl: string, sessio
     lines.push(`- Codex model: ${config.engines.codex.model}`);
   }
   if (config.engines.antigravity) {
-    lines.push(`- Antigravity model: ${config.engines.antigravity.model ?? "gemini-3.8-flash-medium"}`);
+    lines.push(`- Antigravity model: ${config.engines.antigravity.model ?? "gemini-4-neon-medium"}`);
   }
   if (config.engines.grok) {
     lines.push(`- Grok model: ${describeGrokModelForOperator(config.engines.grok.model)}`);

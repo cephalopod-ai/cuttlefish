@@ -39,24 +39,21 @@ describe("operator delegation directives", () => {
 
     for (const [engine, model] of [
       ["codex", "gpt-6-astra"],
-      ["codex", "gpt-5.5"],
-      ["codex", "gpt-5.6-sol"],
-      ["claude", "claude-opus-5"],
-      ["claude", "claude-opus-4-8"],
+      ["claude", "claude-opus-5-5"],
       ["claude", "opus"],
-      ["claude", "claude-fable-5"],
-      ["claude", "claude-fable-5-1"],
+      ["claude", "claude-fable-5-2"],
     ]) expect(isHumanDelegationModelAllowed(engine, model)).toBe(true);
 
     for (const [engine, model] of [
-      ["codex", "gpt-5.4"],
-      ["codex", "gpt-5.6"],
-      ["codex", "gpt-5.6-terra"],
-      ["codex", "gpt-5.6-luna"],
+      ["codex", "gpt-6.1-sol"],
+      ["codex", "gpt-5.5"],
+      ["codex", "gpt-5.6-sol"],
+      ["claude", "claude-opus-5"],
+      ["claude", "claude-fable-5-1"],
       ["claude", "gpt-6-astra"],
       ["claude", "sonnet"],
       ["claude", "claude-opus-4-7"],
-      ["openai-codex", "gpt-5.5"],
+      ["openai-codex", "gpt-6-astra"],
       ["muse", "gpt-6-astra"],
       ["clef", "@cf/cloudflare/clef-2"],
     ]) expect(isHumanDelegationModelAllowed(engine, model)).toBe(false);
@@ -66,7 +63,7 @@ describe("operator delegation directives", () => {
     const prompt = "/delegate-authority decide\nChoose the rollout window.";
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-20T12:00:00.000Z"));
-    const owner = { id: "delegate", engine: "codex", model: "gpt-5.5", employee: null, executionBoundary: { version: 1, origin: "operator", requirement: "standard", generation: "generation", parentGeneration: null, cancelled: false } } as any;
+    const owner = { id: "delegate", engine: "codex", model: "gpt-6-astra", employee: null, executionBoundary: { version: 1, origin: "operator", requirement: "standard", generation: "generation", parentGeneration: null, cancelled: false } } as any;
     const grant = buildOperatorDelegationGrant({
       session: owner,
       prompt,

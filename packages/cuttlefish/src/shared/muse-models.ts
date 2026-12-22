@@ -15,8 +15,40 @@ export function knownMuseModels(): ModelInfo[] {
   return [
     model(MUSE_DEFAULT_MODEL, "Muse Spark 1.3 (fallback)"),
     model("muse-wonder-1.0", "Muse Wonder 1.0 (fallback)"),
-    model("muse-spark-1.2", "Muse Spark 1.2 (fallback)"),
   ];
+}
+
+const MUSE_VERSIONED_ID = /^muse-([a-z]+)-(\d+(?:\.\d+)*)(-.+)?$/;
+
+function compareVersions(a: string, b: string): number {
+  const left = a.split(".").map(Number);
+  const right = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/**
+ * Keep only the newest version of each Muse family (`muse-spark-1.3` hides
+ * `muse-spark-1.0`). Variants such as `-high` are grouped with their own family
+ * and suffix, so a suffixed id never hides the plain one. Ids that do not follow
+ * the `muse-<family>-<version>` shape are kept as they are.
+ */
+export function latestMuseModels<T extends { id: string }>(models: T[]): T[] {
+  const newest = new Map<string, string>();
+  for (const { id } of models) {
+    const match = MUSE_VERSIONED_ID.exec(id);
+    if (!match) continue;
+    const key = `${match[1]}${match[3] ?? ""}`;
+    const best = newest.get(key);
+    if (best === undefined || compareVersions(match[2], best) > 0) newest.set(key, match[2]);
+  }
+  return models.filter(({ id }) => {
+    const match = MUSE_VERSIONED_ID.exec(id);
+    return !match || newest.get(`${match[1]}${match[3] ?? ""}`) === match[2];
+  });
 }
 
 export async function discoverMuseModels(bin?: string): Promise<{ defaultModel?: string; models: ModelInfo[] }> {
@@ -48,7 +80,9 @@ export async function discoverMuseModels(bin?: string): Promise<{ defaultModel?:
       const fallback = new Map(knownMuseModels().map((entry) => [entry.id, entry.label.replace(" (fallback)", "")]));
       for (const id of await host.modelIds()) models.push(model(id, fallback.get(id) ?? id));
     }
-    return { defaultModel, models };
+    const latest = latestMuseModels(models);
+    if (defaultModel && !latest.some((entry) => entry.id === defaultModel)) defaultModel = latest[0]?.id;
+    return { defaultModel, models: latest };
   } finally {
     await host.close(host.alive);
   }

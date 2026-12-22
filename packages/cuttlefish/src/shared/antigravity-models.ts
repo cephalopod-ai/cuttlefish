@@ -2,22 +2,24 @@ import { logger } from "./logger.js";
 import type { ModelInfo } from "./types.js";
 import { killChildTree, spawnCompat } from "./windows-exec.js";
 
-export const ANTIGRAVITY_DEFAULT_MODEL = "gemini-3.8-flash-medium";
+export const ANTIGRAVITY_DEFAULT_MODEL = "gemini-4-neon-medium";
 
 const ANTIGRAVITY_MODEL_LABELS: Record<string, string> = {
-  "gemini-3.8-flash-high": "Gemini 3.8 Flash (High)",
-  "gemini-3.8-flash-medium": "Gemini 3.8 Flash (Medium)",
-  "gemini-3.8-flash-low": "Gemini 3.8 Flash (Low)",
-  "gemini-3.7-flash-high": "Gemini 3.7 Flash (High)",
-  "gemini-3.7-flash-medium": "Gemini 3.7 Flash (Medium)",
-  "gemini-3.7-flash-low": "Gemini 3.7 Flash (Low)",
-  "gemini-3.6-flash-high": "Gemini 3.6 Flash (High)",
-  "gemini-3.6-flash-medium": "Gemini 3.6 Flash (Medium)",
-  "gemini-3.6-flash-low": "Gemini 3.6 Flash (Low)",
-  "gemini-3.1-pro-high": "Gemini 3.1 Pro (High)",
-  "gemini-3.1-pro-low": "Gemini 3.1 Pro (Low)",
-  "claude-sonnet-4-6": "Claude Sonnet 4.6 (Thinking)",
-  "claude-opus-4-6-thinking": "Claude Opus 4.6 (Thinking)",
+  "gemini-4-neon-xhigh": "Gemini 4 Neon (XHigh)",
+  "gemini-4-neon-high": "Gemini 4 Neon (High)",
+  "gemini-4-neon-medium": "Gemini 4 Neon (Medium)",
+  "gemini-4-neon-low": "Gemini 4 Neon (Low)",
+  "gemini-helium-xhigh": "Gemini Helium (XHigh)",
+  "gemini-helium-high": "Gemini Helium (High)",
+  "gemini-helium-medium": "Gemini Helium (Medium)",
+  "gemini-helium-low": "Gemini Helium (Low)",
+  "gemini-4-hydrogen-xhigh": "Gemini 4 Hydrogen (XHigh)",
+  "gemini-4-hydrogen-high": "Gemini 4 Hydrogen (High)",
+  "gemini-4-hydrogen-medium": "Gemini 4 Hydrogen (Medium)",
+  "gemini-4-hydrogen-low": "Gemini 4 Hydrogen (Low)",
+  "gemini-4-carbon-high": "Gemini 4 Carbon (High)",
+  "gemini-4-carbon-medium": "Gemini 4 Carbon (Medium)",
+  "gemini-4-carbon-low": "Gemini 4 Carbon (Low)",
   "gpt-oss-120b-medium": "GPT-OSS 120B (Medium)",
 };
 

@@ -62,10 +62,10 @@ const FEATURES = [
 /** Plain-language eyebrow labels shown only when the default engine is Claude
  *  and all three known model IDs are present in the registry. */
 const CLAUDE_EYEBROW: Record<string, string> = {
-  "claude-opus-5":     "Smartest",
+  "claude-opus-5-5":   "Smartest",
   opus:                "Smartest",
-  "claude-sonnet-5":   "Balanced",
-  "claude-haiku-4-5":  "Fastest",
+  "claude-sonnet-5-5": "Balanced",
+  "claude-haiku-5-5":  "Fastest",
 }
 
 /** Friendly display names for known engine keys. Falls back to capitalising. */
@@ -618,7 +618,7 @@ export function OnboardingWizard({ forceOpen, onClose }: OnboardingWizardProps) 
                     if (models.length === 0) return null
                     const useEyebrow =
                       engineChoice.engine === "claude" &&
-                      ["opus", "claude-sonnet-5", "claude-haiku-4-5"].every(
+                      ["opus", "claude-sonnet-5-5", "claude-haiku-5-5"].every(
                         id => models.some(m => m.id === id)
                       )
                     return (

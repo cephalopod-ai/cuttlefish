@@ -170,7 +170,7 @@ An explicit `engines.<name>.bin` path must point to an executable that can start
 | **vibe** | Mistral AI Vibe CLI - open-source, ACP-native | see [Mistral AI](https://mistral.ai), then run `vibe --setup` to authenticate | Chat (ACP streaming) | - |
 | **muse** | Meta Muse Code - subscription-backed, pinned to CLI 1.4.25 | see the [Muse guide](docs/engines-muse.md), then run `muse login` | Chat (MSP streaming, text turns) | per model |
 
-The picker shows real model names out of the box (Opus 5, GPT-6 Astra, Gemini 3.x…). Those labels live in your `config.yaml`, so a fresh install looks polished day one - while Grok, Pi, and Hermes report their model lists live at session start, and Aider surfaces the models for whichever provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) are present in the gateway env.
+The picker shows real model names out of the box (Opus 5.5, GPT-6 Astra, Gemini 4…). Those labels live in your `config.yaml`, so a fresh install looks polished day one - while Grok, Pi, and Hermes report their model lists live at session start, and Aider surfaces the models for whichever provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) are present in the gateway env.
 
 New installs use GPT-6 Astra as the Codex default. Existing homes keep explicit
 model selections: to adopt Astra, set `engines.codex.model` and
@@ -181,7 +181,7 @@ selectable. Astra must be available to the signed-in Codex account; see the
 [OpenAI model documentation](https://learn.chatgpt.com/docs/models).
 
 New installs also list Claude Opus 5.5 (`claude-opus-5-5`) and offer the full
-`claude --effort` range (`low` to `max`) on Fable 5.1, Opus 5.5, Sonnet 5 and Sonnet 5.5.
+`claude --effort` range (`low` to `max`) on Fable 5.2, Opus 5.5 and Sonnet 5.5.
 Claude has no live model discovery, so existing homes keep their `models.claude`
 catalog: to use Opus 5.5 there, add its row from a fresh `cuttlefish setup`
 template, and add `xhigh`/`max` to the other rows' `effortLevels` to expose them
@@ -305,14 +305,14 @@ engines:
   default: claude        # claude | codex | grok | antigravity | pi | hermes | kiro | ollama | kilo | aider | vibe | muse
   claude:
     bin: claude          # binary on your PATH (override to point elsewhere)
-    model: claude-fable-5-1
+    model: claude-fable-5-2
     effortLevel: medium
   codex:
     bin: codex
     model: gpt-6-astra
   antigravity:
     bin: agy
-    model: gemini-3.8-flash-medium
+    model: gemini-4-neon-medium
   ollama:
     bin: ollama
     model: gemma4:26b

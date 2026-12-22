@@ -17,12 +17,17 @@ describe("discoverAiderModels", () => {
     const ids = discoverAiderModels({
       ANTHROPIC_API_KEY: "x",
       OPENAI_API_KEY: "y",
-      GEMINI_API_KEY: "z",
+      DEEPSEEK_API_KEY: "z",
     }).models.map((m) => m.id);
     expect(ids).toContain("sonnet");
-    expect(ids).toContain("gpt-4o");
-    expect(ids).toContain("gemini");
+    expect(ids).toContain("gpt-6-astra");
+    expect(ids).toContain("deepseek");
     expect(ids[0]).toBe("default");
+  });
+
+  it("no longer offers Gemini models, which are outside the supported Gemini 4 family", () => {
+    const ids = discoverAiderModels({ GEMINI_API_KEY: "z" }).models.map((m) => m.id);
+    expect(ids).toEqual(["default"]);
   });
 
   it("ignores blank/whitespace-only keys", () => {

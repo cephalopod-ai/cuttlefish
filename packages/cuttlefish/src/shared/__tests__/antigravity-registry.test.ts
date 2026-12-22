@@ -23,7 +23,7 @@ function config(): CuttlefishConfig {
     engines: {
       default: "antigravity",
       claude: { bin: "claude", model: "opus" },
-      codex: { bin: "codex", model: "gpt-5.6-sol" },
+      codex: { bin: "codex", model: "gpt-6-astra" },
       antigravity: { bin: "agy", model: "Gemini 3.5 Flash (Medium)" },
     },
     models: {
@@ -31,7 +31,7 @@ function config(): CuttlefishConfig {
         default: "Gemini 3.5 Flash (Medium)",
         models: [
           { id: "Gemini 3.5 Flash (Medium)", label: "stale", supportsEffort: false, effortLevels: [] },
-          { id: "gemini-3.8-flash-medium", label: "configured", supportsEffort: false, effortLevels: [], contextWindow: 1_000_000 },
+          { id: "gemini-4-neon-medium", label: "configured", supportsEffort: false, effortLevels: [], contextWindow: 1_000_000 },
         ],
       },
     },
@@ -50,8 +50,8 @@ describe("Antigravity model registry refresh", () => {
   it("replaces stale display-name ids with the canonical ids exposed by the CLI", async () => {
     discoverAntigravityModels.mockResolvedValue({
       models: [
-        { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)", supportsEffort: false, effortLevels: [] },
-        { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)", supportsEffort: false, effortLevels: [] },
+        { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", supportsEffort: false, effortLevels: [] },
+        { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", supportsEffort: false, effortLevels: [] },
       ],
     });
 
@@ -61,8 +61,8 @@ describe("Antigravity model registry refresh", () => {
     await refreshAntigravityModels(cfg);
     const entry = getModelRegistry(cfg).antigravity;
 
-    expect(entry.defaultModel).toBe("gemini-3.8-flash-medium");
-    expect(entry.models.map((model) => model.id)).toEqual(["gemini-3.8-flash-high", "gemini-3.8-flash-medium"]);
+    expect(entry.defaultModel).toBe("gemini-4-neon-medium");
+    expect(entry.models.map((model) => model.id)).toEqual(["gemini-4-neon-high", "gemini-4-neon-medium"]);
     expect(entry.models[1].contextWindow).toBe(1_000_000);
     expect(logger.info).toHaveBeenCalledWith("Antigravity model discovery: 2 model(s)");
   });

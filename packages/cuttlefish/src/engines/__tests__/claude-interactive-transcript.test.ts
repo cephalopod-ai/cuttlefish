@@ -25,7 +25,7 @@ describe("computeInteractiveTurnStats — cumulative totals for the whole transc
     appendAssistantUsage(file, { input_tokens: 1_000_000, output_tokens: 0 });
     appendAssistantUsage(file, { input_tokens: 1_000_000, output_tokens: 0 });
 
-    const stats = computeInteractiveTurnStats(file, "claude-sonnet-5");
+    const stats = computeInteractiveTurnStats(file, "sonnet");
     expect(stats?.cost?.turns).toBe(2);
     expect(stats?.cost?.cost).toBeCloseTo(6, 5); // 2 * ($3/M input tokens)
   });
@@ -64,7 +64,7 @@ describe("computeInteractiveTurnStatsSinceAnchor — per-turn delta, not session
 
     // Turn 1: first usage line lands in the transcript.
     appendAssistantUsage(file, { input_tokens: 1_000_000, output_tokens: 0 });
-    const turn1 = computeInteractiveTurnStatsSinceAnchor(file, "claude-sonnet-5", undefined);
+    const turn1 = computeInteractiveTurnStatsSinceAnchor(file, "sonnet", undefined);
     expect(turn1?.cost).toEqual({ cost: 3, turns: 1 });
     expect(turn1?.cumulative).toEqual({ cost: 3, turns: 1 });
 
@@ -73,13 +73,13 @@ describe("computeInteractiveTurnStatsSinceAnchor — per-turn delta, not session
     // for the whole file — the bug this guards against is reporting that running
     // total as if it were turn 2's own cost.
     appendAssistantUsage(file, { input_tokens: 1_000_000, output_tokens: 0 });
-    const turn2 = computeInteractiveTurnStatsSinceAnchor(file, "claude-sonnet-5", turn1?.cumulative);
+    const turn2 = computeInteractiveTurnStatsSinceAnchor(file, "sonnet", turn1?.cumulative);
     expect(turn2?.cost).toEqual({ cost: 3, turns: 1 }); // delta only, not the cumulative 6/2
     expect(turn2?.cumulative).toEqual({ cost: 6, turns: 2 });
 
     // Turn 3: a bigger turn, anchored off turn 2's cumulative snapshot.
     appendAssistantUsage(file, { input_tokens: 2_000_000, output_tokens: 0 });
-    const turn3 = computeInteractiveTurnStatsSinceAnchor(file, "claude-sonnet-5", turn2?.cumulative);
+    const turn3 = computeInteractiveTurnStatsSinceAnchor(file, "sonnet", turn2?.cumulative);
     expect(turn3?.cost).toEqual({ cost: 6, turns: 1 });
     expect(turn3?.cumulative).toEqual({ cost: 12, turns: 3 });
   });
@@ -90,7 +90,7 @@ describe("computeInteractiveTurnStatsSinceAnchor — per-turn delta, not session
     fs.writeFileSync(file, "");
     appendAssistantUsage(file, { input_tokens: 1_000_000, output_tokens: 1_000_000 });
 
-    const stats = computeInteractiveTurnStatsSinceAnchor(file, "claude-sonnet-5", undefined);
+    const stats = computeInteractiveTurnStatsSinceAnchor(file, "sonnet", undefined);
     expect(stats?.cost).toEqual({ cost: 18, turns: 1 }); // $3 in + $15 out
   });
 
@@ -100,11 +100,24 @@ describe("computeInteractiveTurnStatsSinceAnchor — per-turn delta, not session
     fs.writeFileSync(file, "");
     appendAssistantUsage(file, { input_tokens: 1_000_000, output_tokens: 0 });
 
-    const stats = computeInteractiveTurnStatsSinceAnchor(file, "claude-sonnet-5", { cost: 999, turns: 999 });
+    const stats = computeInteractiveTurnStatsSinceAnchor(file, "sonnet", { cost: 999, turns: 999 });
     expect(stats?.cost).toEqual({ cost: 0, turns: 0 });
   });
 
   it("returns null for a missing transcript file", () => {
-    expect(computeInteractiveTurnStatsSinceAnchor("/nonexistent/path.jsonl", "claude-sonnet-5", undefined)).toBeNull();
+    expect(computeInteractiveTurnStatsSinceAnchor("/nonexistent/path.jsonl", "sonnet", undefined)).toBeNull();
+  });
+
+  it("prices Fable 5.2, Sonnet 5.5 and Haiku 5.5 at their own rates, and retired models at the default", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cuttlefish-stats-current-"));
+    const file = path.join(tmp, "sess.jsonl");
+    fs.writeFileSync(file, "");
+    appendAssistantUsage(file, { input_tokens: 1_000_000, output_tokens: 1_000_000 });
+
+    expect(computeInteractiveTurnStats(file, "claude-fable-5-2")?.cost?.cost).toBeCloseTo(48, 5); // $8 + $40
+    expect(computeInteractiveTurnStats(file, "claude-sonnet-5-5")?.cost?.cost).toBeCloseTo(12, 5); // $2 + $10
+    expect(computeInteractiveTurnStats(file, "claude-haiku-5-5")?.cost?.cost).toBeCloseTo(0.6, 5); // $0.10 + $0.50
+    // A retired id has no row, so the conservative default applies.
+    expect(computeInteractiveTurnStats(file, "claude-opus-4-8")?.cost?.cost).toBeCloseTo(90, 5);
   });
 });
