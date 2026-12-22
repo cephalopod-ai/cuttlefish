@@ -502,7 +502,7 @@ describe("runOrchestrationTask", () => {
         taskId: "capability", coordinatorId: "review", template: "withReview", mode: "single_worker_with_review",
         prompt: "Review restricted adapter", cwd: tmpHome,
       } });
-      expect(result).toMatchObject({ ok: true });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
       expect(pty.run).not.toHaveBeenCalled();
       expect(restricted.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ restrictToJudgeOnly: true }));
     } finally { runtime.close(); }
