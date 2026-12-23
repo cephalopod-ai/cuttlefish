@@ -47,6 +47,7 @@ interface SetupConfig {
 
 function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: CatalogRecord[]) {
   const unknown = new Set<string>();
+  const unrecorded: string[] = [];
   const notSeeded: string[] = [];
   const contextDiffers: string[] = [];
 
@@ -71,6 +72,7 @@ function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: Catal
     for (const m of seeded) {
       const record = find(m.id);
       const route = record?.route_limits?.[adapter]?.context_window;
+      if (record && route == null) unrecorded.push(`${engine}/${record.id}`);
       const shared = route ?? record?.context_window;
       if (m.contextWindow && shared && m.contextWindow !== shared) {
         const basis = route ? "route" : "provider";
@@ -78,7 +80,7 @@ function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: Catal
       }
     }
   }
-  return { unknown: [...unknown], notSeeded, contextDiffers };
+  return { unknown: [...unknown], unrecorded, notSeeded, contextDiffers };
 }
 
 /** Splits the enforced findings into undocumented ones and exceptions nothing needs any more. */
@@ -125,13 +127,14 @@ describe("shared catalog comparison", () => {
     expect(report).toEqual({
       // "big" is a Claude alias only, so the Codex route does not resolve it.
       unknown: ["claude::gone", "codex::big"],
+      unrecorded: ["claude/big-1.0"],
       notSeeded: ["claude::small"],
       contextDiffers: ["claude::big setup=50 provider=100", "codex::capped setup=40 route=30"],
     });
   });
 
   it("fails on undocumented and obsolete differences, not on models left out of setup", () => {
-    const report = { unknown: ["codex::gone"], notSeeded: ["codex::new"], contextDiffers: ["codex::m setup=2 route=1"] };
+    const report = { unrecorded: [], unknown: ["codex::gone"], notSeeded: ["codex::new"], contextDiffers: ["codex::m setup=2 route=1"] };
     expect(enforce(report, { "codex::gone": "why", "codex::fixed": "why" })).toEqual({
       undocumented: ["codex::m setup=2 route=1"],
       obsolete: ["codex::fixed"],
@@ -145,7 +148,13 @@ describe("shared catalog comparison", () => {
     const scenarios = JSON.parse(readFileSync(cases!, "utf8"));
     expect(scenarios.length).toBeGreaterThan(0);
     for (const c of scenarios) {
-      const model = models.find((m) => m.id === c.id)!;
+      if (c.retired) {
+        expect(models.some((m) => m.status === "maintained" && m.id === c.id)).toBe(false);
+        continue;
+      }
+      const model = models.find((m) => m.status === "maintained" && m.id === c.id)!;
+      expect(model.roster?.wire_id ?? model.id).toBe(c.wire ?? c.id);
+      if (c.alias) expect(model.aliases).toContain(c.alias);
       const route = model.route_limits?.[c.route];
       const initial = route?.context_window ?? null;
       const maximum = route?.max_context_window ?? initial;
@@ -155,6 +164,7 @@ describe("shared catalog comparison", () => {
         c.provider, c.default, c.maximum, c.usable, c.effective,
       ]);
     }
+    process.stdout.write(`CONTROL_HOOKS_CASES_PASSED=${scenarios.length}\n`);
   });
 
   it.skipIf(!path)("a fresh setup agrees with the control-hooks catalog", () => {
