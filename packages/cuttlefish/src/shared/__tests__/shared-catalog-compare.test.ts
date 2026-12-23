@@ -37,7 +37,7 @@ interface CatalogRecord {
   context_window?: number | null;
   aliases?: string[];
   roster?: { adapters: string[]; wire_id?: string };
-  route_limits?: Record<string, { context_window: number }>;
+  route_limits?: Record<string, { context_window: number; max_context_window?: number; usable_percent?: number }>;
 }
 
 interface SetupConfig {
@@ -139,6 +139,24 @@ describe("shared catalog comparison", () => {
   });
 
   const path = process.env.CONTROL_HOOKS_CATALOG;
+  const cases = process.env.CONTROL_HOOKS_CASES;
+  it.skipIf(!cases)("matches shared route windows and budgets", () => {
+    const { models }: { models: CatalogRecord[] } = JSON.parse(readFileSync(path!, "utf8"));
+    const scenarios = JSON.parse(readFileSync(cases!, "utf8"));
+    expect(scenarios.length).toBeGreaterThan(0);
+    for (const c of scenarios) {
+      const model = models.find((m) => m.id === c.id)!;
+      const route = model.route_limits?.[c.route];
+      const initial = route?.context_window ?? null;
+      const maximum = route?.max_context_window ?? initial;
+      const usable = maximum === null ? null : Math.floor(maximum * (route?.usable_percent ?? 100) / 100);
+      const effective = usable === null ? null : Math.min(usable, c.budget);
+      expect([model.context_window, initial, maximum, usable, effective]).toEqual([
+        c.provider, c.default, c.maximum, c.usable, c.effective,
+      ]);
+    }
+  });
+
   it.skipIf(!path)("a fresh setup agrees with the control-hooks catalog", () => {
     const source = JSON.parse(readFileSync(resolve(path!), "utf-8")) as { models: CatalogRecord[] };
     expect(source.models.some((r) => r.status === "maintained")).toBe(true);

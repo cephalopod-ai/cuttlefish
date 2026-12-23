@@ -15,6 +15,10 @@ jobs:
     if: ${{ vars.CONTROL_HOOKS_REF != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require a full producer commit
+        env:
+          PRODUCER_REF: ${{ vars.CONTROL_HOOKS_REF }}
+        run: '[[ "$PRODUCER_REF" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -22,7 +26,7 @@ jobs:
         with:
           repository: e3742526/control-hooks
           ref: ${{ vars.CONTROL_HOOKS_REF }}
-          token: ${{ secrets.CONTROL_HOOKS_READ_TOKEN || github.token }}
+          token: ${{ secrets.CONTROL_HOOKS_READ_TOKEN }}
           path: .control-hooks
           sparse-checkout: catalog
           persist-credentials: false
@@ -34,5 +38,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Compare a fresh setup with the catalog
         env:
+          CONTROL_HOOKS_CASES: ${{ github.workspace }}/.control-hooks/catalog/route-cases.json
           CONTROL_HOOKS_CATALOG: ${{ github.workspace }}/.control-hooks/catalog/models.source.json
         run: pnpm --filter cuttlefish-cli exec vitest run src/shared/__tests__/shared-catalog-compare.test.ts
