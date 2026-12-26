@@ -1,3 +1,4 @@
+import { readCatalog, supplement } from "./runtime-catalog.js";
 import type {
   CuttlefishConfig,
   ModelInfo,
@@ -347,6 +348,7 @@ export async function refreshAiderModels(config: CuttlefishConfig): Promise<void
 }
 
 let cached: ModelRegistry | null = null;
+let cachedCatalog = "";
 
 /** Read only a previously resolved registry. No binary probes or discovery. */
 export function peekModelRegistry(): Readonly<ModelRegistry> | null {
@@ -367,7 +369,11 @@ export function getModelRegistry(config: CuttlefishConfig): ModelRegistry {
     // employee validation until an operator refreshed engines by hand.
     museCatalogRevalidation = refreshMuseModels(config).finally(() => { museCatalogRevalidation = undefined; });
   }
-  if (!cached) cached = buildRegistry(config);
+  const catalog = readCatalog();
+  if (!cached || catalog !== cachedCatalog) {
+    cached = buildRegistry(config, catalog);
+    cachedCatalog = catalog;
+  }
   return cached;
 }
 
@@ -420,7 +426,7 @@ export function contextWindowForModel(config: CuttlefishConfig, engine: string, 
 }
 
 /** Build the registry without touching the cache (used by getModelRegistry + tests). */
-export function buildRegistry(config: CuttlefishConfig): ModelRegistry {
+export function buildRegistry(config: CuttlefishConfig, catalog = readCatalog()): ModelRegistry {
   const synthesized = synthesizeFromEngineConfig(config);
   const block = config.models;
 
@@ -470,6 +476,11 @@ export function buildRegistry(config: CuttlefishConfig): ModelRegistry {
       ? fromEngineModelsConfig(name, engineBlock, available)
       : synthesized[name]; // engine omitted from the block → keep the synthesized entry
   }
+  const live = new Set<string>();
+  if (discoveredCodexModels) live.add("codex");
+  if (discoveredAntigravityModels) live.add("antigravity");
+  if (discoveredGrokModels) live.add("grok");
+  supplement(registry, catalog, live);
   return registry;
 }
 

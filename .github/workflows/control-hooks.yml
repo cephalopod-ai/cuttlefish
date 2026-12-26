@@ -11,10 +11,31 @@ permissions:
   contents: read
 
 jobs:
+  freshness:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report producer changes without executing candidate code
+        env:
+          PIN: ${{ vars.CONTROL_HOOKS_REF }}
+          GH_TOKEN: ${{ secrets.CONTROL_HOOKS_READ_TOKEN }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Set CONTROL_HOOKS_REF to a reviewed SHA"; exit 1; }
+          test -n "$GH_TOKEN" || { echo "::error::Missing CONTROL_HOOKS_READ_TOKEN"; exit 1; }
+          candidate=$(gh api repos/e3742526/control-hooks/commits/main --jq .sha)
+          [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if [[ "$candidate" != "$PIN" ]]; then
+            echo "::error::Review https://github.com/e3742526/control-hooks/compare/$PIN...$candidate before changing CONTROL_HOOKS_REF"
+            exit 1
+          fi
   compare:
     if: ${{ vars.CONTROL_HOOKS_REF != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require a full producer commit
+        env:
+          PRODUCER_REF: ${{ vars.CONTROL_HOOKS_REF }}
+        run: '[[ "$PRODUCER_REF" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -22,7 +43,7 @@ jobs:
         with:
           repository: e3742526/control-hooks
           ref: ${{ vars.CONTROL_HOOKS_REF }}
-          token: ${{ secrets.CONTROL_HOOKS_READ_TOKEN || github.token }}
+          token: ${{ secrets.CONTROL_HOOKS_READ_TOKEN }}
           path: .control-hooks
           sparse-checkout: catalog
           persist-credentials: false
@@ -34,5 +55,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Compare a fresh setup with the catalog
         env:
+          CONTROL_HOOKS_CASES: ${{ github.workspace }}/.control-hooks/catalog/route-cases.json
           CONTROL_HOOKS_CATALOG: ${{ github.workspace }}/.control-hooks/catalog/models.source.json
         run: pnpm --filter cuttlefish-cli exec vitest run src/shared/__tests__/shared-catalog-compare.test.ts

@@ -20,6 +20,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
+import { seedCatalog } from "../catalog-seed.js";
 import { load } from "js-yaml";
 import { DEFAULT_MODEL_LADDER, type ModelLadder } from "../model-escalation.js";
 
@@ -37,7 +38,7 @@ interface CatalogRecord {
   context_window?: number | null;
   aliases?: string[];
   roster?: { adapters: string[]; wire_id?: string };
-  route_limits?: Record<string, { context_window: number }>;
+  route_limits?: Record<string, { context_window: number; max_context_window?: number; usable_percent?: number }>;
 }
 
 interface SetupConfig {
@@ -47,6 +48,7 @@ interface SetupConfig {
 
 function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: CatalogRecord[]) {
   const unknown = new Set<string>();
+  const unrecorded: string[] = [];
   const notSeeded: string[] = [];
   const contextDiffers: string[] = [];
 
@@ -65,12 +67,13 @@ function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: Catal
     ];
     for (const name of named) if (name && !find(name)) unknown.add(`${engine}::${name}`);
 
-    const covered = new Set(seeded.map((m) => find(m.id)?.id));
-    for (const r of roster) if (!covered.has(r.id)) notSeeded.push(`${engine}::${r.roster?.wire_id ?? r.id}`);
+    const covered = new Set(seeded.map((m) => m.id));
+    for (const r of roster) if (!covered.has(r.roster?.wire_id ?? r.id)) notSeeded.push(`${engine}::${r.roster?.wire_id ?? r.id}`);
 
     for (const m of seeded) {
       const record = find(m.id);
       const route = record?.route_limits?.[adapter]?.context_window;
+      if (record && route == null) unrecorded.push(`${engine}/${record.id}`);
       const shared = route ?? record?.context_window;
       if (m.contextWindow && shared && m.contextWindow !== shared) {
         const basis = route ? "route" : "provider";
@@ -78,7 +81,7 @@ function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: Catal
       }
     }
   }
-  return { unknown: [...unknown], notSeeded, contextDiffers };
+  return { unknown: [...unknown], unrecorded, notSeeded, contextDiffers };
 }
 
 /** Splits the enforced findings into undocumented ones and exceptions nothing needs any more. */
@@ -94,10 +97,19 @@ function freshConfig(): SetupConfig {
   const setup = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "cli", "setup.ts");
   const raw = readFileSync(setup, "utf-8").match(/const DEFAULT_CONFIG = `([\s\S]*?)`;/)?.[1];
   expect(raw).toBeDefined();
-  return load(raw!) as SetupConfig;
+  return load(seedCatalog(raw!)) as SetupConfig;
 }
 
 describe("shared catalog comparison", () => {
+  it("seeds explicit versions once and keeps native model capabilities and defaults", () => {
+    const block = freshConfig().models.claude;
+    const ids = block.models.map((m) => m.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(expect.arrayContaining(["claude-opus-5-6", "claude-sonnet-5-6", "opus"]));
+    expect(block.default).toBe("claude-fable-5-2");
+    expect(block.models.find((m) => m.id === "claude-opus-5-5")).toMatchObject({ supportsEffort: true });
+  });
+
   it("resolves aliases per route and reports each kind of difference", () => {
     const record = (id: string, adapter: string, extra: Partial<CatalogRecord> = {}): CatalogRecord => ({
       id,
@@ -125,13 +137,14 @@ describe("shared catalog comparison", () => {
     expect(report).toEqual({
       // "big" is a Claude alias only, so the Codex route does not resolve it.
       unknown: ["claude::gone", "codex::big"],
-      notSeeded: ["claude::small"],
+      unrecorded: ["claude/big-1.0"],
+      notSeeded: ["claude::big-1.0", "claude::small"],
       contextDiffers: ["claude::big setup=50 provider=100", "codex::capped setup=40 route=30"],
     });
   });
 
   it("fails on undocumented and obsolete differences, not on models left out of setup", () => {
-    const report = { unknown: ["codex::gone"], notSeeded: ["codex::new"], contextDiffers: ["codex::m setup=2 route=1"] };
+    const report = { unrecorded: [], unknown: ["codex::gone"], notSeeded: ["codex::new"], contextDiffers: ["codex::m setup=2 route=1"] };
     expect(enforce(report, { "codex::gone": "why", "codex::fixed": "why" })).toEqual({
       undocumented: ["codex::m setup=2 route=1"],
       obsolete: ["codex::fixed"],
@@ -139,6 +152,31 @@ describe("shared catalog comparison", () => {
   });
 
   const path = process.env.CONTROL_HOOKS_CATALOG;
+  const cases = process.env.CONTROL_HOOKS_CASES;
+  it.skipIf(!cases)("matches shared route windows and budgets", () => {
+    const { models }: { models: CatalogRecord[] } = JSON.parse(readFileSync(path!, "utf8"));
+    const scenarios = JSON.parse(readFileSync(cases!, "utf8"));
+    expect(scenarios.length).toBeGreaterThan(0);
+    for (const c of scenarios) {
+      if (c.retired) {
+        expect(models.some((m) => m.status === "maintained" && m.id === c.id)).toBe(false);
+        continue;
+      }
+      const model = models.find((m) => m.status === "maintained" && m.id === c.id)!;
+      expect(model.roster?.wire_id ?? model.id).toBe(c.wire ?? c.id);
+      if (c.alias) expect(model.aliases).toContain(c.alias);
+      const route = model.route_limits?.[c.route];
+      const initial = route?.context_window ?? null;
+      const maximum = route?.max_context_window ?? initial;
+      const usable = maximum === null ? null : Math.floor(maximum * (route?.usable_percent ?? 100) / 100);
+      const effective = usable === null ? null : Math.min(usable, c.budget);
+      expect([model.context_window, initial, maximum, usable, effective]).toEqual([
+        c.provider, c.default, c.maximum, c.usable, c.effective,
+      ]);
+    }
+    process.stdout.write(`CONTROL_HOOKS_CASES_PASSED=${scenarios.length}\n`);
+  });
+
   it.skipIf(!path)("a fresh setup agrees with the control-hooks catalog", () => {
     const source = JSON.parse(readFileSync(resolve(path!), "utf-8")) as { models: CatalogRecord[] };
     expect(source.models.some((r) => r.status === "maintained")).toBe(true);
