@@ -20,6 +20,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
+import { seedCatalog } from "../catalog-seed.js";
 import { load } from "js-yaml";
 import { DEFAULT_MODEL_LADDER, type ModelLadder } from "../model-escalation.js";
 
@@ -66,8 +67,8 @@ function compareCatalog(config: SetupConfig, ladder: ModelLadder, records: Catal
     ];
     for (const name of named) if (name && !find(name)) unknown.add(`${engine}::${name}`);
 
-    const covered = new Set(seeded.map((m) => find(m.id)?.id));
-    for (const r of roster) if (!covered.has(r.id)) notSeeded.push(`${engine}::${r.roster?.wire_id ?? r.id}`);
+    const covered = new Set(seeded.map((m) => m.id));
+    for (const r of roster) if (!covered.has(r.roster?.wire_id ?? r.id)) notSeeded.push(`${engine}::${r.roster?.wire_id ?? r.id}`);
 
     for (const m of seeded) {
       const record = find(m.id);
@@ -96,10 +97,19 @@ function freshConfig(): SetupConfig {
   const setup = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "cli", "setup.ts");
   const raw = readFileSync(setup, "utf-8").match(/const DEFAULT_CONFIG = `([\s\S]*?)`;/)?.[1];
   expect(raw).toBeDefined();
-  return load(raw!) as SetupConfig;
+  return load(seedCatalog(raw!)) as SetupConfig;
 }
 
 describe("shared catalog comparison", () => {
+  it("seeds explicit versions once and keeps native model capabilities and defaults", () => {
+    const block = freshConfig().models.claude;
+    const ids = block.models.map((m) => m.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(expect.arrayContaining(["claude-opus-5-6", "claude-sonnet-5-6", "opus"]));
+    expect(block.default).toBe("claude-fable-5-2");
+    expect(block.models.find((m) => m.id === "claude-opus-5-5")).toMatchObject({ supportsEffort: true });
+  });
+
   it("resolves aliases per route and reports each kind of difference", () => {
     const record = (id: string, adapter: string, extra: Partial<CatalogRecord> = {}): CatalogRecord => ({
       id,
@@ -128,7 +138,7 @@ describe("shared catalog comparison", () => {
       // "big" is a Claude alias only, so the Codex route does not resolve it.
       unknown: ["claude::gone", "codex::big"],
       unrecorded: ["claude/big-1.0"],
-      notSeeded: ["claude::small"],
+      notSeeded: ["claude::big-1.0", "claude::small"],
       contextDiffers: ["claude::big setup=50 provider=100", "codex::capped setup=40 route=30"],
     });
   });

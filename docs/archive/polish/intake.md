@@ -1,6 +1,6 @@
 # Code Polish Intake
 
-- Repo: `/home/ericl/Work/vscode/public_share/cuttlefish`
+- Repo: `<HOME>/Work/vscode/public_share/cuttlefish`
 - Branch: `main`
 - Date: 2026-06-25T21:57:16-04:00
 - Dirty state: staged GitHub-staging cleanup for `.playwright-mcp/` artifacts; no unrelated source-code edits observed.

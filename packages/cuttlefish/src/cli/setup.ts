@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { execFile } from "node:child_process";
 import { execFileSyncCompat } from "../shared/windows-exec.js";
 import { promisify } from "node:util";
+import { seedCatalog } from "../shared/catalog-seed.js";
 import * as yaml from "js-yaml";
 import { isInstalled, resolveBin } from "../shared/resolve-bin.js";
 import { safeWriteFile } from "../shared/safe-write.js";
@@ -710,7 +711,7 @@ export async function runSetup(opts?: { force?: boolean }): Promise<void> {
   if (!fs.existsSync(CONFIG_PATH)) {
     let source = fs.existsSync(templateConfig)
       ? fs.readFileSync(templateConfig, "utf-8")
-      : DEFAULT_CONFIG;
+      : seedCatalog(DEFAULT_CONFIG);
     // Stamp the current package version into the config
     source = source.replace(/version:\s*"[^"]*"/, `version: "${getPackageVersion()}"`);
     // Apply interactive choices
