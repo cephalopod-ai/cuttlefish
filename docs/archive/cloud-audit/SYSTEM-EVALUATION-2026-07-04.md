@@ -373,7 +373,7 @@ Runtime findings:
 - **[S3]** E2E suite cannot run from a fresh clone (no webServer, magic port 7779) and is absent from CI (`.github/workflows/ci.yml` runs typecheck/test/build only). The three specs it contains are near-vacuous (smoke title check; nav drag persisting to localStorage; scroll test that injects a fake spacer when no session exists).
 - **[S4]** Engine mismatch triangle: `package.json` engines `>=24 <25`, Homebrew `Formula/cuttlefish.rb` `depends_on node@22`, and the daemon merely warns and continues on Node 22. Everything worked on 22 in this audit, so either relax engines or make the check meaningful.
 - **[S4]** Fresh start creates only `run-ledger.db` and `sessions/registry.db` eagerly; `orchestration.db`/`artifact-lineage.db` are lazy — fine, but means "database initializes cleanly" is only fully exercised once orchestration is enabled.
-- **[S4]** Committed debugging debris at repo root: `explore-*.mjs`, `verify-fix*.mjs` (~3,800 LOC importing from a hardcoded `/home/ericl/...` path — cannot run for anyone else) and `scratchpad/` including `defects-raw.json`, a 84 KB internal defect/triage inventory (with security-triage notes) published in the repo — arguably **S3** for a public repo.
+- **[S4]** Committed debugging debris at repo root: `explore-*.mjs`, `verify-fix*.mjs` (~3,800 LOC importing from a hardcoded `<HOME>/...` path — cannot run for anyone else) and `scratchpad/` including `defects-raw.json`, a 84 KB internal defect/triage inventory (with security-triage notes) published in the repo — arguably **S3** for a public repo.
 - **[S5]** `tests/test_giles_slot.py` is a no-op pytest stub not wired to CI; root `src/` is a governance placeholder.
 
 ---

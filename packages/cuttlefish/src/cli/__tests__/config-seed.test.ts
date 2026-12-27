@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { load } from "js-yaml";
 import { CODEX_DEFAULT_MODEL } from "../../shared/models.js";
+import { knownVibeModels } from "../../shared/vibe-models.js";
 import type { CuttlefishConfig } from "../../shared/types.js";
 
 // Resolve packages/cuttlefish/ from this test file (…/src/cli/__tests__/) — never touch
@@ -83,6 +84,17 @@ describe("fresh-install: talk seeding + config guidance", () => {
     expect(setup).toMatch(/antigravity:\s+bin: agy\s+model: gemini-4-neon-medium/s);
     expect(setup).toMatch(/id: gemini-4-neon-high, label: "Gemini 4 Neon \(High\)"/);
     expect(setup).not.toMatch(/gemini-3/);
+  });
+
+  it("seeds only Vibe models that Vibe advertises, without changing the default", () => {
+    const setup = readFileSync(SETUP, "utf-8");
+    for (const id of ["mistral-5-0-flash", "mistral-5-0-nano"]) {
+      expect(setup).toMatch(new RegExp(`id: ${id}, label: "Mistral 5 (Flash|Nano) \\(Preview\\)"`));
+    }
+    expect(knownVibeModels().models.map((m) => m.id)).toEqual(["mistral-medium-3.5", "mistral-5-0-flash", "mistral-5-0-nano"]);
+    expect(setup).not.toMatch(/mistral-large-2|codestral|mistral-small/);
+    expect(setup).toMatch(/vibe:\s+default: mistral-medium-3\.5/);
+    expect(knownVibeModels().defaultModel).toBe("mistral-medium-3.5");
   });
 
   it("guides engine authentication after the version probe", () => {

@@ -197,3 +197,17 @@ Verify generation, retention and downstream use before excluding artifacts.
 Report the objective, result, changes, checks and evidence, open issues and
 any next step. Separate check execution from finding status and confidence.
 Distinguish self-checks from independent verification and actual delivery.
+
+## Sensitive data, PII, and `.gitignore`
+
+- Whenever sensitive data or personally identifiable information (PII) is
+  involved — including real names, personal or family emails, phone numbers,
+  addresses, credentials, signing profiles or certificates, device IDs, local
+  machine paths, private logs, exports, or audit reports — keep it out of
+  tracked files.
+- Ensure repository-owned `.gitignore` rules cover those paths **before**
+  creating, writing, or staging any such file, and verify both ignore
+  matching (`git check-ignore -q --no-index -- <path>`) and index absence
+  (`git ls-files -ci --exclude-standard` returns nothing unintended).
+- Use synthetic examples (`example.com`, `555-01xx`, `192.0.2.x`) in tracked
+  code, tests, fixtures, and documentation.

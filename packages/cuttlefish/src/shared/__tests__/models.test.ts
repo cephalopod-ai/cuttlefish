@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { CuttlefishConfig } from "../types.js";
 import { getModelRegistry, invalidateModelRegistry, synthesizeFromEngineConfig } from "../models.js";
 
@@ -16,7 +19,30 @@ function cfg(partial: Partial<CuttlefishConfig["engines"]>, models?: CuttlefishC
   } as CuttlefishConfig;
 }
 
-beforeEach(() => invalidateModelRegistry());
+beforeEach(() => {
+  vi.stubEnv("CONTROL_HOOKS_MODEL_FILE", "off");
+  invalidateModelRegistry();
+});
+afterEach(() => vi.unstubAllEnvs());
+
+it("refreshes an existing registry without changing its default", () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-catalog-"));
+  try {
+    const file = join(dir, "models.json");
+    vi.stubEnv("CONTROL_HOOKS_MODEL_FILE", file);
+    const config = cfg({});
+    const before = getModelRegistry(config).claude;
+    const row = { id: "claude-test-9-1", adapter: "claude", context: 800, window: 400, output: 80 };
+    writeFileSync(file, JSON.stringify({ schema: 1, models: [row] }));
+    const after = getModelRegistry(config).claude;
+    expect(after.defaultModel).toBe(before.defaultModel);
+    expect(after.models.at(-1)).toMatchObject({ id: row.id, contextWindow: 400 });
+    writeFileSync(file, "{");
+    expect(getModelRegistry(config).claude.models).toEqual(before.models);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
 
 describe("synthesizeFromEngineConfig (backward-compat fallback)", () => {
   it("builds an entry per engine from engines.<name>.model", () => {

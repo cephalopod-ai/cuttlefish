@@ -19,7 +19,7 @@ function vibeModelInfo(id: string, label?: string): ModelInfo {
  * `active_model` default when unset) pick the actual one.
  */
 export function knownVibeModels(pinned?: string): VibeModelDiscovery {
-  const ids = ["mistral-medium-3.5", "mistral-large-2.2", "codestral-2.2", "mistral-small-3.5"];
+  const ids = ["mistral-medium-3.5", "mistral-5-0-flash", "mistral-5-0-nano"];
   if (pinned && !ids.includes(pinned)) ids.unshift(pinned);
   return { defaultModel: pinned || ids[0], models: ids.map((id) => vibeModelInfo(id)) };
 }

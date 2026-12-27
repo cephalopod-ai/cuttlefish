@@ -45,3 +45,14 @@ state/
 /governance/logs/giles_compliance_todo.*
 /governance/logs/giles_effective_watchers.*
 /state/sqlite/giles_state.db*
+
+# Local audit report & non-critical privacy/hygiene ignores
+PUBLIC_RELEASE_AUDIT_REPORT.md
+._*
+.env.*.local
+.claude/settings.local.json
+.codex/
+.cursor/
+.gemini/
+.antigravity/
+.muninn/

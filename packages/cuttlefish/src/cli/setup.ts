@@ -5,6 +5,7 @@ import readline from "node:readline";
 import { execFile } from "node:child_process";
 import { execFileSyncCompat } from "../shared/windows-exec.js";
 import { promisify } from "node:util";
+import { seedCatalog } from "../shared/catalog-seed.js";
 import * as yaml from "js-yaml";
 import { isInstalled, resolveBin } from "../shared/resolve-bin.js";
 import { safeWriteFile } from "../shared/safe-write.js";
@@ -355,9 +356,8 @@ models:
     effortMechanism: none
     models:
       - { id: mistral-medium-3.5, label: "Mistral Medium 3.5", supportsEffort: false, effortLevels: [] }
-      - { id: mistral-large-2.2, label: "Mistral Large 2.2", supportsEffort: false, effortLevels: [] }
-      - { id: codestral-2.2, label: "Codestral 2.2", supportsEffort: false, effortLevels: [] }
-      - { id: mistral-small-3.5, label: "Mistral Small 3.5", supportsEffort: false, effortLevels: [] }
+      - { id: mistral-5-0-flash, label: "Mistral 5 Flash (Preview)", supportsEffort: false, effortLevels: [] }
+      - { id: mistral-5-0-nano, label: "Mistral 5 Nano (Preview)", supportsEffort: false, effortLevels: [] }
   antigravity:
     default: gemini-4-neon-medium
     effortMechanism: none
@@ -711,7 +711,7 @@ export async function runSetup(opts?: { force?: boolean }): Promise<void> {
   if (!fs.existsSync(CONFIG_PATH)) {
     let source = fs.existsSync(templateConfig)
       ? fs.readFileSync(templateConfig, "utf-8")
-      : DEFAULT_CONFIG;
+      : seedCatalog(DEFAULT_CONFIG);
     // Stamp the current package version into the config
     source = source.replace(/version:\s*"[^"]*"/, `version: "${getPackageVersion()}"`);
     // Apply interactive choices
