@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   freshness:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ vars.CONTROL_HOOKS_REF != '' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
       - name: Report producer changes without executing candidate code
